@@ -99,6 +99,13 @@ to its authors.
 - **Release safety** — CI builds for every platform, and a release check
   that refuses to ship stale or wrong-version assets.
 
+### New in v1.8.1
+
+- **Auto-approve opens the Review sheet** — tasks waiting behind an
+  "A task needs review" bar are now opened and approved automatically
+  according to the account's mode, including when the chat is not open,
+  on all four platforms.
+
 ### New in v1.8.0
 
 - **Manual "Check for updates"** on the iOS and Android dashboard — tap to
