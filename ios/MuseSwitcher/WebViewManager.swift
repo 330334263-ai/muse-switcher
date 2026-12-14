@@ -30,6 +30,11 @@ final class WebViewManager: ObservableObject {
     static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
 
     private var webViews: [UUID: WKWebView] = [:]
+    /// Last chat URL seen on screen per account, handed to the
+    /// hidden watcher so a page sitting on the muse.ai root (no
+    /// per-chat Review bar there) can fall back to that chat when
+    /// the root has no Approvals panel entry either.
+    private var lastChatURLs: [UUID: String] = [:]
     /// Accounts whose store check / seeding has finished. Cookies are never
     /// read back into the mirror before this, so a half-seeded store can
     /// never be saved over a good mirror.
@@ -290,17 +295,31 @@ final class WebViewManager: ObservableObject {
 
     /// One native watcher tick for an account: re-assert the stored
     /// mode, tell the page whether the user is looking at it (only a
-    /// hidden watcher page may open the Approvals panel itself), and
-    /// scan now — JS timers in a hidden WKWebView can be throttled, so
-    /// the native tick is what guarantees the scan runs. Never
-    /// navigates or reloads the page.
+    /// hidden watcher page may open the Approvals panel itself or
+    /// fall back from root to the last chat; the per-chat Review
+    /// bar is opened on visible pages too), and scan now — JS
+    /// timers in a hidden WKWebView can be throttled, so the native
+    /// tick is what guarantees the scan runs. Native code itself
+    /// never navigates or reloads the page.
     func scanAutoApprove(accountID: UUID, hidden: Bool) {
         guard let webView = webViews[accountID],
               let account = accountStore?.accounts.first(where: { $0.id == accountID }),
               account.autoApprove else { return }
+        if !hidden, let url = webView.url,
+           url.scheme == "https",
+           let host = url.host?.lowercased(),
+           host == "muse.ai" || host.hasSuffix(".muse.ai"),
+           url.path.hasPrefix("/chat/") || url.path.hasPrefix("/c/")
+               || url.path.hasPrefix("/thread/") {
+            lastChatURLs[accountID] = url.absoluteString
+        }
+        let lastChat = (lastChatURLs[accountID] ?? "")
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
         let js = "window.__museAutoApprove = true;"
             + "window.__museAutoApproveFull = \(account.autoApproveFull ? "true" : "false");"
             + "window.__museAutoApproveHidden = \(hidden ? "true" : "false");"
+            + "window.__museAutoApproveLastChatUrl = '\(lastChat)';"
             + "if (typeof window.__museScanAutoApprove === 'function')"
             + " window.__museScanAutoApprove();"
         webView.evaluateJavaScript(js, completionHandler: nil)
@@ -389,6 +408,7 @@ final class WebViewManager: ObservableObject {
     /// be compiled. The empty store directory for that UUID stays behind;
     /// account UUIDs are never reused, so nothing can inherit it.
     func purgeAccountData(for accountID: UUID) {
+        lastChatURLs.removeValue(forKey: accountID)
         discardWebView(for: accountID)
         let store = WKWebsiteDataStore(forIdentifier: accountID)
         store.proxyConfigurations = []
@@ -1103,6 +1123,13 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
 /// but publishing/posting/uploading/scheduling content is not danger,
 /// and a delete/remove word in a publish task description does not
 /// block the card. Full skips the danger check entirely.
+/// The per-chat "A task needs review" bar hides its card behind a
+/// Review sheet; the watcher opens that sheet itself (visible page
+/// included for an ON account), clicks the vetted label inside,
+/// closes the sheet back up, and never reopens a bar whose card was
+/// inspected and left manual while its signature is unchanged. A
+/// hidden page on the muse.ai root uses the Approvals panel, then
+/// the last-chat fallback, so approvals work outside the chat too.
 /// `__MUSE_AUTO_APPROVE_INITIAL__` / `__MUSE_AUTO_APPROVE_FULL__` are
 /// replaced with this account's stored mode.
 enum AutoApproveScript {
@@ -1184,7 +1211,22 @@ enum AutoApproveScript {
     // page the user is NOT looking at (hidden watcher web view /
     // background service). Only then may the watcher open the global
     // Approvals panel / "Needs review" entry itself when no card is on
-    // screen yet; a page on screen is never navigated or rearranged.
+    // screen yet, or fall back from the muse.ai root (where the
+    // per-chat Review bar may not exist) to the account's last chat.
+    // A page on screen is never navigated or rearranged.
+    // The per-chat "A task needs review" bar above the composer hides
+    // its approval card behind a Review sheet: for an ON account the
+    // watcher clicks that exact "Review" button itself (visible page
+    // included — the user opted this account in), then clicks the
+    // vetted Allow / publish label inside the sheet on a later tick
+    // under the same Filtered/Full rules, and closes the sheet again
+    // when it stays open. A card Filtered leaves manual (payment,
+    // password, pure delete, send-to-a-person, "Always allow", ...)
+    // is fingerprinted, the sheet is closed back, and the same bar is
+    // not reopened while its signature is unchanged — the human is
+    // not nagged with a sheet that flashes open every tick. Opening
+    // anything (Review sheet, Approvals panel, last-chat fallback)
+    // shares one 15s cooldown, so the openers never double-fire.
     const HARD_DANGER_RE = /注销|退出登录|退出账户|确认退出|支付|付款|购买|订阅|充值|转账|密码|更改邮箱|邀请|停用|封禁|格式化|覆盖|\bformat\b|\boverwrite\b|\blog ?out\b|\bsign ?out\b|\bdeactivate\b|\bpassword\b|\bpasscode\b|\bcredential|\bapi[ _-]?key\b|\bsecret\b|\baccess token\b|\btwo-factor\b|\b2fa\b|security settings|change (?:your )?email|\bpayment\b|\bpay now\b|\bpurchase\b|\bbuy\b|\bcheckout\b|\bbilling\b|\bsubscribe\b|\bsubscription\b|\bcharge\b|\bbank\b|credit card|debit card|send money|transfer money|\binvite\b|share with|\brm\s+-|\bsudo\b|\bmkfs\b|\bdd\s+if=|[$€£¥]|\bRp\.?\s?\d|\b\d+(?:\.\d+)?\s?(?:usd|eur|idr)\b/i;
     // Sending to a PERSON stays manual in Filtered, even inside a
     // publish task description.
@@ -1247,7 +1289,29 @@ enum AutoApproveScript {
     const REJECT_BTN_RE = /^(?:拒绝|不允许|不批准|取消|暂不|以后再说|不发布|不要发布|不发帖|不要发帖|不上传|不要上传|不分享|不要分享|不归档|不要归档|不封存|不要封存|deny|decline|reject|don['’]t allow|do not allow|don['’]t post|do not post|don['’]t publish|do not publish|don['’]t share|do not share|don['’]t upload|do not upload|don['’]t archive|do not archive|keep|keep item|keep items|keep post|keep posts|not now|cancel|never)$/i;
     const clickedAt = new WeakMap();
     const clickTimes = [];
+    // Shared opener cooldown (Review sheet / Approvals panel /
+    // last-chat fallback): at most one open per 15s per page.
     let lastPanelOpenAt = 0;
+    // Sheet/panel WE opened and have not resolved yet:
+    // {kind: 'review'|'panel', sig, at, clickedAt}. A sheet the user
+    // opened themselves is never closed by the watcher.
+    let weOpened = null;
+    // Bar/panel signatures whose card was inspected and left manual
+    // (or whose sheet was empty): do not reopen while the signature
+    // (bar text incl. any task count, panel label/badge, path) and
+    // the mode are unchanged. Cleared when the bar disappears (card
+    // resolved -> a later identical bar is a new card), when the
+    // signature changes (another task arrived), or on a mode flip.
+    let suppressedReviewSig = null;
+    let suppressedPanelSig = null;
+    let suppressedFull = null;
+    // Fingerprints (hash only, never card text) of manual cards
+    // already inspected, so the same card is recognised if its
+    // sheet is seen again.
+    const manualFingerprints = new Set();
+    let lastSeenFull = null;
+    let lastChatNavAt = 0;
+    let rootNoPanelSince = 0;
     const getLbl = (b) => ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
     // Publish context in the card text with button-label lines removed:
     // "Allow X to post this photo on Instagram?" qualifies from its
@@ -1390,6 +1454,134 @@ enum AutoApproveScript {
       }
       return null;
     };
+    const normText = (t) => (t || '').replace(/\s+/g, ' ').trim();
+    // "A task needs review" / "2 tasks need review" bar (and the same
+    // row inside the Approvals panel): an exact "Review" button whose
+    // nearby container says a task needs review. The container must
+    // be small and hold no Allow/Deny pair — that would be the sheet
+    // itself, not the bar. A bare "Review" button elsewhere in the
+    // UI (no needs-review context) never qualifies.
+    const NEEDS_REVIEW_RE = /\bneeds? review\b/i;
+    const findReviewBar = () => {
+      const btns = Array.from(document.querySelectorAll('button, [role="button"]'))
+        .filter((b) => isClickable(b) && /^review$/i.test(getLbl(b)));
+      for (const btn of btns) {
+        let parent = btn.parentElement;
+        for (let depth = 0; depth < 6 && parent && parent !== document.body; depth++) {
+          const txt = normText(parent.innerText || parent.textContent || '');
+          if (txt.length > 500) break;
+          if (NEEDS_REVIEW_RE.test(txt)) {
+            const inner = Array.from(parent.querySelectorAll('button, [role="button"]'))
+              .filter(isClickable);
+            const hasPair = inner.some((b) => SINGLE_APPROVE_BTN_RE.test(getLbl(b))
+                || REJECT_BTN_RE.test(getLbl(b)));
+            if (!hasPair) {
+              // Signature: path + bar text (task title / count
+              // included, the Review label itself stripped). A new
+              // task changes the count or title; the same pending
+              // manual card keeps the same signature.
+              const sig = (location.pathname || '/') + '|'
+                + txt.toLowerCase().replace(/\breview\b/g, '').replace(/\s+/g, ' ').trim();
+              return { btn, sig };
+            }
+          }
+          parent = parent.parentElement;
+        }
+      }
+      return null;
+    };
+    // Fingerprint of an approval card: hash of its context text
+    // (button-label lines stripped) plus its affirmative/reject
+    // labels. Hash only — card text is never stored or logged.
+    const cardFingerprint = (txt, btns) => {
+      const labels = btns.map((b) => getLbl(b).toLowerCase()).sort().join(',');
+      const raw = normText(cardContext(txt, btns)).toLowerCase().slice(0, 240) + '|' + labels;
+      let h = 5381;
+      for (let i = 0; i < raw.length; i++) h = ((h << 5) + h + raw.charCodeAt(i)) >>> 0;
+      return h.toString(16) + ':' + raw.length;
+    };
+    // Approval cards that are present but NOT vetted for clicking in
+    // the current mode: Filtered danger cards, "Always allow"-only
+    // cards, forms, ambiguous cards. Recognising them is what stops
+    // the Review sheet / Approvals panel being reopened for a card
+    // the human has to decide. A vetted card is never in this list.
+    const findManualCards = () => {
+      const cards = [];
+      const seen = new Set();
+      const affirmatives = Array.from(document.querySelectorAll('button, [role="button"]'))
+        .filter((b) => isClickable(b)
+          && (APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b))
+            || ARCHIVE_BTN_RE.test(getLbl(b))));
+      for (const btn of affirmatives) {
+        let parent = btn.parentElement;
+        for (let depth = 0; depth < 8 && parent && parent !== document.body; depth++) {
+          const txt = (parent.innerText || parent.textContent || '').trim();
+          if (txt.length > 2500) break;
+          const btns = Array.from(parent.querySelectorAll('button, [role="button"]'))
+            .filter(isClickable);
+          if (btns.length >= 2 && btns.length <= 8
+              && btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
+            const lbl = getLbl(btn);
+            const promptOk = ARCHIVE_BTN_RE.test(lbl) ? ARCHIVE_PROMPT_RE.test(txt)
+              : PUBLISH_BTN_RE.test(lbl) ? PUBLISH_PROMPT_RE.test(txt) : PROMPT_RE.test(txt);
+            const ctxOk = PUBLISH_BTN_RE.test(lbl) ? hasPublishContext(txt, btns)
+              : ARCHIVE_BTN_RE.test(lbl) ? hasArchiveContext(txt, btns) : true;
+            if (promptOk && ctxOk) {
+              if (!vetApprovalScope(parent, 2500)) {
+                const fp = cardFingerprint(txt, btns);
+                if (!seen.has(fp)) { seen.add(fp); cards.push({ box: parent, fp }); }
+              }
+              break;
+            }
+          }
+          parent = parent.parentElement;
+        }
+      }
+      return cards;
+    };
+    // The open Review sheet / Approvals panel, if recognisable, and
+    // its unambiguous close button. Only exact Close/Dismiss/× (or
+    // an aria-label starting Close/Dismiss) counts — never Cancel,
+    // which could mean denying the task.
+    const findOpenSheet = () => {
+      const scopes = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="sheet" i], [class*="drawer" i], [class*="approval" i], [class*="permission" i]'));
+      let fallback = null;
+      for (const box of scopes) {
+        const r = box.getBoundingClientRect();
+        if (r.width < 120 || r.height < 40 || !isNotHidden(box)) continue;
+        if (findSheetCloseButton(box)) return box;
+        if (!fallback) fallback = box;
+      }
+      return fallback;
+    };
+    const findSheetCloseButton = (box) => Array.from(
+      box.querySelectorAll('button, [role="button"]')).filter(isClickable).find((b) => {
+        const lbl = getLbl(b);
+        if (/^(?:close|dismiss|×|✕|✖|x)$/i.test(lbl)) return true;
+        const aria = b.getAttribute('aria-label') || '';
+        return /^(?:close|dismiss)\b/i.test(aria)
+          && !SINGLE_APPROVE_BTN_RE.test(lbl) && !REJECT_BTN_RE.test(lbl);
+      }) || null;
+    const closeOpenSheet = () => {
+      const sheet = findOpenSheet();
+      if (!sheet) return false;
+      const btn = findSheetCloseButton(sheet);
+      if (!btn) return false;
+      btn.click();
+      return true;
+    };
+    const isInSheet = (box) => {
+      let el = box;
+      for (let depth = 0; depth < 8 && el && el !== document.body; depth++) {
+        const role = el.getAttribute ? (el.getAttribute('role') || '') : '';
+        const cls = (el.className && typeof el.className === 'string') ? el.className : '';
+        if (role === 'dialog' || role === 'alertdialog'
+            || (el.getAttribute && el.getAttribute('aria-modal') === 'true')
+            || /sheet|drawer|approval|permission/i.test(cls)) return true;
+        el = el.parentElement;
+      }
+      return false;
+    };
     // Broader read-only detector for sidebar / macOS alerts: detects BOTH dialogs AND inline chat approval cards,
     // including sensitive/dangerous confirmations and background-hidden WebViews.
     const hasPendingApproval = () => {
@@ -1434,30 +1626,139 @@ enum AutoApproveScript {
           }
         }
       }
+      // A task waiting behind the Review bar is pending too, even
+      // though its card is not rendered until the sheet opens.
+      if (findReviewBar()) return true;
       return false;
+    };
+    const openerCooldownOk = (now) => now - lastPanelOpenAt >= 15000;
+    // Re-scan soon after opening a sheet / clicking Allow so the
+    // card is clicked (or a manual sheet closed back) without
+    // waiting for the next interval/native tick.
+    const scheduleRescan = () => {
+      try {
+        setTimeout(() => {
+          try {
+            if (window.__museAutoApprove === true
+                && typeof window.__museScanAutoApprove === 'function') {
+              window.__museScanAutoApprove();
+            }
+          } catch (_) {}
+        }, 700);
+      } catch (_) {}
+    };
+    const manualFpsNow = () => new Set(findManualCards().map((c) => c.fp));
+    const isSuppressed = (sig, suppressedSig) => sig !== null && sig === suppressedSig
+      && suppressedFull === (window.__museAutoApproveFull === true);
+    // Open the Review sheet for the per-chat bar. Visible page
+    // included: the account is ON, and without this the card behind
+    // the sheet is never clicked at all. One open per 15s (shared
+    // cooldown), and never for a bar signature already inspected
+    // and left manual in this mode.
+    const maybeOpenReviewBar = (now) => {
+      const bar = findReviewBar();
+      if (!bar) return false;
+      if (isSuppressed(bar.sig, suppressedReviewSig)) return false;
+      if (!openerCooldownOk(now)) return false;
+      lastPanelOpenAt = now;
+      weOpened = { kind: 'review', sig: bar.sig, at: now, clickedAt: 0, manualBefore: manualFpsNow() };
+      bar.btn.click();
+      scheduleRescan();
+      return true;
+    };
+    const findApprovalsPanelEntry = () => {
+      const cands = Array.from(document.querySelectorAll('button, [role="button"], a'))
+        .filter((b) => isClickable(b));
+      return cands.find((b) => {
+        const lbl = getLbl(b);
+        const aria = b.getAttribute('aria-label') || '';
+        if (/^review$/i.test(lbl)) return false;
+        if (SINGLE_APPROVE_BTN_RE.test(lbl) || PUBLISH_BTN_RE.test(lbl) || ARCHIVE_BTN_RE.test(lbl) || REJECT_BTN_RE.test(lbl)) return false;
+        return /^(?:approvals?|needs review|pending approvals?|review approvals?)\b/i.test(lbl)
+          || /\bapprovals?\b/i.test(aria);
+      }) || null;
     };
     // Hidden watcher page only (native sets __museAutoApproveHidden):
     // when no vetted card is on screen and no (blocked/manual) card is
     // already showing, open the global Approvals panel / "Needs review"
     // entry so the pending card renders. At most once per 15s, and
-    // never on a page the user is looking at.
-    const maybeOpenApprovalsPanel = () => {
+    // never on a page the user is looking at. A panel whose card was
+    // inspected and left manual is not reopened while its entry
+    // signature (label incl. badge count) is unchanged.
+    const maybeOpenApprovalsPanel = (now) => {
       if (window.__museAutoApproveHidden !== true) return false;
-      const now = Date.now();
-      if (now - lastPanelOpenAt < 15000) return false;
+      if (!openerCooldownOk(now)) return false;
       if (hasPendingApproval()) return false;
-      const cands = Array.from(document.querySelectorAll('button, [role="button"], a'))
-        .filter((b) => isClickable(b));
-      const target = cands.find((b) => {
-        const lbl = getLbl(b);
-        const aria = b.getAttribute('aria-label') || '';
-        if (SINGLE_APPROVE_BTN_RE.test(lbl) || PUBLISH_BTN_RE.test(lbl) || ARCHIVE_BTN_RE.test(lbl) || REJECT_BTN_RE.test(lbl)) return false;
-        return /^(?:approvals?|needs review|pending approvals?|review approvals?)\b/i.test(lbl)
-          || /\bapprovals?\b/i.test(aria);
-      });
+      const target = findApprovalsPanelEntry();
       if (!target) return false;
+      const sig = (location.pathname || '/') + '|' + getLbl(target).toLowerCase()
+        + '|' + (target.getAttribute('aria-label') || '').toLowerCase();
+      if (isSuppressed(sig, suppressedPanelSig)) return false;
       lastPanelOpenAt = now;
+      weOpened = { kind: 'panel', sig, at: now, clickedAt: 0, manualBefore: manualFpsNow() };
       target.click();
+      scheduleRescan();
+      return true;
+    };
+    // Outside-the-chat fallback, hidden page only: the watcher page
+    // can be sitting on the muse.ai root (never-opened account, or
+    // the Android background service, which loads root on purpose),
+    // where there is no per-chat Review bar. The Approvals panel
+    // above is the first route; only when root has neither a bar
+    // nor a panel entry for a while does the watcher go to the
+    // account's last chat — the URL native last saw on screen when
+    // it provides one (__museAutoApproveLastChatUrl, Android
+    // background service), else the first (most recent) chat link
+    // in the sidebar — where the Review bar flow takes over. At
+    // most once per 5 minutes, never on a visible page, and never
+    // while a manual panel card is suppressed (that card is the
+    // queue head; navigating around it helps nobody).
+    const CHAT_PATH_RE = /^\/(?:chat|c|thread)\/[^/]+/;
+    const maybeOpenLastChat = (now) => {
+      if (window.__museAutoApproveHidden !== true) return false;
+      const path = location.pathname || '/';
+      if (path !== '/' && path !== '/home') { rootNoPanelSince = 0; return false; }
+      if (findReviewBar() || findApprovalsPanelEntry()) { rootNoPanelSince = 0; return false; }
+      if (suppressedPanelSig !== null) return false;
+      if (!rootNoPanelSince) { rootNoPanelSince = now; return false; }
+      if (now - rootNoPanelSince < 20000) return false;
+      // sessionStorage survives the reload a last-chat navigation
+      // can cause, so a chat that bounces back to root cannot loop
+      // root -> chat -> root. Per-account profile, hash-free value.
+      try {
+        const stored = Number(sessionStorage.getItem('museAaLastChatNavAt')) || 0;
+        if (stored > lastChatNavAt) lastChatNavAt = stored;
+      } catch (_) {}
+      if (now - lastChatNavAt < 300000) return false;
+      if (!openerCooldownOk(now)) return false;
+      let targetUrl = '';
+      const lastChat = window.__museAutoApproveLastChatUrl || '';
+      if (lastChat) {
+        try {
+          const u = new URL(lastChat);
+          const h = (u.hostname || '').toLowerCase();
+          if (u.protocol === 'https:' && (h === 'muse.ai' || h.endsWith('.muse.ai'))
+              && CHAT_PATH_RE.test(u.pathname)) targetUrl = u.href;
+        } catch (_) {}
+      }
+      let link = null;
+      if (!targetUrl) {
+        link = Array.from(document.querySelectorAll('a')).filter(isClickable).find((a) => {
+          try {
+            const u = new URL(a.getAttribute('href') || '', location.href);
+            const h = (u.hostname || '').toLowerCase();
+            return u.protocol === 'https:' && (h === 'muse.ai' || h.endsWith('.muse.ai'))
+              && CHAT_PATH_RE.test(u.pathname);
+          } catch (_) { return false; }
+        }) || null;
+        if (!link) return false;
+      }
+      lastChatNavAt = now;
+      try { sessionStorage.setItem('museAaLastChatNavAt', String(now)); } catch (_) {}
+      lastPanelOpenAt = now;
+      rootNoPanelSince = 0;
+      if (targetUrl) location.assign(targetUrl);
+      else link.click();
       return true;
     };
     window.__museFindAuthPrompt = findApprovalTarget;
@@ -1466,25 +1767,106 @@ enum AutoApproveScript {
     window.__museAutoApproveDrainLog = () => window.__museAutoApproveLog.splice(0, window.__museAutoApproveLog.length);
     window.__museScanAutoApprove = () => {
       if (window.__museAutoApprove !== true) return false;
+      const now = Date.now();
+      const full = window.__museAutoApproveFull === true;
+      // A mode flip re-decides manual cards (Filtered -> Full must
+      // open the sheet again; the card may now be clickable).
+      if (lastSeenFull !== null && lastSeenFull !== full) {
+        suppressedReviewSig = null;
+        suppressedPanelSig = null;
+        suppressedFull = null;
+      }
+      lastSeenFull = full;
       const btn = findApprovalTarget();
-      if (!btn) {
-        try { maybeOpenApprovalsPanel(); } catch (_) {}
+      if (btn) {
+        const cd = Math.max(1500, Number(window.__museAutoApproveCooldownMs) || 4000);
+        if (now - (clickedAt.get(btn) || 0) < cd) return false;
+        while (clickTimes.length && now - clickTimes[0] > 60000) clickTimes.shift();
+        if (clickTimes.length >= 12) return false;
+        clickedAt.set(btn, now);
+        clickTimes.push(now);
+        const viaReview = !!(weOpened && weOpened.kind === 'review'
+          && now - weOpened.at < 120000);
+        btn.click();
+        if (weOpened) { weOpened.clickedAt = now; scheduleRescan(); }
+        window.__museAutoApproveLog.push({
+          at: now,
+          label: (viaReview ? 'Review: ' : '') + getLbl(btn)
+            + (full ? ' (Full)' : ' (Filtered)')
+        });
+        if (window.__museAutoApproveLog.length > 100) window.__museAutoApproveLog.splice(0, window.__museAutoApproveLog.length - 100);
+        return true;
+      }
+      // No vetted card. A manual card inside a sheet/panel decides
+      // what happens next: fingerprint it, close a sheet WE opened
+      // back up (visible page included — do not leave the user
+      // staring at a sheet the watcher opened for a card it will
+      // not click), and suppress reopening the same bar/panel. A
+      // sheet the user opened themselves is left alone; only the
+      // suppression is recorded so it is not reopened after they
+      // close it. An inline manual card with no sheet is simply
+      // left for the human and suppresses nothing.
+      const manual = findManualCards().filter((c) => isInSheet(c.box)
+        || (weOpened && weOpened.manualBefore && !weOpened.manualBefore.has(c.fp)));
+      if (manual.length) {
+        manual.forEach((c) => manualFingerprints.add(c.fp));
+        const bar = findReviewBar();
+        if (weOpened && weOpened.kind === 'review') {
+          suppressedReviewSig = weOpened.sig;
+          suppressedFull = full;
+        } else if (bar) {
+          suppressedReviewSig = bar.sig;
+          suppressedFull = full;
+        }
+        if (weOpened && weOpened.kind === 'panel') {
+          suppressedPanelSig = weOpened.sig;
+          suppressedFull = full;
+        }
+        if (weOpened) {
+          try { closeOpenSheet(); } catch (_) {}
+          weOpened = null;
+        }
         return false;
       }
-      const now = Date.now();
-      const cd = Math.max(1500, Number(window.__museAutoApproveCooldownMs) || 4000);
-      if (now - (clickedAt.get(btn) || 0) < cd) return false;
-      while (clickTimes.length && now - clickTimes[0] > 60000) clickTimes.shift();
-      if (clickTimes.length >= 12) return false;
-      clickedAt.set(btn, now);
-      clickTimes.push(now);
-      btn.click();
-      window.__museAutoApproveLog.push({
-        at: now,
-        label: getLbl(btn) + (window.__museAutoApproveFull === true ? ' (Full)' : ' (Filtered)')
-      });
-      if (window.__museAutoApproveLog.length > 100) window.__museAutoApproveLog.splice(0, window.__museAutoApproveLog.length - 100);
-      return true;
+      // Sheet/panel we opened, nothing (left) to click in it: after
+      // an approval click, close it if it stayed open so it does
+      // not block the chat; an empty sheet gets a render grace
+      // period first, then is closed and its bar suppressed (the
+      // card is gone or never rendered — reopening would flash).
+      // A hidden panel is closed the same way but not suppressed:
+      // reopening it later is invisible and catches new cards.
+      if (weOpened) {
+        const sheet = findOpenSheet();
+        const waited = now - weOpened.at;
+        if (weOpened.clickedAt) {
+          if (!sheet) { weOpened = null; }
+          else if (now - weOpened.clickedAt >= 600) {
+            try { closeOpenSheet(); } catch (_) {}
+            weOpened = null;
+          }
+          return false;
+        }
+        if (waited >= 5000) {
+          if (sheet) { try { closeOpenSheet(); } catch (_) {} }
+          if (sheet && weOpened.kind === 'review') {
+            suppressedReviewSig = weOpened.sig;
+            suppressedFull = full;
+          }
+          weOpened = null;
+        }
+        return false;
+      }
+      // Bar gone and nothing open: the pending card was resolved,
+      // so a later identical bar is a new card — lift suppression.
+      if (!findReviewBar()) suppressedReviewSig = null;
+      // One opener per tick, specific before general: the chat's
+      // own Review bar, then (hidden only) the Approvals panel,
+      // then (hidden root only) the last-chat fallback. All share
+      // the 15s opener cooldown, so they never double-open.
+      try { if (maybeOpenReviewBar(now)) return false; } catch (_) {}
+      try { if (maybeOpenApprovalsPanel(now)) return false; } catch (_) {}
+      try { maybeOpenLastChat(now); } catch (_) {}
+      return false;
     };
     setInterval(() => { try { if (window.__museAutoApprove === true) window.__museScanAutoApprove(); } catch (_) {} }, 1400);
   } catch (_) {}

@@ -662,11 +662,27 @@ enum MuseScripts {
         // User-configured extra danger keywords apply in both modes.
         // Every click is queued in __museAutoApproveLog as
         // {at, label, mode} only — never card text — for the native
-        // audit log to drain. In a background (not user-visible) view
-        // the watcher may also open the global Approvals panel so a
-        // pending card surfaces without the user opening that chat;
-        // it never navigates or reloads the page the user is looking at.
-        const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b/i;
+        // audit log to drain; a card reached through the Review bar
+        // is labelled "(via Review)".
+        // Surfacing a hidden card: the chat bar "A task needs review"
+        // [Review] keeps the actual Allow/Deny card behind a sheet, so
+        // with auto-approve ON the watcher clicks that Review button
+        // (foreground or background, at most once per 15s) and then
+        // vets the sheet card exactly like any other card. Outside
+        // the chat (background view on the root page or another page)
+        // it instead opens the global Approvals / "Needs review"
+        // entry (background only, at most once per 30s) — the page
+        // the user is looking at is never navigated or rearranged
+        // beyond opening that task's own Review sheet. If a
+        // background page has no such entry at all (e.g. left on
+        // Settings), it returns to the muse.ai root once, after the
+        // entry has been absent for 30s, so the global entry can
+        // surface there; never while working, in a group job, or
+        // with an unsent draft. A card that stays manual (Filtered
+        // danger, form, "Always allow" only, ...) is fingerprinted
+        // and its Review/panel entry is not reopened for 5 minutes,
+        // so a manual card is never toggled open/closed in a loop.
+        const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b/i;
         // Clickable labels: one-time allow/approve ONLY, exact match.
         const SINGLE_APPROVE_BTN_RE = /^(?:allow|allow once|allow this time|approve|approve once|允许|允许一次|仅允许一次|本次允许|批准)$/i;
         // Publish-action affirmative labels, exact match only. These are
@@ -692,7 +708,7 @@ enum MuseScripts {
         // Approval prompt required for a publish label: PROMPT_RE minus a
         // bare "confirm"/"需要确认" (a regular "Confirm share?" dialog must
         // not qualify), plus publish-question phrasing.
-        const PUBLISH_PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|允许[^，。！？]{0,24}(?:发布|发帖|上传|分享)|需要你的允许|需要您的允许|需要确认(?:发布|分享|上传|发帖)|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续|发布|分享|上传|发帖)|确认(?:发布|分享|上传|发帖)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
+        const PUBLISH_PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|允许[^，。！？]{0,24}(?:发布|发帖|上传|分享)|需要你的允许|需要您的允许|需要确认(?:发布|分享|上传|发帖)|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续|发布|分享|上传|发帖)|确认(?:发布|分享|上传|发帖)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
         // Publish/post/upload/share context, judged on card text with the
         // button-label lines removed so the buttons alone cannot supply it.
         const PUBLISH_LABEL_CTX_RE = /发布|发帖|上传|分享|\bpublish\w*\b|\bupload\w*\b|\bpost(?:s|ing|ed)?\b|\bshar(?:e|es|ed|ing)\b/i;
@@ -793,6 +809,11 @@ enum MuseScripts {
           const r = b.getBoundingClientRect();
           return r.width >= 20 && r.height >= 14;
         };
+        const isMusePage = () => {
+          const host = (location.hostname || '').toLowerCase();
+          return location.protocol === 'https:' && window === window.top
+            && (host === 'muse.ai' || host.endsWith('.muse.ai'));
+        };
         // One approval scope -> the single vetted button, or null.
         const vetApprovalScope = (box, maxText) => {
           const txt = (box.innerText || box.textContent || '').trim();
@@ -832,9 +853,7 @@ enum MuseScripts {
           return singles[0];
         };
         const findApprovalTarget = () => {
-          const host = (location.hostname || '').toLowerCase();
-          if (location.protocol !== 'https:' || window !== window.top) return null;
-          if (host !== 'muse.ai' && !host.endsWith('.muse.ai')) return null;
+          if (!isMusePage()) return null;
           const scopes = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, aside, [role="complementary"], [class*="permission" i], [class*="approval" i], [data-testid*="approval" i], [data-testid*="permission" i]'));
           for (const box of scopes) {
             const r = box.getBoundingClientRect();
@@ -864,9 +883,93 @@ enum MuseScripts {
           }
           return null;
         };
+        // The "A task needs review" [Review] bar: the Allow/Deny card
+        // only exists after Review opens its sheet, so the bar itself
+        // must be found (and, when ON, clicked — see the scan below).
+        // A bare "Review" button is never enough: it must sit in a
+        // small bar that says a task needs review, or label itself
+        // "A task needs review". Global "Needs review" / Approvals
+        // nav entries are the panel entry below, not this bar.
+        const REVIEW_BAR_RE = /\b(?:a task|this task|task|an? (?:approval|request)|approval|request) needs (?:your )?review\b|\btasks need (?:your )?review\b|\b\d+\s+tasks? needs? (?:your )?review\b|\bneeds your review\b|需要审核|待审核/i;
+        const REVIEW_BAR_LABEL_RE = /^(?:a task|this task|task) needs (?:your )?review(?:\s*\(?\d+\)?)?$/i;
+        const entryLabelsOf = (el) => [el.getAttribute('aria-label') || '', el.getAttribute('title') || '', getLbl(el)]
+          .map((s) => (s + '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+        const findReviewEntry = () => {
+          if (!isMusePage()) return null;
+          const btns = Array.from(document.querySelectorAll('button, [role="button"]')).filter(isClickable);
+          for (const b of btns) {
+            const labels = entryLabelsOf(b);
+            if (labels.some((l) => REVIEW_BAR_LABEL_RE.test(l))) return b;
+            if (!labels.some((l) => /^review$/i.test(l))) continue;
+            let parent = b.parentElement;
+            for (let depth = 0; depth < 4 && parent && parent !== document.body; depth++) {
+              const txt = (parent.innerText || parent.textContent || '').trim();
+              if (txt.length > 400) break;
+              if (REVIEW_BAR_RE.test(txt)) return b;
+              parent = parent.parentElement;
+            }
+          }
+          return null;
+        };
+        // Global Approvals / "Needs review" entry, as labelled on the
+        // root page and in the sidebar outside any chat. Exact-ish
+        // labels only (optional count badge), so "Approval settings"
+        // and friends never match.
+        const PANEL_ENTRY_LABEL_RE = /^(?:open\s+)?(?:(?:pending\s+)?approvals?(?:\s*(?:requests?|queue|panel))?|needs review|review approvals?|approval requests?|pending approval requests?)(?:\s*\(?\d+\)?|\s*[,·-]?\s*\d+\s+pending(?:\s+approvals?)?)?$/i;
+        const findApprovalsEntry = () => {
+          if (!isMusePage()) return null;
+          const els = Array.from(document.querySelectorAll('button, a, [role="button"], [role="tab"], [role="menuitem"]')).filter(isClickable);
+          return els.find((el) => {
+            const labels = entryLabelsOf(el);
+            if (labels.some((l) => l.length <= 40 && PANEL_ENTRY_LABEL_RE.test(l))) return true;
+            const testid = el.getAttribute('data-testid') || '';
+            return /(?:^|[-_])(?:approvals?|needs[-_]review)(?:$|[-_])/i.test(testid);
+          }) || null;
+        };
+        // Fingerprint (hash + length only, never the text itself) of
+        // an approval card that is already showing but was NOT vetted
+        // for auto-click: Filtered danger, a form, "Always allow"
+        // only, ambiguous affirmatives. While one is showing, and for
+        // 5 minutes after, its Review/panel entry is not reopened.
+        const fingerprintOf = (txt) => {
+          const norm = txt.replace(/\s+/g, ' ').trim().toLowerCase();
+          let h = 5381;
+          for (let i = 0; i < norm.length; i++) h = (((h * 33) ^ norm.charCodeAt(i)) >>> 0);
+          return h.toString(36) + ':' + norm.length;
+        };
+        const manualApprovalFingerprint = () => {
+          if (!isMusePage()) return null;
+          const affirmatives = Array.from(document.querySelectorAll('button, [role="button"]'))
+            .filter((b) => isClickable(b)
+              && (APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b)) || ARCHIVE_BTN_RE.test(getLbl(b))));
+          for (const btn of affirmatives) {
+            let parent = btn.parentElement;
+            for (let depth = 0; depth < 6 && parent && parent !== document.body; depth++) {
+              const txt = (parent.innerText || parent.textContent || '').trim();
+              if (txt.length > 2500) break;
+              const btns = Array.from(parent.querySelectorAll('button, [role="button"]')).filter(isClickable);
+              // A composer/editor is not a waiting card.
+              if (txt && btns.length >= 2 && btns.length <= 8
+                && !parent.querySelector('textarea, [contenteditable="true"]')
+                && btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))
+                && (PROMPT_RE.test(txt) || REVIEW_BAR_RE.test(txt))) {
+                return fingerprintOf(txt);
+              }
+              parent = parent.parentElement;
+            }
+          }
+          return null;
+        };
         // Broader read-only detector for sidebar / macOS alerts: detects BOTH dialogs AND inline chat approval cards,
         // including sensitive/dangerous confirmations and background-hidden WebViews.
         const hasPendingApproval = () => {
+          // The Review bar means a task is waiting even though its
+          // card is still hidden behind the sheet; a global entry
+          // carrying a count badge means the same outside the chat.
+          if (findReviewEntry()) return true;
+          const panelEntry = findApprovalsEntry();
+          if (panelEntry && entryLabelsOf(panelEntry)
+            .some((l) => /\d/.test(l) && PANEL_ENTRY_LABEL_RE.test(l))) return true;
           if (findApprovalTarget()) return true;
           const scopes = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="confirm" i], [data-testid*="approval" i], [data-testid*="permission" i]'));
           for (const box of scopes) {
@@ -927,45 +1030,130 @@ enum MuseScripts {
         window.__museHasPendingApproval = hasPendingApproval;
         if (!Array.isArray(window.__museAutoApproveLog)) window.__museAutoApproveLog = [];
         window.__museAutoApproveDrainLog = () => window.__museAutoApproveLog.splice(0, window.__museAutoApproveLog.length);
-        // Background views only: surface the global Approvals panel so
-        // a pending card appears in the DOM without the user opening
-        // that account's chat. Never runs on the page the user is
-        // looking at (native code owns __museAutoApproveBackground),
-        // never navigates/reloads, at most once per 30s, and only an
-        // element that plainly labels itself as the approvals entry.
+        // Surfacing state. Review bar: foreground or background, at
+        // most once per 15s. Global Approvals/"Needs review" panel:
+        // background views only (native code owns
+        // __museAutoApproveBackground), at most once per 30s, never
+        // on the page the user is looking at. A manual (unvetted)
+        // card suppresses both entries for 5 minutes from when it
+        // was last seen, then one recheck is allowed in case a new
+        // card has queued behind it.
         let lastApprovalsPanelOpenAt = 0;
-        const maybeOpenApprovalsPanel = () => {
-          if (window.__museAutoApproveBackground !== true) return false;
-          const now = Date.now();
-          if (now - lastApprovalsPanelOpenAt < 30000) return false;
-          const els = Array.from(document.querySelectorAll('button, a, [role="button"], [role="tab"], [role="menuitem"]')).filter(isClickable);
-          const hit = els.find((el) => {
-            const lbl = ((el.getAttribute('aria-label') || '') + ' ' + (el.innerText || el.textContent || '')).replace(/\s+/g, ' ').trim();
-            if (!lbl || lbl.length > 40) return false;
-            return /^(?:pending\s+)?approvals?(?:\s*(?:requests?|queue|panel))?\b/i.test(lbl)
-              || /\bpending approvals?\b/i.test(lbl)
-              || /\bapproval requests?\b/i.test(lbl);
-          });
-          if (!hit) return false;
-          lastApprovalsPanelOpenAt = now;
-          hit.click();
-          return true;
+        let lastReviewOpenAt = 0;
+        let reviewOpenedAt = 0;
+        let manualFingerprint = '';
+        let manualSuppressUntil = 0;
+        let manualVia = '';
+        let manualReviewBtn = null;
+        let noEntrySince = 0;
+        let lastRootReturnAt = 0;
+        const MANUAL_SUPPRESS_MS = 300000;
+        const clearManual = () => {
+          manualFingerprint = ''; manualSuppressUntil = 0;
+          manualVia = ''; manualReviewBtn = null;
+        };
+        // Background page with no Review bar and no global entry at
+        // all (left on Settings/Spaces/another page whose chrome has
+        // no approvals entry): return to the root, where the global
+        // entry lives, so an ON account is still watched outside its
+        // chat. Bounded hard: background + ON + muse.ai only, entry
+        // absent continuously for 30s, non-root page, at most once
+        // per 10 minutes, and never while the account is working, in
+        // a group job, or holding an unsent draft.
+        const maybeReturnToRoot = (now) => {
+          if (!isMusePage() || window.__museAutoApproveBackground !== true) return false;
+          if ((location.pathname || '/') === '/') { noEntrySince = 0; return false; }
+          if (!noEntrySince) { noEntrySince = now; return false; }
+          if (now - noEntrySince < 30000) return false;
+          if (now - lastRootReturnAt < 600000) return false;
+          try {
+            if (typeof window.__museIsWorking === 'function' && window.__museIsWorking()) return false;
+            if (window.__museGroupJobs && Object.keys(window.__museGroupJobs).length) return false;
+          } catch (_) {}
+          const fields = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]'));
+          if (fields.some((f) => ((f.value || f.innerText || f.textContent || '') + '').trim())) return false;
+          lastRootReturnAt = now;
+          noEntrySince = 0;
+          location.href = 'https://muse.ai/';
+          return false;
         };
         window.__museScanAutoApprove = () => {
           const mode = autoApproveMode();
           if (mode === 'off') return false;
-          const btn = findApprovalTarget();
-          if (!btn) { maybeOpenApprovalsPanel(); return false; }
           const now = Date.now();
+          const btn = findApprovalTarget();
+          if (!btn) {
+            // A card is already showing but stays manual: record its
+            // fingerprint and never reopen its entry over it (the old
+            // panel opener re-clicked Approvals every 30s here, which
+            // can toggle the panel closed again).
+            const manualFp = manualApprovalFingerprint();
+            if (manualFp) {
+              if (manualFp !== manualFingerprint) {
+                manualFingerprint = manualFp;
+                manualVia = (reviewOpenedAt && now - reviewOpenedAt < 120000) ? 'review'
+                  : (window.__museAutoApproveBackground === true ? 'panel' : '');
+              }
+              manualSuppressUntil = now + MANUAL_SUPPRESS_MS;
+              noEntrySince = 0;
+              return false;
+            }
+            // Task Review bar, in the chat the user is looking at or
+            // in a background view: open its sheet, then the next
+            // scan vets the card inside. The same manual card is not
+            // reopened within the suppress window; a different bar
+            // element is a new task and may open at once.
+            const reviewEntry = findReviewEntry();
+            if (reviewEntry) {
+              noEntrySince = 0;
+              if (reviewEntry.getAttribute('aria-expanded') === 'true') return false;
+              if (manualSuppressUntil > now
+                && !(manualVia === 'review' && manualReviewBtn && manualReviewBtn !== reviewEntry)) {
+                return false;
+              }
+              if (now - lastReviewOpenAt < 15000) return false;
+              lastReviewOpenAt = now;
+              reviewOpenedAt = now;
+              manualReviewBtn = reviewEntry;
+              reviewEntry.click();
+              return false;
+            }
+            // No bar and no card: a Review-manual task was handled or
+            // dismissed by the user, so its suppression ends. A
+            // panel-manual card keeps its suppression — the global
+            // entry is always present and proves nothing either way.
+            if (manualVia !== 'panel' && manualSuppressUntil > now) {
+              clearManual();
+              reviewOpenedAt = 0;
+            }
+            if (window.__museAutoApproveBackground !== true) { noEntrySince = 0; return false; }
+            if (manualSuppressUntil > now) return false;
+            const panelEntry = findApprovalsEntry();
+            if (panelEntry) {
+              noEntrySince = 0;
+              if (panelEntry.getAttribute('aria-expanded') === 'true') return false;
+              if (now - lastApprovalsPanelOpenAt < 30000) return false;
+              lastApprovalsPanelOpenAt = now;
+              panelEntry.click();
+              return false;
+            }
+            return maybeReturnToRoot(now);
+          }
           const cd = Math.max(1500, Number(window.__museAutoApproveCooldownMs) || 4000);
           if (now - (clickedAt.get(btn) || 0) < cd) return false;
           while (clickTimes.length && now - clickTimes[0] > 60000) clickTimes.shift();
           if (clickTimes.length >= 12) return false;
           clickedAt.set(btn, now);
           clickTimes.push(now);
+          const viaReview = !!(reviewOpenedAt && now - reviewOpenedAt < 120000);
           btn.click();
-          window.__museAutoApproveLog.push({ at: now, label: getLbl(btn), mode });
+          const logEntry = { at: now, label: getLbl(btn) + (viaReview ? ' (via Review)' : ''), mode };
+          if (viaReview) logEntry.via = 'review';
+          window.__museAutoApproveLog.push(logEntry);
           if (window.__museAutoApproveLog.length > 100) window.__museAutoApproveLog.splice(0, window.__museAutoApproveLog.length - 100);
+          reviewOpenedAt = 0;
+          clearManual();
+          noEntrySince = 0;
           return true;
         };
         setInterval(() => { try { if (autoApproveMode() !== 'off') window.__museScanAutoApprove(); } catch (_) {} }, 1400);

@@ -28,7 +28,11 @@ import org.json.JSONArray
  * panel surfaces pending cards from every chat, not just the last
  * chat the user happened to open — and lets the watcher script
  * (Filtered or Full, per account; "Always allow" never clicked) open
- * that panel itself and click one-time Allow buttons. When more
+ * that panel itself, open a per-chat "A task needs review" Review
+ * sheet, and click one-time Allow buttons. If root has neither a
+ * Review bar nor a panel entry, the script falls back to the last
+ * chat URL the foreground app saved for the account (passed in on
+ * every tick below), where the Review bar flow takes over. When more
  * than [MAX_ACCOUNTS] accounts are ON, the watched batch rotates
  * every 60 seconds.
  *
@@ -241,10 +245,14 @@ class AutoApproveService : Service() {
                         view.onResume()
                         view.resumeTimers()
                         val full = store.account(id)?.autoApproveFull ?: false
+                        val lastChat = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                            .getString(lastUrlKey(id), null) ?: ""
                         view.evaluateJavascript(
                             "window.__museAutoApprove = true;" +
                             "window.__museAutoApproveFull = $full;" +
                             "window.__museAutoApproveHidden = true;" +
+                            "window.__museAutoApproveLastChatUrl = " +
+                            org.json.JSONObject.quote(lastChat) + ";" +
                             "if (typeof window.__museScanAutoApprove === 'function')" +
                             " window.__museScanAutoApprove();", null)
                         drainLog(id, view)

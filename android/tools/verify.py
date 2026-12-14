@@ -34,8 +34,8 @@ check("manifest: launcher MainActivity, no backup", ".MainActivity" in man and '
 gradle = (ROOT/"app/build.gradle.kts").read_text()
 check("universal APK: no abiFilters / ndk / splits",
       not re.search(r"abiFilters|ndk\s*\{|splits\s*\{", gradle))
-check("version 1.7.9/40, min26 target35",
-      all(s in gradle for s in ('versionName = "1.7.9"',"versionCode = 40","minSdk = 26","targetSdk = 35","compileSdk = 35")))
+check("version 1.8.0/41, min26 target35",
+      all(s in gradle for s in ('versionName = "1.8.0"',"versionCode = 41","minSdk = 26","targetSdk = 35","compileSdk = 35")))
 check("deps only webkit+coroutines", gradle.count("implementation(") == 2)
 
 # ---------- JS syntax ----------
@@ -506,6 +506,27 @@ check("dashboard: tap opens account, long-press opens Manage",
 check("dashboard: card width from window width, rebuilt on change",
       "resources.configuration.screenWidthDp" in main_kt
       and "override fun onConfigurationChanged" in main_kt)
+
+# ---------- auto-approve Review sheet / outside chat ----------
+_aa_js = (ROOT/"app/src/main/assets/auto-approve.js").read_text()
+_service_kt = (ROOT/"app/src/main/java/com/fallahibagaskara/museswitcher"
+               "/AutoApproveService.kt").read_text()
+check("auto-approve: Review bar detection (exact Review + needs review)",
+      all(x in _aa_js for x in ("findReviewBar", "NEEDS_REVIEW_RE",
+          "maybeOpenReviewBar", "suppressedReviewSig", "manualFingerprints",
+          "closeOpenSheet", "Review: ")))
+check("auto-approve: opener cooldown shared 15s, click cap kept",
+      "now - lastPanelOpenAt >= 15000" in _aa_js
+      and "clickTimes.length >= 12" in _aa_js
+      and "always allow" in _aa_js.lower())
+check("auto-approve: hidden root panel + last-chat fallback",
+      all(x in _aa_js for x in ("maybeOpenApprovalsPanel", "maybeOpenLastChat",
+          "__museAutoApproveLastChatUrl", "__museAutoApproveHidden")))
+check("auto-approve service: root load + last chat URL passed to watcher",
+      "view.loadUrl(WebViewManager.MUSE_URL)" in _service_kt
+      and "__museAutoApproveLastChatUrl" in _service_kt
+      and "lastUrlKey(id)" in _service_kt
+      and "__museAutoApproveHidden = true" in _service_kt)
 
 print(f"\n{len(fails)} failure(s)")
 sys.exit(1 if fails else 0)
