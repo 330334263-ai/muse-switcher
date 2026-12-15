@@ -32,6 +32,7 @@ import UIKit
 /// - "Continue in account" waits until the round is over, for the same
 ///   unmounting reason.
 struct GroupChatsView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     @EnvironmentObject private var store: AccountStore
     @Environment(\.dismiss) private var dismiss
     @StateObject private var engine = GroupChatEngine()
@@ -60,9 +61,9 @@ struct GroupChatsView: View {
                             // Deleted out from under the push — say so
                             // instead of showing an empty thread.
                             ContentUnavailableView(
-                                "This group is gone",
+                                L("This group is gone"),
                                 systemImage: "person.2.slash",
-                                description: Text("It was deleted, so there is no thread to show.")
+                                description: Text(L("It was deleted, so there is no thread to show."))
                             )
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(Color(uiColor: .systemGroupedBackground))
@@ -96,7 +97,7 @@ struct GroupChatsView: View {
             GroupKnowledgeView(group: request.group, groupStore: groupStore, engine: engine)
         }
         .confirmationDialog(
-            "Delete this group?",
+            L("Delete this group?"),
             isPresented: Binding(
                 get: { pendingDeletion != nil },
                 set: { if !$0 { pendingDeletion = nil } }
@@ -104,17 +105,17 @@ struct GroupChatsView: View {
             titleVisibility: .visible,
             presenting: pendingDeletion
         ) { group in
-            Button("Delete “\(group.name)”", role: .destructive) {
+            Button(String(format: L("Delete “%@”"), group.name), role: .destructive) {
                 groupStore.deleteGroup(id: group.id)
                 path.removeAll { $0 == group.id }
                 pendingDeletion = nil
             }
-            Button("Cancel", role: .cancel) { pendingDeletion = nil }
+            Button(L("Cancel"), role: .cancel) { pendingDeletion = nil }
         } message: { group in
-            Text("The group and its whole message history (\(group.messages.count) \(group.messages.count == 1 ? "message" : "messages")), shared context and skills are removed from this iPhone. The accounts themselves, and the chats inside muse.ai, are untouched. This cannot be undone.")
+            Text(String(format: L("The group and its whole message history (%@ %@), shared context and skills are removed from this iPhone. The accounts themselves, and the chats inside muse.ai, are untouched. This cannot be undone."), "\(group.messages.count)", L(group.messages.count == 1 ? "message" : "messages")))
         }
         .confirmationDialog(
-            "Start a new topic?",
+            L("Start a new topic?"),
             isPresented: Binding(
                 get: { pendingNewTopic != nil },
                 set: { if !$0 { pendingNewTopic = nil } }
@@ -122,17 +123,17 @@ struct GroupChatsView: View {
             titleVisibility: .visible,
             presenting: pendingNewTopic
         ) { group in
-            Button("Keep shared context") {
+            Button(L("Keep shared context")) {
                 startNewTopic(groupID: group.id, keepContext: true)
                 pendingNewTopic = nil
             }
-            Button("Clear shared context too", role: .destructive) {
+            Button(L("Clear shared context too"), role: .destructive) {
                 startNewTopic(groupID: group.id, keepContext: false)
                 pendingNewTopic = nil
             }
-            Button("Cancel", role: .cancel) { pendingNewTopic = nil }
+            Button(L("Cancel"), role: .cancel) { pendingNewTopic = nil }
         } message: { group in
-            Text("“\(group.name)” starts over: its messages here are cleared and every member is re-briefed on the next send. Members, roles and skills stay. Nothing is deleted inside the accounts' own muse.ai chats.")
+            Text(String(format: L("“%@” starts over: its messages here are cleared and every member is re-briefed on the next send. Members, roles and skills stay. Nothing is deleted inside the accounts' own muse.ai chats."), group.name))
         }
     }
 
@@ -168,9 +169,9 @@ struct GroupChatsView: View {
                     }
                     if !archivedGroups.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Archive")
+                            Text(L("Archive"))
                                 .font(.headline)
-                            Text("Kept from the old one-prompt group chats. Read-only — open one to reread it, or delete it from its menu.")
+                            Text(L("Kept from the old one-prompt group chats. Read-only — open one to reread it, or delete it from its menu."))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -186,20 +187,20 @@ struct GroupChatsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("Group Chats")
+        .navigationTitle(L("Group Chats"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Close") { dismiss() }
+                Button(L("Close")) { dismiss() }
                     .disabled(engine.isRunning)
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
                     editorRequest = GroupEditorRequest(group: nil)
                 } label: {
-                    Label("New group", systemImage: "plus")
+                    Label(L("New group"), systemImage: "plus")
                 }
                 .disabled(store.accounts.isEmpty)
             }
@@ -212,8 +213,8 @@ struct GroupChatsView: View {
         let runningName = engine.runningGroupID.flatMap { groupStore.group(id: $0)?.name }
         return HStack(spacing: 10) {
             ProgressView()
-            Text(runningName.map { "“\($0)” is running — keep this screen open. You can read any group meanwhile, but sending waits until this round finishes, and Close is paused so the pages stay alive." }
-                 ?? "A round is running — keep this screen open. You can read any group meanwhile, but sending waits until it finishes.")
+            Text(runningName.map { String(format: L("“%@” is running — keep this screen open. You can read any group meanwhile, but sending waits until this round finishes, and Close is paused so the pages stay alive."), $0) }
+                 ?? L("A round is running — keep this screen open. You can read any group meanwhile, but sending waits until it finishes."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -225,17 +226,17 @@ struct GroupChatsView: View {
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Several accounts, one room")
+                Text(L("Several accounts, one room"))
                     .font(.title2.weight(.bold))
-                Text("A group keeps its members, its history and what they share: background context, a role for each member, and skills. Ask everyone at once, let one draft and the others review, or let members hand off to each other — the same collaboration modes as the Mac app.")
+                Text(L("A group keeps its members, its history and what they share: background context, a role for each member, and skills. Ask everyone at once, let one draft and the others review, or let members hand off to each other — the same collaboration modes as the Mac app."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             if store.accounts.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Add an account first", systemImage: "person.2")
+                    Label(L("Add an account first"), systemImage: "person.2")
                         .font(.body.weight(.semibold))
-                    Text("A group is made of your Muse accounts, and there are none on this iPhone yet. Add one or two on the dashboard, then come back.")
+                    Text(L("A group is made of your Muse accounts, and there are none on this iPhone yet. Add one or two on the dashboard, then come back."))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -246,7 +247,7 @@ struct GroupChatsView: View {
                 Button {
                     editorRequest = GroupEditorRequest(group: nil)
                 } label: {
-                    Label("Create your first group", systemImage: "person.2.badge.plus")
+                    Label(L("Create your first group"), systemImage: "person.2.badge.plus")
                         .font(.body.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
@@ -281,7 +282,7 @@ struct GroupChatsView: View {
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 18)
                 .padding(.top, 2)
-            Text(text)
+            Text(L(text))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -305,7 +306,7 @@ struct GroupChatsView: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     if group.isArchive {
-                        badge("Archive · read-only", color: .secondary)
+                        badge(L("Archive · read-only"), color: .secondary)
                     } else {
                         badge(group.workflowMode.label, color: .accentColor)
                     }
@@ -318,7 +319,7 @@ struct GroupChatsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        Text("\(group.messages.count) \(group.messages.count == 1 ? "message" : "messages")\(enabledSkills > 0 ? " · \(enabledSkills) \(enabledSkills == 1 ? "skill" : "skills") on" : "") · \(group.messages.isEmpty ? "created" : "active") \(AppTheme.relativeText(for: lastActivity(of: group)))")
+                        Text("\(group.messages.count) \(L(group.messages.count == 1 ? "message" : "messages"))\(enabledSkills > 0 ? " · \(enabledSkills) \(L(enabledSkills == 1 ? "skill" : "skills")) \(L("on"))" : "") · \(L(group.messages.isEmpty ? "created" : "active")) \(AppTheme.relativeText(for: lastActivity(of: group)))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -327,7 +328,7 @@ struct GroupChatsView: View {
                     if isRunningThis {
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.small)
-                            Text("Running")
+                            Text(L("Running"))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Color.accentColor)
                         }
@@ -338,7 +339,7 @@ struct GroupChatsView: View {
                     }
                 }
                 if engine.isRunning, !isRunningThis, !group.isArchive {
-                    Text("Readable now; sending waits for the running round.")
+                    Text(L("Readable now; sending waits for the running round."))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -353,18 +354,18 @@ struct GroupChatsView: View {
             groupMenu(group, isRunningThis: isRunningThis)
                 .padding(6)
         }
-        .accessibilityLabel("\(group.name), \(group.isArchive ? "archived, read-only" : group.workflowMode.label), \(liveMembers.count) members, \(group.messages.count) messages\(isRunningThis ? ", running" : "")")
+        .accessibilityLabel(String(format: L("%@, %@, %@ members, %@ messages%@"), group.name, group.isArchive ? L("archived, read-only") : L(group.workflowMode.label), "\(liveMembers.count)", "\(group.messages.count)", isRunningThis ? L(", running") : ""))
     }
 
     private func memberLine(live: Int, missing: Int, archive: Bool) -> String {
-        var line = "\(live) \(live == 1 ? "member" : "members")"
+        var line = String(format: L(live == 1 ? "%@ member" : "%@ members"), "\(live)")
         if missing > 0 {
             line += archive
-                ? " · \(missing) no longer in the app"
-                : " · \(missing) removed — edit to tidy up"
+                ? String(format: L(" · %@ no longer in the app"), "\(missing)")
+                : String(format: L(" · %@ removed — edit to tidy up"), "\(missing)")
         }
         if live == 0, !archive {
-            line = "No members left — edit to add accounts"
+            line = L("No members left — edit to add accounts")
         }
         return line
     }
@@ -404,7 +405,7 @@ struct GroupChatsView: View {
     }
 
     private func badge(_ text: String, color: Color) -> some View {
-        Text(text)
+        Text(L(text))
             .font(.caption2.weight(.bold))
             .foregroundStyle(color)
             .lineLimit(1)
@@ -419,32 +420,32 @@ struct GroupChatsView: View {
                 Button(role: .destructive) {
                     pendingDeletion = group
                 } label: {
-                    Label("Delete group…", systemImage: "trash")
+                    Label(L("Delete group…"), systemImage: "trash")
                 }
             } else {
                 Button {
                     editorRequest = GroupEditorRequest(group: groupStore.group(id: group.id) ?? group)
                 } label: {
-                    Label("Edit group", systemImage: "person.2.badge.gearshape")
+                    Label(L("Edit group"), systemImage: "person.2.badge.gearshape")
                 }
                 .disabled(isRunningThis)
                 Button {
                     knowledgeRequest = GroupKnowledgeRequest(group: groupStore.group(id: group.id) ?? group)
                 } label: {
-                    Label("Knowledge & skills", systemImage: "book")
+                    Label(L("Knowledge & skills"), systemImage: "book")
                 }
                 .disabled(isRunningThis)
                 Button {
                     pendingNewTopic = group
                 } label: {
-                    Label("New topic…", systemImage: "sparkles")
+                    Label(L("New topic…"), systemImage: "sparkles")
                 }
                 .disabled(isRunningThis || group.messages.isEmpty)
                 Divider()
                 Button(role: .destructive) {
                     pendingDeletion = group
                 } label: {
-                    Label("Delete group…", systemImage: "trash")
+                    Label(L("Delete group…"), systemImage: "trash")
                 }
                 .disabled(isRunningThis)
             }
@@ -455,7 +456,7 @@ struct GroupChatsView: View {
                 .frame(width: 36, height: 36)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel("Options for \(group.name)")
+        .accessibilityLabel(String(format: L("Options for %@"), group.name))
     }
 
     /// Desktop's two-choice new topic: messages always go, the shared
@@ -511,6 +512,7 @@ private struct GroupKnowledgeRequest: Identifiable {
 /// and editable because review flow is defined by it: first drafts, last
 /// finalises.
 private struct GroupEditorView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     let existing: GroupChatGroup?
     @ObservedObject var groupStore: GroupChatStore
     @ObservedObject var engine: GroupChatEngine
@@ -570,14 +572,14 @@ private struct GroupEditorView: View {
             .scrollDismissesKeyboard(.interactively)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle(existing == nil ? "New group" : "Edit group")
+            .navigationTitle(existing == nil ? L("New group") : L("Edit group"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(L("Cancel")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(existing == nil ? "Create" : "Save") { save() }
+                    Button(existing == nil ? L("Create") : L("Save")) { save() }
                         .disabled(!canSave)
                 }
             }
@@ -593,30 +595,30 @@ private struct GroupEditorView: View {
         .sheet(item: $knowledgeRequest) { request in
             GroupKnowledgeView(group: request.group, groupStore: groupStore, engine: engine)
         }
-        .confirmationDialog("Delete this group?", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
+        .confirmationDialog(L("Delete this group?"), isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
             if let existing {
-                Button("Delete “\(existing.name)”", role: .destructive) {
+                Button(String(format: L("Delete “%@”"), existing.name), role: .destructive) {
                     groupStore.deleteGroup(id: existing.id)
                     dismiss()
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(L("Cancel"), role: .cancel) {}
         } message: {
-            Text("The group and its whole message history, shared context and skills are removed from this iPhone. The accounts themselves are untouched. This cannot be undone.")
+            Text(L("The group and its whole message history, shared context and skills are removed from this iPhone. The accounts themselves are untouched. This cannot be undone."))
         }
     }
 
     private var nameSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Name").font(.headline)
+                Text(L("Name")).font(.headline)
                 Spacer()
                 Text("\(name.count)/32")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .monospacedDigit()
             }
-            TextField("e.g. Code review board", text: $name)
+            TextField(L("e.g. Code review board"), text: $name)
                 .font(.body)
                 .padding(14)
                 .appCard()
@@ -629,9 +631,9 @@ private struct GroupEditorView: View {
     private var membersSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Members").font(.headline)
+                Text(L("Members")).font(.headline)
                 Spacer()
-                Text(selectedOrder.isEmpty ? "Pick at least one" : "\(selectedOrder.count) picked")
+                Text(selectedOrder.isEmpty ? L("Pick at least one") : String(format: L("%@ picked"), "\(selectedOrder.count)"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
@@ -645,12 +647,12 @@ private struct GroupEditorView: View {
             }
             .appCard()
             if missingMemberCount > 0 {
-                Label("\(missingMemberCount) former \(missingMemberCount == 1 ? "member was" : "members were") deleted from the app and will be dropped when you save. Their old messages stay in the thread under their name.",
+                Label(String(format: L("%@ former %@ deleted from the app and will be dropped when you save. Their old messages stay in the thread under their name."), "\(missingMemberCount)", L(missingMemberCount == 1 ? "member was" : "members were")),
                       systemImage: "person.crop.circle.badge.exclamationmark")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
-            Text("No upper limit — but every member is a full desktop muse.ai, run in waves, so a big group takes a while and every account spends its own quota. Two to five is the sweet spot on a phone.")
+            Text(L("No upper limit — but every member is a full desktop muse.ai, run in waves, so a big group takes a while and every account spends its own quota. Two to five is the sweet spot on a phone."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -672,7 +674,7 @@ private struct GroupEditorView: View {
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    Text(account.email ?? (account.isLoggedIn ? "Logged in" : "Not logged in yet — it will be skipped until it is"))
+                    Text(account.email ?? (account.isLoggedIn ? L("Logged in") : L("Not logged in yet — it will be skipped until it is")))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -702,7 +704,7 @@ private struct GroupEditorView: View {
 
     private var orderSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Speaking order").font(.headline)
+            Text(L("Speaking order")).font(.headline)
             VStack(spacing: 0) {
                 ForEach(Array(selectedOrder.enumerated()), id: \.element) { index, accountID in
                     if let account = store.account(id: accountID) {
@@ -716,7 +718,7 @@ private struct GroupEditorView: View {
                                 .font(.body.weight(.medium))
                                 .lineLimit(1)
                             if mode == .review {
-                                Text(index == 0 ? "drafts" : (index == selectedOrder.count - 1 ? "finalises" : "reviews"))
+                                Text(index == 0 ? L("drafts") : (index == selectedOrder.count - 1 ? L("finalises") : L("reviews")))
                                     .font(.caption2.weight(.bold))
                                     .foregroundStyle(Color.accentColor)
                                     .padding(.horizontal, 7)
@@ -730,14 +732,14 @@ private struct GroupEditorView: View {
                                 Image(systemName: "chevron.up").frame(width: 32, height: 32)
                             }
                             .disabled(index == 0)
-                            .accessibilityLabel("Move \(account.name) earlier")
+                            .accessibilityLabel(String(format: L("Move %@ earlier"), account.name))
                             Button {
                                 selectedOrder.swapAt(index, index + 1)
                             } label: {
                                 Image(systemName: "chevron.down").frame(width: 32, height: 32)
                             }
                             .disabled(index == selectedOrder.count - 1)
-                            .accessibilityLabel("Move \(account.name) later")
+                            .accessibilityLabel(String(format: L("Move %@ later"), account.name))
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
@@ -749,8 +751,8 @@ private struct GroupEditorView: View {
             }
             .appCard()
             Text(mode == .review
-                 ? "Review flow is defined by this order: the first member drafts, the middle members cross-review, the last one finalises."
-                 : "Answers are shown in this order, and it is the order waves start in.")
+                 ? L("Review flow is defined by this order: the first member drafts, the middle members cross-review, the last one finalises.")
+                 : L("Answers are shown in this order, and it is the order waves start in."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -758,7 +760,7 @@ private struct GroupEditorView: View {
 
     private var modeSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Collaboration mode").font(.headline)
+            Text(L("Collaboration mode")).font(.headline)
             VStack(spacing: 0) {
                 ForEach(Array(GroupWorkflowMode.allCases.enumerated()), id: \.element) { index, candidate in
                     Button {
@@ -770,7 +772,7 @@ private struct GroupEditorView: View {
                                 .foregroundStyle(Color.accentColor)
                                 .frame(width: 24)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(candidate.label)
+                                Text(L(candidate.label))
                                     .font(.body.weight(.semibold))
                                     .foregroundStyle(.primary)
                                 Text(modeExplanation(candidate))
@@ -788,7 +790,7 @@ private struct GroupEditorView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(candidate.label). \(modeExplanation(candidate))")
+                    .accessibilityLabel("\(L(candidate.label)). \(modeExplanation(candidate))")
                     .accessibilityAddTraits(mode == candidate ? [.isSelected] : [])
                     if index < GroupWorkflowMode.allCases.count - 1 {
                         Divider().padding(.leading, 50)
@@ -799,15 +801,17 @@ private struct GroupEditorView: View {
 
             if mode == .a2aRelay {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Handoff limit")
+                    Text(L("Handoff limit"))
                         .font(.subheadline.weight(.semibold))
-                    Picker("Handoff limit", selection: $hops) {
+                    Picker(selection: $hops) {
                         ForEach(1...3, id: \.self) { value in
-                            Text(value == 1 ? "1 hop" : "\(value) hops").tag(value)
+                            Text(value == 1 ? L("1 hop") : String(format: L("%@ hops"), "\(value)")).tag(value)
                         }
+                    } label: {
+                        Text(L("Handoff limit"))
                     }
                     .pickerStyle(.segmented)
-                    Text("How many times a reply may hand off to another member before the round stops on its own. Each hop is another full answer, on that account's quota.")
+                    Text(L("How many times a reply may hand off to another member before the round stops on its own. Each hop is another full answer, on that account's quota."))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -816,13 +820,13 @@ private struct GroupEditorView: View {
                 .appCard()
             }
             if mode == .review, selectedOrder.count < 2 {
-                Label("Pick at least two members for a real draft-and-review chain.",
+                Label(L("Pick at least two members for a real draft-and-review chain."),
                       systemImage: "person.2")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
             if mode == .a2aRelay, selectedOrder.count < 2 {
-                Label("A handoff needs someone to hand off to — pick at least two members.",
+                Label(L("A handoff needs someone to hand off to — pick at least two members."),
                       systemImage: "person.2")
                     .font(.caption)
                     .foregroundStyle(.orange)
@@ -841,11 +845,11 @@ private struct GroupEditorView: View {
     private func modeExplanation(_ mode: GroupWorkflowMode) -> String {
         switch mode {
         case .parallel:
-            return "All target members answer at the same time — best for comparing takes."
+            return L("All target members answer at the same time — best for comparing takes.")
         case .review:
-            return "First member drafts → middle members cross-review → last member finalises."
+            return L("First member drafts → middle members cross-review → last member finalises.")
         case .a2aRelay:
-            return "Members can @mention another member in a reply to hand off automatically."
+            return L("Members can @mention another member in a reply to hand off automatically.")
         }
     }
 
@@ -859,10 +863,10 @@ private struct GroupEditorView: View {
                     .foregroundStyle(Color.accentColor)
                     .frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Knowledge & skills")
+                    Text(L("Knowledge & skills"))
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text("Shared context, a role per member, group skills. Uses the saved members — save member changes first if you just made some.")
+                    Text(L("Shared context, a role per member, group skills. Uses the saved members — save member changes first if you just made some."))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
@@ -883,7 +887,7 @@ private struct GroupEditorView: View {
         Button(role: .destructive) {
             showDeleteConfirmation = true
         } label: {
-            Label("Delete group", systemImage: "trash")
+            Label(L("Delete group"), systemImage: "trash")
                 .font(.body.weight(.semibold))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
@@ -942,6 +946,7 @@ private struct GroupEditorView: View {
 /// written (or pasted) per group here — the closest honest equivalent,
 /// and the screen says so.
 private struct GroupKnowledgeView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     let group: GroupChatGroup
     @ObservedObject var groupStore: GroupChatStore
     @ObservedObject var engine: GroupChatEngine
@@ -976,7 +981,7 @@ private struct GroupKnowledgeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("Folded into the next prompt each member receives after you save — once per account, inside its own open chat, so that first reply carries a little extra quota.")
+                    Text(L("Folded into the next prompt each member receives after you save — once per account, inside its own open chat, so that first reply carries a little extra quota."))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     contextSection
@@ -988,14 +993,14 @@ private struct GroupKnowledgeView: View {
             .scrollDismissesKeyboard(.interactively)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("Knowledge & skills")
+            .navigationTitle(L("Knowledge & skills"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(L("Cancel")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }
+                    Button(L("Save")) { save() }
                         .disabled(context.count > Self.contextLimit)
                 }
             }
@@ -1014,7 +1019,7 @@ private struct GroupKnowledgeView: View {
     private var contextSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Shared context").font(.headline)
+                Text(L("Shared context")).font(.headline)
                 Spacer()
                 Text("\(context.count)/\(Self.contextLimit)")
                     .font(.caption)
@@ -1023,7 +1028,7 @@ private struct GroupKnowledgeView: View {
             }
             ZStack(alignment: .topLeading) {
                 if context.isEmpty {
-                    Text("Project background, goals, constraints, or conclusions from past discussions…")
+                    Text(L("Project background, goals, constraints, or conclusions from past discussions…"))
                         .font(.body)
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 14)
@@ -1038,8 +1043,8 @@ private struct GroupKnowledgeView: View {
             }
             .appCard()
             Text(context.count > Self.contextLimit
-                 ? "Over the \(Self.contextLimit)-character limit the Mac app uses — trim it to save. Nothing is cut off behind your back."
-                 : "Background every member should know, up to \(Self.contextLimit) characters. It is sent into each account's open chat, so keep secrets you would not type there out of it.")
+                 ? String(format: L("Over the %@-character limit the Mac app uses — trim it to save. Nothing is cut off behind your back."), "\(Self.contextLimit)")
+                 : String(format: L("Background every member should know, up to %@ characters. It is sent into each account's open chat, so keep secrets you would not type there out of it."), "\(Self.contextLimit)"))
                 .font(.caption)
                 .foregroundStyle(context.count > Self.contextLimit ? Color.red : Color.secondary)
         }
@@ -1048,9 +1053,9 @@ private struct GroupKnowledgeView: View {
     @ViewBuilder
     private var rolesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Member roles").font(.headline)
+            Text(L("Member roles")).font(.headline)
             if liveMembers.isEmpty {
-                Text("No members left in the app — edit the group to add accounts before giving anyone a role.")
+                Text(L("No members left in the app — edit the group to add accounts before giving anyone a role."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -1064,7 +1069,7 @@ private struct GroupKnowledgeView: View {
                                     .lineLimit(1)
                             }
                             TextField(
-                                "e.g. Senior architect / Security auditor / Product manager",
+                                L("e.g. Senior architect / Security auditor / Product manager"),
                                 text: Binding(
                                     get: { roles[account.id] ?? "" },
                                     set: { roles[account.id] = $0 }
@@ -1082,7 +1087,7 @@ private struct GroupKnowledgeView: View {
                     }
                 }
                 .appCard()
-                Text("Free text, told to that member and listed for the others — “you are the security auditor” genuinely changes the answers. Leave blank for no role.")
+                Text(L("Free text, told to that member and listed for the others — “you are the security auditor” genuinely changes the answers. Leave blank for no role."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1092,13 +1097,13 @@ private struct GroupKnowledgeView: View {
     private var skillsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Group skills").font(.headline)
+                Text(L("Group skills")).font(.headline)
                 Spacer()
-                Text("\(skills.filter(\.enabled).count) on")
+                Text(String(format: L("%@ on"), "\(skills.filter(\.enabled).count)"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
-            Text("The Mac app imports these from a global skill library; this app has no library, so a skill here is written or pasted per group. Enabled skills are briefed to every member with the shared context.")
+            Text(L("The Mac app imports these from a global skill library; this app has no library, so a skill here is written or pasted per group. Enabled skills are briefed to every member with the shared context."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ForEach(skills, id: \.id) { skill in
@@ -1107,7 +1112,7 @@ private struct GroupKnowledgeView: View {
             Button {
                 skillRequest = GroupSkillRequest(skill: nil)
             } label: {
-                Label("Add a skill", systemImage: "plus")
+                Label(L("Add a skill"), systemImage: "plus")
                     .font(.body.weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -1140,7 +1145,7 @@ private struct GroupKnowledgeView: View {
                     }
                 ))
                 .labelsHidden()
-                .accessibilityLabel("\(skill.name) enabled")
+                .accessibilityLabel(String(format: L("%@ enabled"), skill.name))
             }
             Text(skill.content)
                 .font(.caption)
@@ -1151,7 +1156,7 @@ private struct GroupKnowledgeView: View {
                 Button {
                     skillRequest = GroupSkillRequest(skill: skills.first { $0.id == skill.id } ?? skill)
                 } label: {
-                    Label("Edit", systemImage: "pencil")
+                    Label(L("Edit"), systemImage: "pencil")
                         .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.bordered)
@@ -1159,14 +1164,14 @@ private struct GroupKnowledgeView: View {
                 Button(role: .destructive) {
                     skills.removeAll { $0.id == skill.id }
                 } label: {
-                    Label("Remove", systemImage: "trash")
+                    Label(L("Remove"), systemImage: "trash")
                         .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 Spacer()
                 if !skill.enabled {
-                    Text("Off — kept here, not briefed")
+                    Text(L("Off — kept here, not briefed"))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -1212,6 +1217,7 @@ private struct GroupSkillRequest: Identifiable {
 /// One skill: a name, a one-line description, and the instructions
 /// themselves. Pasting a SKILL.md body from the Mac app works fine.
 private struct GroupSkillEditorView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     let existing: GroupSharedSkill?
     let onSave: (GroupSharedSkill) -> Void
 
@@ -1240,15 +1246,15 @@ private struct GroupSkillEditorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Skill name").font(.headline)
-                        TextField("e.g. Code security review", text: $name)
+                        Text(L("Skill name")).font(.headline)
+                        TextField(L("e.g. Code security review"), text: $name)
                             .font(.body)
                             .padding(14)
                             .appCard()
                     }
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Description").font(.headline)
-                        TextField("One line: when should members use this?", text: $skillDescription, axis: .vertical)
+                        Text(L("Description")).font(.headline)
+                        TextField(L("One line: when should members use this?"), text: $skillDescription, axis: .vertical)
                             .font(.body)
                             .lineLimit(1...3)
                             .padding(14)
@@ -1256,16 +1262,16 @@ private struct GroupSkillEditorView: View {
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("Instructions").font(.headline)
+                            Text(L("Instructions")).font(.headline)
                             Spacer()
-                            Text("\(content.count) characters")
+                            Text(String(format: L("%@ characters"), "\(content.count)"))
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
                                 .monospacedDigit()
                         }
                         ZStack(alignment: .topLeading) {
                             if content.isEmpty {
-                                Text("The skill itself — rules, checklists, house style. Pasting a SKILL.md body from the Mac app works.")
+                                Text(L("The skill itself — rules, checklists, house style. Pasting a SKILL.md body from the Mac app works."))
                                     .font(.body)
                                     .foregroundStyle(.tertiary)
                                     .padding(.horizontal, 14)
@@ -1282,9 +1288,9 @@ private struct GroupSkillEditorView: View {
                     }
                     Toggle(isOn: $enabled) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Enabled")
+                            Text(L("Enabled"))
                                 .font(.body.weight(.semibold))
-                            Text("Off keeps the skill in the group without briefing it to anyone.")
+                            Text(L("Off keeps the skill in the group without briefing it to anyone."))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -1297,14 +1303,14 @@ private struct GroupSkillEditorView: View {
             .scrollDismissesKeyboard(.interactively)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle(existing == nil ? "New skill" : "Edit skill")
+            .navigationTitle(existing == nil ? L("New skill") : L("Edit skill"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(L("Cancel")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    Button(L("Save")) {
                         onSave(GroupSharedSkill(
                             id: existing?.id ?? UUID(),
                             name: name.trimmingCharacters(in: .whitespacesAndNewlines),

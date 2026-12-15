@@ -3,12 +3,14 @@ import SwiftUI
 @main
 struct MuseSwitcherApp: App {
     @StateObject private var store = AccountStore()
+    @AppStorage("appLanguage") private var appLanguage = "en"
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environmentObject(store)
+                .environment(\.locale, Locale(identifier: appLanguage == "id" ? "id" : "en"))
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .background {
                         // Refresh the accounts.json cookie mirror before

@@ -82,17 +82,18 @@ final class GroupWebViewContainer: UIView {
 /// once, a queued member is doing nothing yet, and a screen of blue pills
 /// would claim otherwise.
 struct GroupStatusPill: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     let status: GroupChatStatus
 
     var body: some View {
-        Text(status.label)
+        Text(L(status.label))
             .font(.caption2.weight(.bold))
             .foregroundStyle(color)
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
             .background(Capsule().fill(color.opacity(0.13)))
             .fixedSize()
-            .accessibilityLabel("Status: \(status.label)")
+            .accessibilityLabel("\(L("Status")): \(L(status.label))")
     }
 
     private var color: Color {

@@ -99,12 +99,13 @@ class AutoApproveService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        L10n.init(this) // notification wording follows the app language
         store = AppStore(this)
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(NotificationChannel(
                 CHANNEL_ID, "Auto-approve", NotificationManager.IMPORTANCE_LOW
-            ).apply { description = "Keeps auto-approve running in the background" })
+            ).apply { description = L10n.tr("Keeps auto-approve running in the background") })
         }
     }
 
@@ -309,13 +310,13 @@ class AutoApproveService : Service() {
             @Suppress("DEPRECATION") Notification.Builder(this)
         }
         return builder
-            .setContentTitle("Muse Switcher — auto-approve active")
-            .setContentText(text)
+            .setContentTitle(L10n.tr("Muse Switcher — auto-approve active"))
+            .setContentText(L10n.tr(text))
             .setSmallIcon(applicationInfo.icon)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(
-                null, "Stop", stopIntent).build())
+                null, L10n.tr("Stop"), stopIntent).build())
             .build()
     }
 

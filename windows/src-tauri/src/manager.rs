@@ -1,8 +1,9 @@
 use crate::crypto_backup::{
   decrypt_backup_envelope, encrypt_backup_payload, extract_email_hint_from_cookies,
-  format_cookies_export, is_muse_allowed_cookie_domain, normalize_account_proxy,
-  parse_cookie_input, parse_legacy_chrome_export, pull_encrypted_webdav, push_encrypted_webdav,
-  summarize_cookie_expiry, test_proxy_connection, test_webdav_connection,
+  fetch_exit_ip, format_cookies_export, is_muse_allowed_cookie_domain, masked_proxy_label,
+  normalize_account_proxy, parse_cookie_input, parse_legacy_chrome_export, proxy_has_credentials,
+  pull_encrypted_webdav, push_encrypted_webdav, summarize_cookie_expiry, test_proxy_connection,
+  test_webdav_connection,
 };
 use crate::group_engine::{
   build_group_member_prompt, build_review_stage_instruction, evaluate_account_quota,
@@ -14,7 +15,7 @@ use crate::group_engine::{
 use crate::models::{
   ensure_builtin_plugins, generate_random_hex, generate_relay_e2ee_key, load_store,
   merge_site_adapters, now_ms, resolve_adapter_for_host, save_store_atomic, AccountBotState,
-  AccountPageError, AutoApproveLogEntry, BackupPayload, CookieSpec, DownloadItemRecord, ExternalAgentRecord,
+  AccountPageError, AccountProxyState, AutoApproveLogEntry, BackupPayload, CookieSpec, DownloadItemRecord, ExternalAgentRecord,
   GroupChatMessage, GroupChatRecord, GroupMemberRole, GroupSharedSkill, ManagerSnapshot, MemberKey,
   MuseAccountRecord, MuseStoreFile, PluginSlashCommand, QuickPromptRecord, QuotaDetail, RelayState,
   SiteAdapterConfig, SiteAdaptersSnapshot, SkillRecord, SyncImportSummary, UpdateState,
@@ -46,6 +47,10 @@ struct WarmEntry {
   ready: bool,
   is_foreground: bool,
   last_used_ms: i64,
+  /// Proxy this webview was actually built with. ensure_account_view
+  /// rebuilds on mismatch so an open view never silently keeps the
+  /// old route after a proxy Save/import.
+  applied_proxy_url: Option<String>,
 }
 
 struct InnerState {
@@ -68,6 +73,7 @@ struct InnerState {
   warm_pool: HashMap<String, WarmEntry>,
   account_errors: HashMap<String, String>,
   account_bot_states: HashMap<String, String>,
+  proxy_states: HashMap<String, AccountProxyState>,
   syncing_account_ids: HashSet<String>,
   typed_email_hints: HashMap<String, String>,
   busy_members: HashSet<String>,
@@ -123,6 +129,7 @@ impl AppManager {
         warm_pool: HashMap::new(),
         account_errors: HashMap::new(),
         account_bot_states: HashMap::new(),
+        proxy_states: HashMap::new(),
         syncing_account_ids: HashSet::new(),
         typed_email_hints: HashMap::new(),
         busy_members: HashSet::new(),
@@ -178,6 +185,7 @@ impl AppManager {
           status: v.clone(),
         })
         .collect(),
+      proxy_states: Self::current_proxy_states_locked(st),
       syncing_account_ids: st.syncing_account_ids.iter().cloned().collect(),
       group_chats: st.store.group_chats.clone(),
       active_group_id: st.active_group_id.clone(),
@@ -201,6 +209,57 @@ impl AppManager {
       relay_state: st.relay_state.clone(),
       auto_approve_log: st.store.auto_approve_log.clone(),
     }
+  }
+
+  /// Badge state per proxied account (macOS parity): a stored state
+  /// is trusted only while its label matches the saved proxy.
+  fn current_proxy_states_locked(st: &InnerState) -> Vec<AccountProxyState> {
+    st.store
+      .accounts
+      .iter()
+      .filter_map(|acc| {
+        let proxy_url = acc.proxy_url.as_deref().filter(|s| !s.trim().is_empty())?;
+        let label = masked_proxy_label(Some(proxy_url));
+        if let Some(stored) = st.proxy_states.get(&acc.id) {
+          if stored.label == label {
+            return Some(stored.clone());
+          }
+        }
+        Some(AccountProxyState {
+          account_id: acc.id.clone(),
+          state: if st.warm_pool.contains_key(&acc.id) { "on" } else { "saved" }.into(),
+          label,
+          exit_ip: None,
+          message: None,
+        })
+      })
+      .collect()
+  }
+
+  fn set_proxy_state_locked(
+    st: &mut InnerState,
+    account_id: &str,
+    state: &str,
+    exit_ip: Option<String>,
+    message: Option<String>,
+  ) {
+    let Some(acc) = st.store.accounts.iter().find(|a| a.id == account_id) else {
+      return;
+    };
+    let Some(proxy_url) = acc.proxy_url.clone().filter(|s| !s.trim().is_empty()) else {
+      st.proxy_states.remove(account_id);
+      return;
+    };
+    st.proxy_states.insert(
+      account_id.into(),
+      AccountProxyState {
+        account_id: account_id.into(),
+        state: state.into(),
+        label: masked_proxy_label(Some(&proxy_url)),
+        exit_ip,
+        message,
+      },
+    );
   }
 
   fn emit_snapshot_value(app: &AppHandle, snap: &ManagerSnapshot) {
@@ -560,13 +619,204 @@ impl AppManager {
     }
   }
 
+  /// Exit IP inside the account's own container: a throwaway webview
+  /// with the same profile folder + proxy as the account view loads
+  /// api.ipify.org, so the IP it reports is that container's exit.
+  async fn probe_exit_ip_in_container(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    acc: &MuseAccountRecord,
+  ) -> Option<String> {
+    let (profile_dir, sidebar_collapsed, mini_mode) = {
+      let st = self.inner.lock().await;
+      (
+        st.user_data_dir.join("profiles").join(&acc.id),
+        st.sidebar_collapsed,
+        st.mini_mode,
+      )
+    };
+    let label = format!("proxy-probe-{}", acc.id);
+    if let Some(old) = app.get_webview(&label) {
+      let _ = old.close();
+      tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let main_win = app.get_window("main")?;
+    let (left_w, top_inset, _, _) =
+      Self::stage_bounds_for_window(app, sidebar_collapsed, mini_mode);
+    let mut builder = tauri::webview::WebviewBuilder::new(
+      label.clone(),
+      tauri::WebviewUrl::External(Url::parse("https://api.ipify.org?format=json").unwrap()),
+    )
+    .data_directory(profile_dir)
+    .focused(false);
+    if let Some(px) = acc.proxy_url.as_deref().filter(|s| !s.trim().is_empty()) {
+      builder = builder.proxy_url(Url::parse(px).ok()?);
+    }
+    let wv = main_win
+      .add_child(
+        builder,
+        LogicalPosition::new(left_w, top_inset),
+        LogicalSize::new(320.0, 240.0),
+      )
+      .ok()?;
+    let _ = wv.hide();
+    let mut ip: Option<String> = None;
+    for _ in 0..25 {
+      tokio::time::sleep(Duration::from_millis(400)).await;
+      if let Some(v) = Self::eval_json(
+        &wv,
+        "JSON.stringify({t: document.body ? document.body.innerText : ''})",
+      )
+      .await
+      {
+        if let Some(text) = v.get("t").and_then(|t| t.as_str()) {
+          if let Ok(obj) = serde_json::from_str::<Value>(text) {
+            if let Some(found) = obj.get("ip").and_then(|i| i.as_str()).filter(|s| !s.is_empty()) {
+              ip = Some(found.to_string());
+              break;
+            }
+          }
+        }
+      }
+    }
+    let _ = wv.close();
+    ip
+  }
+
+  /// Proves whether the saved proxy is in effect (macOS parity):
+  /// exit IP inside the account container vs the proxy's exit IP
+  /// measured natively. Updates badge state; mismatch/error shown.
+  async fn verify_proxy_exit(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    account_id: &str,
+    announce: bool,
+  ) -> Value {
+    let acc = {
+      let st = self.inner.lock().await;
+      st.store.accounts.iter().find(|a| a.id == account_id).cloned()
+    };
+    let Some(acc) = acc else {
+      return json!({"ok": false, "state": "error", "label": "", "exitIp": null,
+                    "expectedIp": null, "message": "Account not found"});
+    };
+    let label = masked_proxy_label(acc.proxy_url.as_deref());
+    let Some(proxy_url) = acc.proxy_url.clone().filter(|s| !s.trim().is_empty()) else {
+      let ip = self.probe_exit_ip_in_container(app, &acc).await;
+      let message = match &ip {
+        Some(ip) => format!(
+          "No proxy for \"{}\" — exit IP inside the account is {ip} (your normal connection).",
+          acc.alias
+        ),
+        None => format!(
+          "No proxy for \"{}\"; the exit-IP check itself failed to load.",
+          acc.alias
+        ),
+      };
+      if announce {
+        let mut st = self.inner.lock().await;
+        st.notice = Some(message.clone());
+        drop(st);
+        self.emit_snapshot(app).await;
+      }
+      return json!({"ok": ip.is_some(), "state": "off", "label": label,
+                    "exitIp": ip, "expectedIp": null, "message": message});
+    };
+    {
+      let mut st = self.inner.lock().await;
+      Self::set_proxy_state_locked(
+        &mut st,
+        account_id,
+        "applying",
+        None,
+        Some("Checking exit IP inside the account…".into()),
+      );
+    }
+    self.emit_snapshot(app).await;
+    let (expected, container_ip) = tokio::join!(
+      fetch_exit_ip(Some(&proxy_url)),
+      self.probe_exit_ip_in_container(app, &acc)
+    );
+    let (ok, state, message) = match (&expected, &container_ip) {
+      (Some(e), Some(c)) if e == c => (
+        true,
+        "active",
+        format!(
+          "Proxy active for \"{}\" · {label} · exit IP {c}",
+          acc.alias
+        ),
+      ),
+      (Some(e), Some(c)) => (
+        false,
+        "mismatch",
+        format!(
+          "Proxy NOT in effect for \"{}\": exit IP inside the account is {c}, but the proxy exit is {e}. Re-save the proxy; if it persists, restart the app and report it.",
+          acc.alias
+        ),
+      ),
+      (None, _) => (
+        false,
+        "error",
+        format!(
+          "Proxy error · {label} — the proxy itself is unreachable from the app, so \"{}\" cannot load through it (no fallback to your real IP).{}",
+          acc.alias,
+          if proxy_has_credentials(&proxy_url) {
+            " Note: Windows WebView2 also cannot send a proxy username/password."
+          } else {
+            ""
+          }
+        ),
+      ),
+      (Some(_), None) => (
+        false,
+        "error",
+        format!(
+          "Proxy error · {label} — the account container could not load through the proxy (no fallback to your real IP).{}",
+          if proxy_has_credentials(&proxy_url) {
+            " Windows WebView2 cannot send a proxy username/password, so an authenticated proxy fails in the account view even when Test connection says reachable."
+          } else {
+            " Check the proxy, then re-save."
+          }
+        ),
+      ),
+    };
+    {
+      let mut st = self.inner.lock().await;
+      if ok {
+        if st
+          .account_errors
+          .get(account_id)
+          .map(|e| e.starts_with("Proxy"))
+          .unwrap_or(false)
+        {
+          st.account_errors.remove(account_id);
+        }
+      } else {
+        st.account_errors.insert(account_id.into(), message.clone());
+      }
+      Self::set_proxy_state_locked(
+        &mut st,
+        account_id,
+        state,
+        container_ip.clone(),
+        if ok { None } else { Some(message.clone()) },
+      );
+      if announce {
+        st.notice = Some(message.clone());
+      }
+    }
+    self.emit_snapshot(app).await;
+    json!({"ok": ok, "state": state, "label": label, "exitIp": container_ip,
+           "expectedIp": expected, "message": message})
+  }
+
   async fn ensure_account_view(
     self: &Arc<Self>,
     app: &AppHandle,
     account_id: &str,
     foreground: bool,
   ) -> Result<String, String> {
-    let (existing_label, acc, profile_dir, sidebar_collapsed, mini_mode) = {
+    let (stale_label, acc, profile_dir, sidebar_collapsed, mini_mode) = {
       let mut st = self.inner.lock().await;
       let acc = st
         .store
@@ -575,13 +825,27 @@ impl AppManager {
         .find(|a| a.id == account_id)
         .cloned()
         .ok_or_else(|| "账号不存在".to_string())?;
-      if let Some(entry) = st.warm_pool.get_mut(account_id) {
-        entry.last_used_ms = now_ms();
-        let lbl = entry.webview_label.clone();
+      let mut stale_label: Option<String> = None;
+      let proxy_mismatch = st
+        .warm_pool
+        .get(account_id)
+        .map(|e| e.applied_proxy_url != acc.proxy_url);
+      if proxy_mismatch == Some(false) {
+        let lbl = {
+          let entry = st.warm_pool.get_mut(account_id).unwrap();
+          entry.last_used_ms = now_ms();
+          entry.webview_label.clone()
+        };
         if foreground {
           Self::apply_layout_locked(app, &mut st);
         }
         return Ok(lbl);
+      }
+      if proxy_mismatch == Some(true) {
+        // Saved proxy changed under an open view (Save/import): the
+        // WebView2 environment's proxy is fixed at creation, so this
+        // view is on the old route. Close and rebuild it below.
+        stale_label = st.warm_pool.remove(account_id).map(|e| e.webview_label);
       }
       Self::release_same_proxy_peers_locked(app, &mut st, account_id, true);
       while st.warm_pool.len() >= MAX_WARM_VIEWS {
@@ -614,9 +878,17 @@ impl AppManager {
       }
       let prof = st.user_data_dir.join("profiles").join(&acc.id);
       let _ = fs::create_dir_all(&prof);
-      (None::<String>, acc, prof, st.sidebar_collapsed, st.mini_mode)
+      (stale_label, acc, prof, st.sidebar_collapsed, st.mini_mode)
     };
-    let _ = existing_label;
+    if let Some(stale) = &stale_label {
+      if let Some(wv) = app.get_webview(stale) {
+        let _ = wv.close();
+      }
+      // Let the old WebView2 environment (same profile folder, old
+      // --proxy-server) fully release before creating the new view
+      // with the same label/profile, or it may reuse the old route.
+      tokio::time::sleep(Duration::from_millis(400)).await;
+    }
 
     let label = format!("acc-{}", acc.id);
     let main_win = app
@@ -641,8 +913,37 @@ impl AppManager {
       builder = builder.initialization_script(&muse_scripts::timezone_override_js(tz));
     }
     if let Some(px) = acc.proxy_url.as_deref().filter(|s| !s.trim().is_empty()) {
-      if let Ok(parsed_px) = Url::parse(px) {
-        builder = builder.proxy_url(parsed_px);
+      match Url::parse(px) {
+        Ok(parsed_px) => {
+          builder = builder.proxy_url(parsed_px);
+          if proxy_has_credentials(px) {
+            // WebView2 gets the proxy as --proxy-server and cannot
+            // send credentials: say so on the badge instead of
+            // letting Test-connection success imply it works here.
+            let mut st = self.inner.lock().await;
+            let msg = format!(
+              "Proxy error · {} — Windows WebView2 cannot send a proxy username/password, so this account cannot load through an authenticated proxy on Windows (Test connection uses the credentials and can still say reachable). Use an IP-whitelisted or no-auth proxy, or clear the proxy. The account is NOT falling back to your real IP.",
+              masked_proxy_label(Some(px))
+            );
+            st.account_errors.insert(acc.id.clone(), msg.clone());
+            Self::set_proxy_state_locked(&mut st, &acc.id, "error", None, Some(msg));
+          }
+        }
+        Err(_) => {
+          // Fail closed: never create the view without the proxy
+          // (that would leak the real IP behind a proxy badge).
+          let msg = format!(
+            "Proxy error · {} — the saved proxy address is not usable, so the account was not opened direct. Fix it in Configure.",
+            masked_proxy_label(Some(px))
+          );
+          {
+            let mut st = self.inner.lock().await;
+            st.account_errors.insert(acc.id.clone(), msg.clone());
+            Self::set_proxy_state_locked(&mut st, &acc.id, "error", None, Some(msg.clone()));
+          }
+          self.emit_snapshot(app).await;
+          return Err(msg);
+        }
       }
     }
 
@@ -665,6 +966,22 @@ impl AppManager {
             let mut st = mgr_c.inner.lock().await;
             if let Some(e) = st.warm_pool.get_mut(&aid) {
               e.ready = true;
+            }
+            let auth_blocked = st
+              .proxy_states
+              .get(&aid)
+              .map(|s| s.state == "error")
+              .unwrap_or(false);
+            if !auth_blocked {
+              if let Some(err) = st.account_errors.get(&aid).cloned() {
+                if err.starts_with("Proxy error") {
+                  st.account_errors.remove(&aid);
+                }
+              }
+              let cur = st.proxy_states.get(&aid).map(|s| s.state.clone());
+              if matches!(cur.as_deref(), None | Some("error") | Some("applying")) {
+                Self::set_proxy_state_locked(&mut st, &aid, "on", None, None);
+              }
             }
           }
           mgr_c.sync_plugins_to_account(&app_c, &aid).await;
@@ -695,6 +1012,7 @@ impl AppManager {
           ready: false,
           is_foreground: foreground,
           last_used_ms: now_ms(),
+          applied_proxy_url: acc.proxy_url.clone(),
         },
       );
       Self::apply_layout_locked(app, &mut st);
@@ -946,7 +1264,13 @@ impl AppManager {
           st.account_errors.insert(account_id.into(), pe.into());
           changed = true;
         }
-      } else if st.account_errors.remove(account_id).is_some() {
+      } else if !st
+        .account_errors
+        .get(account_id)
+        .map(|e| e.starts_with("Proxy"))
+        .unwrap_or(false)
+        && st.account_errors.remove(account_id).is_some()
+      {
         changed = true;
       }
 
@@ -1643,6 +1967,7 @@ impl AppManager {
       "updateAccount" => {
         let id = arg0.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?.to_string();
         let mut needs_recreate = false;
+        let mut proxy_changed = false;
         let mut imported_cookies: Vec<CookieSpec> = vec![];
         {
           let mut st = self.inner.lock().await;
@@ -1692,6 +2017,7 @@ impl AppManager {
             if st.store.accounts[idx].proxy_url != np {
               st.store.accounts[idx].proxy_url = np;
               needs_recreate = true;
+              proxy_changed = true;
             }
           }
           if arg0.get("timezone").is_some() {
@@ -1725,11 +2051,68 @@ impl AppManager {
               }
             }
           }
-          st.notice = Some("已保存账号配置".into());
+          if proxy_changed {
+            let alias = st.store.accounts[idx].alias.clone();
+            match st.store.accounts[idx].proxy_url.clone() {
+              Some(px) => {
+                Self::set_proxy_state_locked(
+                  &mut st,
+                  &id,
+                  "applying",
+                  None,
+                  Some("Applying proxy and reloading the account…".into()),
+                );
+                st.notice = Some(format!(
+                  "Proxy saved for \"{alias}\" ({}) — reloading the account through it now; no app restart needed. Checking the exit IP inside the account…",
+                  masked_proxy_label(Some(&px))
+                ));
+              }
+              None => {
+                st.proxy_states.remove(&id);
+                st.notice = Some(format!(
+                  "Proxy cleared for \"{alias}\" — reloading the account on your normal connection now; no app restart needed."
+                ));
+              }
+            }
+            if st
+              .account_errors
+              .get(&id)
+              .map(|e| e.starts_with("Proxy"))
+              .unwrap_or(false)
+            {
+              st.account_errors.remove(&id);
+            }
+          } else {
+            st.notice = Some("已保存账号配置".into());
+          }
         }
         if needs_recreate || !imported_cookies.is_empty() {
+          // Give the closed WebView2 environment (old --proxy-server,
+          // same profile folder) time to release before recreating
+          // with the same label/profile, or it may reuse the old route.
+          tokio::time::sleep(Duration::from_millis(400)).await;
           let is_fg = self.inner.lock().await.active_account_id.as_deref() == Some(id.as_str());
           let _ = self.ensure_account_view(app, &id, is_fg).await;
+          if proxy_changed {
+            let has_proxy = self
+              .inner
+              .lock()
+              .await
+              .store
+              .accounts
+              .iter()
+              .find(|a| a.id == id)
+              .map(|a| a.proxy_url.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false))
+              .unwrap_or(false);
+            if has_proxy {
+              let mgr = Arc::clone(self);
+              let app_c = app.clone();
+              let aid = id.clone();
+              tauri::async_runtime::spawn(async move {
+                mgr.verify_proxy_exit(&app_c, &aid, true).await;
+              });
+            }
+          }
           if !imported_cookies.is_empty() {
             self.inject_cookies_via_js(app, &id, &imported_cookies).await;
           }
@@ -1787,6 +2170,7 @@ impl AppManager {
           }
           st.account_errors.remove(&id);
           st.account_bot_states.remove(&id);
+          st.proxy_states.remove(&id);
           st.notice = Some("已删除账号及其隔离数据目录".into());
           st.user_data_dir.join("profiles").join(&id)
         };
@@ -1902,6 +2286,13 @@ impl AppManager {
         let raw = arg0.as_str().unwrap_or("");
         let res = test_proxy_connection(raw).await;
         Ok(serde_json::to_value(res).unwrap())
+      }
+
+      "checkProxyExit" => {
+        let id = arg0.as_str().ok_or("missing account ID")?.to_string();
+        let is_active = self.inner.lock().await.active_account_id.as_deref() == Some(id.as_str());
+        let _ = self.ensure_account_view(app, &id, is_active).await;
+        Ok(self.verify_proxy_exit(app, &id, false).await)
       }
 
       "reloadActiveMuse" => {

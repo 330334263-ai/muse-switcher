@@ -26,7 +26,7 @@ import {
   wrapGroupMemoryIsolationPrompt,
 } from "./capability-sync";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
-import { applyEnglishDomPass, pickLocalizedReleaseNotes, translateZhToEn } from "./i18n-dom";
+import { applyDomI18nPass, pickLocalizedReleaseNotes, translateEnToId, translateZhToEn } from "./i18n-dom";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -199,7 +199,15 @@ function applyDynamicAvatarAccent(): void {
 }
 
 function bi(zh: string, en: string): string {
-  return resolveLang(languagePref) === "en-US" ? en : zh;
+  // id-ID intentionally returns English here; applyDomI18nPass (and the
+  // toast translator) then turn that English into Bahasa Indonesia.
+  return resolveLang(languagePref) === "zh-CN" ? zh : en;
+}
+
+/** Topbar / command-palette language cycle: EN -> ID -> 中 -> EN. */
+function nextLanguageMode(): LanguageMode {
+  const cur = resolveLang(languagePref);
+  return cur === "en-US" ? "id-ID" : cur === "id-ID" ? "zh-CN" : "en-US";
 }
 
 function saveSharedCapabilities(): void {
@@ -520,6 +528,63 @@ function maskedProxyLabel(proxyUrl: string): string {
   }
 }
 
+/**
+ * Clear per-account proxy indicator (iOS badge parity + proof):
+ * saved (set, account closed) vs on (view open through it) vs
+ * active (exit IP inside the account verified against the proxy
+ * exit) vs error/mismatch (shown red — a dead proxy never silently
+ * falls back to the real IP). Label is host:port, never credentials.
+ */
+function proxyBadgeHtml(acc: MuseAccountRecord): string {
+  if (!acc.proxyUrl) return "";
+  const label = maskedProxyLabel(acc.proxyUrl);
+  const st = (snapshot?.proxyStates || []).find((s) => s.accountId === acc.id);
+  const state = st && st.label === label
+    ? st.state
+    : snapshot?.warmAccountIds.includes(acc.id) ? "on" : "saved";
+  const exit = st?.exitIp ? ` · exit ${st.exitIp}` : "";
+  const byState: Record<string, { cls: string; text: string; title: string }> = {
+    saved: {
+      cls: "muted",
+      text: `Proxy saved · ${label}`,
+      title: "Set for this account; it applies as soon as the account opens. Saving a proxy applies immediately — no app restart.",
+    },
+    applying: {
+      cls: "warn",
+      text: `Proxy applying… · ${label}`,
+      title: st?.message || "Reloading the account through the new proxy and checking its exit IP…",
+    },
+    on: {
+      cls: "ok",
+      text: `Proxy on · ${label}`,
+      title: "This account's view is open through this proxy. Use Check IP to prove the exit IP inside the account.",
+    },
+    active: {
+      cls: "ok",
+      text: `Proxy active · ${label}${exit}`,
+      title: "Verified: the exit IP inside this account matches the proxy's exit IP.",
+    },
+    mismatch: {
+      cls: "danger",
+      text: `Proxy NOT in effect · ${label}${exit}`,
+      title: st?.message || "The exit IP inside this account is not the proxy's exit IP.",
+    },
+    error: {
+      cls: "danger",
+      text: `Proxy error · ${label}`,
+      title: st?.message || "The proxy is unreachable; the account is not falling back to your real IP.",
+    },
+  };
+  const b = byState[state] || byState.saved;
+  return `<span class="badge ${b.cls}" title="${esc(b.title)}">${esc(b.text)}</span>`;
+}
+
+async function checkProxyExitFor(accountId: string): Promise<void> {
+  showToast("Checking exit IP inside the account…");
+  const res = await runAction(() => api.checkProxyExit(accountId));
+  if (res) showToast(res.message, !res.ok);
+}
+
 function esc(s: unknown): string {
   return String(s ?? "")
     .replace(/&/g, "&amp;")
@@ -530,7 +595,9 @@ function esc(s: unknown): string {
 }
 
 function showToast(text: string, isError = false): void {
-  const displayText = resolveLang(languagePref) === "en-US" ? translateZhToEn(text) : text;
+  const toastLang = resolveLang(languagePref);
+  const displayText =
+    toastLang === "id-ID" ? translateEnToId(text) : toastLang === "en-US" ? translateZhToEn(text) : text;
   localToast = { text: displayText, isError };
   if (toastTimer) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
@@ -778,7 +845,7 @@ function renderTopBar(): string {
         <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? bi("手机互联运行中 · 点击查看扫码配对", "Phone Link running · Click to view QR pairing") : bi("手机互联（Muse Relay）· 手机扫码连接多个 Muse 账号", "Phone Link (Muse Relay) · Scan with your phone to connect multiple Muse accounts")}">${ICO.phone}</button>
         <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="${bi("加密备份与 WebDAV 同步", "Encrypted backup & WebDAV sync")}">${ICO.sync}</button>
         <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="${bi("偏好设置与检查更新", "Preferences & check for updates")}">${ICO.settings}</button>
-        <button class="top-icon-btn top-lang-btn" id="btn-toggle-lang" data-no-drag="1" data-no-i18n="1" title="${resolveLang(languagePref) === "zh-CN" ? "Switch to English" : "切换为简体中文"}">${resolveLang(languagePref) === "zh-CN" ? "EN" : "中"}</button>
+        <button class="top-icon-btn top-lang-btn" id="btn-toggle-lang" data-no-drag="1" data-no-i18n="1" title="${resolveLang(languagePref) === "en-US" ? "Ganti ke Bahasa Indonesia" : resolveLang(languagePref) === "id-ID" ? "切换为简体中文" : "Switch to English"}">${resolveLang(languagePref) === "en-US" ? "ID" : resolveLang(languagePref) === "id-ID" ? "中" : "EN"}</button>
         <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="${bi("切换深浅色主题", "Switch light/dark theme")}">${isDark ? ICO.sun : ICO.moon}</button>
         <div class="top-divider"></div>
         ${primaryCta}
@@ -991,7 +1058,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
 
       <div class="acc-meta-row">
         ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">Not signed in</span>`}
-        ${acc.proxyUrl ? `<span class="badge muted" title="${esc(maskedProxyLabel(acc.proxyUrl))}">Dedicated proxy</span>` : ""}
+        ${proxyBadgeHtml(acc)}
         ${autoApproveModeOf(acc) !== "off" ? `<span class="badge warn" title="Auto-approve ${autoApproveModeOf(acc) === "full" ? "FULL: every standard one-time Allow card is clicked automatically" : "Filtered: ordinary tool Allow buttons are clicked automatically; payment, pure deletes, passwords and sending to people stay manual"}">Auto-approve: ${autoApproveModeOf(acc) === "full" ? "FULL" : "Filtered"}</span>` : ""}
         ${botState === "working" ? `<span class="badge">Working</span>` : botState === "needs_auth" ? `<span class="badge warn">Awaiting authorization</span>` : isWarm ? `<span class="badge ok">Online</span>` : ""}
         ${isSyncing ? `<span class="badge muted">Syncing…</span>` : ""}
@@ -1000,6 +1067,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
 
       <div class="acc-ops" data-stop-prop="1">
         <button class="btn xs ghost" data-edit-account="${esc(acc.id)}" title="Account settings / Tags / Proxy / Cookie">${ICO.sliders} Configure</button>
+        ${acc.proxyUrl ? `<button class="btn xs ghost" data-check-proxy="${esc(acc.id)}" title="Measure the exit IP inside this account's container and compare it with the proxy's exit IP">Check IP</button>` : ""}
         <div class="spacer"></div>
         <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "Unpin account" : "Pin account"}">${ICO.pin}</button>
         <button class="icon-op" data-copy-cookie="${esc(acc.id)}" title="Copy Cookie (Netscape)">${ICO.cookie}</button>
@@ -1332,7 +1400,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} Migrate a legacy extension backup</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>Current version v${esc(snapshot?.appVersion || "1.7.9")}</span>
+                <span>Current version v${esc(snapshot?.appVersion || "1.8.3")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">Check for updates</button>
                 <span>·</span>
@@ -1400,7 +1468,8 @@ function renderAccountsStage(): string {
           ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
         </div>
         <span class="subbar-title">${esc(acc.alias)}</span>
-        ${acc.proxyUrl ? `<span class="badge muted">${esc(maskedProxyLabel(acc.proxyUrl))}</span>` : ""}
+        ${proxyBadgeHtml(acc)}
+        ${acc.proxyUrl ? `<button class="btn sm" id="btn-check-proxy" title="Measure the exit IP inside this account's container and compare it with the proxy's exit IP">Check IP</button>` : ""}
         <div class="spacer"></div>
         ${
           hasMultipleAccounts
@@ -1533,7 +1602,7 @@ function renderGroupStage(): string {
                   ${msg.autoRoutedChannel ? `<span class="badge ok">Auto-selected:${esc(msg.autoRoutedChannel)}</span>` : ""}
                   ${statusText ? `<span class="badge ${msg.status === "error" || msg.status === "needs_auth" ? "danger" : "warn"}">${statusText}</span>` : ""}
                 </div>
-                <div class="msg-body">${esc(msg.content || (msg.status === "streaming" ? "Waiting for a reply…" : ""))}</div>
+                <div class="msg-body" data-no-i18n="1">${esc(msg.content || (msg.status === "streaming" ? "Waiting for a reply…" : ""))}</div>
                 ${msg.error ? `<div class="msg-err">${esc(msg.error)}</div>` : ""}
                 ${
                   msg.role === "assistant"
@@ -2116,6 +2185,7 @@ function renderSettingsStage(): string {
                 <option value="auto" ${languagePref === "auto" ? "selected" : ""}>${t("settingsLangAuto", languagePref)}</option>
                 <option value="zh-CN" ${languagePref === "zh-CN" ? "selected" : ""}>简体中文</option>
                 <option value="en-US" ${languagePref === "en-US" ? "selected" : ""}>English</option>
+                <option value="id-ID" ${languagePref === "id-ID" ? "selected" : ""}>Bahasa Indonesia</option>
               </select>
             </div>
             <div class="toggle-row">
@@ -2556,6 +2626,7 @@ function renderModal(): string {
                 <button class="btn sm" id="btn-test-proxy">Test connection</button>
               </div>
               ${modal.proxyTestMsg ? `<div class="hint-text">${esc(modal.proxyTestMsg)}</div>` : ""}
+              <div class="hint-text">Save applies immediately — the account reloads through the new proxy (login kept, popups closed), no app restart, and its badge shows the verified exit IP. A dead proxy shows an error instead of silently using your real IP.${snapshot?.platform === "win32" ? " Windows note: WebView2 cannot send a proxy username/password, so an authenticated proxy will fail in the account view even when Test connection (which does use the credentials) says reachable — use an IP-whitelisted or no-auth proxy on Windows." : ""}</div>
             </div>
             <div class="field">
               <label>Custom time zone (optional, e.g. America/Los_Angeles, Asia/Shanghai)</label>
@@ -3252,8 +3323,8 @@ function render(): void {
   lastRenderedShellLang = resolvedLang;
   root.innerHTML = nextHtml;
   modalNeedsAnim = false;
-  if (resolvedLang === "en-US") {
-    applyEnglishDomPass(root);
+  if (resolvedLang === "en-US" || resolvedLang === "id-ID") {
+    applyDomI18nPass(root, resolvedLang);
   }
 
   bindEvents();
@@ -3349,7 +3420,7 @@ function bindEvents(): void {
   });
 
   document.getElementById("btn-toggle-lang")?.addEventListener("click", () => {
-    const next: LanguageMode = resolveLang(languagePref) === "zh-CN" ? "en-US" : "zh-CN";
+    const next: LanguageMode = nextLanguageMode();
     languagePref = next;
     saveLanguagePref(next);
     render();
@@ -3570,7 +3641,7 @@ function bindEvents(): void {
           const isDark = document.documentElement.dataset.theme === "dark";
           await runAction(() => api.updateSettings({ theme: isDark ? "light" : "dark" }));
         } else if (act === "lang") {
-          languagePref = resolveLang(languagePref) === "zh-CN" ? "en-US" : "zh-CN";
+          languagePref = nextLanguageMode();
           saveLanguagePref(languagePref);
           render();
         } else if (act === "lock") {
@@ -3776,6 +3847,16 @@ function bindEvents(): void {
         autoApproveMode: autoApproveModeOf(acc),
       });
     };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-check-proxy]").forEach((el) => {
+    el.onclick = () => {
+      void checkProxyExitFor(el.dataset.checkProxy!);
+    };
+  });
+  document.getElementById("btn-check-proxy")?.addEventListener("click", () => {
+    const id = snapshot?.activeAccountId;
+    if (id) void checkProxyExitFor(id);
   });
 
   document.querySelectorAll<HTMLElement>("[data-copy-cookie]").forEach((el) => {

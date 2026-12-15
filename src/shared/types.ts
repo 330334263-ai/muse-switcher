@@ -1,7 +1,7 @@
 export type MemberKind = "muse" | "api" | "cli";
 export type AuthState = "unknown" | "authenticated" | "logged_out";
 export type ThemeMode = "system" | "light" | "dark";
-export type LanguageMode = "auto" | "zh-CN" | "en-US";
+export type LanguageMode = "auto" | "zh-CN" | "en-US" | "id-ID";
 export type AppSection = "dashboard" | "accounts" | "groups" | "skills_plugins" | "sync" | "settings";
 
 export interface ScheduledTaskItem {
@@ -68,6 +68,9 @@ export interface MuseAccountRecord {
    * Boolean mirror of autoApproveMode; legacy ON means "filtered". */
   autoApprove?: boolean;
   autoApproveMode?: "off" | "filtered" | "full";
+  /** macOS only: WKWebsiteDataStore identifier when rotated away from
+   * the account id by a proxy change. Absent = the account id. */
+  dataStoreId?: string | null;
 }
 
 export interface AutoApproveLogEntry {
@@ -94,6 +97,25 @@ export interface AccountPageError {
 export interface AccountBotState {
   accountId: string;
   status: "idle" | "working" | "needs_auth";
+}
+
+/** Live per-account proxy state (card + sub-bar badge). `label` is
+ * scheme://host:port, never credentials. */
+export interface AccountProxyState {
+  accountId: string;
+  state: "saved" | "applying" | "on" | "active" | "mismatch" | "error";
+  label: string;
+  exitIp?: string | null;
+  message?: string | null;
+}
+
+export interface ProxyExitResult {
+  ok: boolean;
+  state: "active" | "mismatch" | "error" | "off";
+  label: string;
+  exitIp: string | null;
+  expectedIp: string | null;
+  message: string;
 }
 
 export interface DownloadItemRecord {
@@ -406,6 +428,7 @@ export interface ManagerSnapshot {
   warmAccountIds: string[];
   accountErrors: AccountPageError[];
   accountBotStates?: AccountBotState[];
+  proxyStates?: AccountProxyState[];
   syncingAccountIds?: string[];
   groupChats: GroupChatRecord[];
   activeGroupId: string | null;

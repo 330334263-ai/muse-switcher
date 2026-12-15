@@ -8,6 +8,7 @@ import type {
   ManagerSnapshot,
   MemberKey,
   MemberKind,
+  ProxyExitResult,
   ProxyTestResult,
   ScheduledTaskItem,
   SkillScope,
@@ -70,6 +71,9 @@ export interface MuseDesktopApi {
     format: "json" | "netscape" | "header"
   ) => Promise<{ count: number; format: string }>;
   testProxy: (proxyUrl: string) => Promise<ProxyTestResult>;
+  /** Exit IP measured inside the account's own web container,
+   * compared with the proxy's exit IP measured natively. */
+  checkProxyExit: (accountId: string) => Promise<ProxyExitResult>;
   reloadActiveMuse: () => Promise<void>;
   navigateActiveMuse: (action: "back" | "forward" | "home") => Promise<void>;
   copyActiveMuseUrl: () => Promise<{ url: string }>;
@@ -272,6 +276,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     refreshAccountQuota: (accountId) => invoke("refreshAccountQuota", accountId ?? ""),
     copyAccountCookies: (accountId, format) => invoke("copyAccountCookies", accountId, format),
     testProxy: (proxyUrl) => invoke("testProxy", proxyUrl),
+    checkProxyExit: (accountId) => invoke("checkProxyExit", accountId),
     reloadActiveMuse: () => invoke("reloadActiveMuse"),
     navigateActiveMuse: (action) => invoke("navigateActiveMuse", action),
     copyActiveMuseUrl: () => invoke("copyActiveMuseUrl"),

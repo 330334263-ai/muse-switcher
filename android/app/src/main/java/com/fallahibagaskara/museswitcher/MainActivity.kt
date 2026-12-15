@@ -205,13 +205,13 @@ class MainActivity : Activity() {
         webViews.onPopupClosed = { accountId, popup -> hidePopup(accountId, popup) }
         webViews.onHostChanged = { accountId, view, host ->
             if (view === activePopupView) {
-                popupHostLabel?.text = host?.let { "Sign in \u00b7 $it" } ?: "Sign in"
+                popupHostLabel?.text = L10n.tr(host?.let { "Sign in \u00b7 $it" } ?: "Sign in")
             } else if (accountId == accountHostAccountId) {
                 val acc = store.account(accountId)
                 val route = acc?.proxy?.takeIf { it.isActive }?.let {
                     " \u00b7 proxy ${it.type.label} ${it.host}:${it.port}"
                 } ?: " \u00b7 direct"
-                accountHostLabel?.text = (host ?: "") + route
+                accountHostLabel?.text = L10n.tr((host ?: "") + route)
             }
         }
 
@@ -579,17 +579,18 @@ class MainActivity : Activity() {
         popupLayer?.visibility = View.GONE
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    private fun toast(s: String) =
+        Toast.makeText(this, L10n.tr(s), Toast.LENGTH_LONG).show()
 
     private fun alert(title: String, message: String) {
-        AlertDialog.Builder(this).setTitle(title).setMessage(message)
+        AlertDialog.Builder(this).setTitle(L10n.tr(title)).setMessage(L10n.tr(message))
             .setPositiveButton("OK", null).show()
     }
 
     private fun confirm(title: String, message: String, action: String, onYes: () -> Unit) {
-        AlertDialog.Builder(this).setTitle(title).setMessage(message)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton(action) { _, _ -> onYes() }
+        AlertDialog.Builder(this).setTitle(L10n.tr(title)).setMessage(L10n.tr(message))
+            .setNegativeButton(L10n.tr("Cancel"), null)
+            .setPositiveButton(L10n.tr(action)) { _, _ -> onYes() }
             .show()
     }
 
@@ -624,11 +625,12 @@ class MainActivity : Activity() {
         fun addRow(label: String?, value: String?, sub: String?, remaining: Int?) {
             if (label == null && value == null) return
             val r = ui.row()
-            r.addView(ui.label(label ?: "Quota", 15f, ui.text, true), ui.lp(0, weight = 1f))
+            r.addView(ui.label(label ?: "Quota", 15f, ui.text, true, translate = label == null),
+                ui.lp(0, weight = 1f))
             if (remaining != null) {
                 r.addView(ui.label("$remaining% left", 15f, ui.quotaColor(remaining), true))
             } else if (!value.isNullOrEmpty()) {
-                r.addView(ui.label(value, 15f, ui.text, true))
+                r.addView(ui.label(value, 15f, ui.text, true, translate = false))
             }
             col.addView(r)
             if (remaining != null) {
@@ -639,7 +641,7 @@ class MainActivity : Activity() {
                 sub?.takeIf { it.isNotBlank() }
             ).joinToString(" · ")
             if (detail.isNotEmpty()) {
-                col.addView(ui.spacer(6)); col.addView(ui.mutedLabel(detail, 12f))
+                col.addView(ui.spacer(6)); col.addView(ui.mutedLabel(detail, 12f, translate = false))
             }
             col.addView(ui.spacer(12))
         }
@@ -825,13 +827,13 @@ class MainActivity : Activity() {
                     card.visibility = if (match) View.VISIBLE else View.GONE
                     if (match) shown++
                 }
-                accountsCountPill.text =
-                    if (shown == n) "$n" else "$shown of $n"
+                accountsCountPill.text = L10n.tr(
+                    if (shown == n) "$n" else "$shown of $n")
                 if (shown == 0 && query.isNotEmpty()) {
-                    noSearchResults.text =
+                    noSearchResults.text = L10n.tr(
                         "No accounts match \"${accountSearchQuery.trim()}\". " +
                             "Try a different name or email, or clear the search " +
-                            "to see all $n accounts."
+                            "to see all $n accounts.")
                     noSearchResults.visibility = View.VISIBLE
                     noSearchSpacer.visibility = View.VISIBLE
                 } else {
@@ -877,9 +879,10 @@ class MainActivity : Activity() {
                 val r = ui.row()
                 r.addView(ui.avatar(acc.name, acc.colorHex, 52))
                 val names = ui.column()
-                names.addView(ui.label(acc.name, 17f, ui.text, true))
+                names.addView(ui.label(acc.name, 17f, ui.text, true, translate = false))
                 names.addView(ui.mutedLabel(
-                    acc.email ?: if (acc.cookies.isNotEmpty()) "Logged in" else "Not logged in", 15f))
+                    acc.email ?: if (acc.cookies.isNotEmpty()) "Logged in" else "Not logged in",
+                    15f, translate = acc.email == null))
                 acc.proxy?.let { proxy ->
                     names.addView(ui.spacer(4))
                     names.addView(ui.badge(proxy.badgeText, proxy.enabled),
@@ -965,7 +968,7 @@ class MainActivity : Activity() {
                 aaInner.addView(ui.spacer(8))
                 aaInner.addView(ui.label(
                     "🛡 ${entry.accountName} · “${entry.label}” · ${fmt.format(Date(entry.at))}",
-                    13f, ui.text))
+                    13f, ui.text, translate = false))
             }
         }
 
@@ -993,6 +996,8 @@ class MainActivity : Activity() {
         col.addView(ui.cardView(backupInner) { backupMenu() })
         col.addView(ui.spacer(24))
         col.addView(ui.cardView(autoApproveInner))
+        col.addView(ui.spacer(24))
+        col.addView(languageCard())
 
         col.addView(ui.spacer(12))
         col.addView(ui.mutedLabel(
@@ -1000,6 +1005,38 @@ class MainActivity : Activity() {
         val page = ui.column(col)
         page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
         return ui.scroll(page)
+    }
+
+    // ---- Language (English / Bahasa Indonesia, L10n in Ui.kt) ----
+
+    private fun languageCard(): View {
+        val inner = ui.column()
+        inner.addView(ui.label("Language", 17f, ui.text, true))
+        inner.addView(ui.spacer(4))
+        inner.addView(ui.mutedLabel(
+            "App language. Applies immediately, no restart needed.", 13f))
+        inner.addView(ui.spacer(10))
+        val row = ui.row()
+        row.addView(ui.chip("English", !L10n.isIndonesian) {
+            setAppLanguage("en")
+        }, ui.lp(0, weight = 1f, end = 8))
+        row.addView(ui.chip("Bahasa Indonesia", L10n.isIndonesian) {
+            setAppLanguage("id")
+        }, ui.lp(0, weight = 1f))
+        inner.addView(row)
+        return ui.cardView(inner)
+    }
+
+    private fun setAppLanguage(lang: String) {
+        if (L10n.language == lang) return
+        L10n.setLanguage(this, lang)
+        // A result line worded in the previous language would linger.
+        updateCheckMessage = null
+        // Rebuild the dashboard in place: no process restart, and the
+        // account WebViews behind the UI are not touched.
+        show(Screen.Dashboard)
+        toast(if (lang == "id") "Language set to Bahasa Indonesia"
+            else "Language set to English")
     }
 
     // ---- Update check banner, download, install (UpdateCheck.kt) ----
@@ -1106,12 +1143,12 @@ class MainActivity : Activity() {
     /** Refreshes the check row in place (no dashboard rebuild). */
     private fun refreshUpdateCheckRow() {
         updateCheckButton?.let { button ->
-            button.text = if (updateChecking) "Checking…" else "Check"
+            button.text = L10n.tr(if (updateChecking) "Checking…" else "Check")
             button.isEnabled = !updateChecking
             button.alpha = if (updateChecking) 0.6f else 1f
         }
         updateCheckStatus?.let { status ->
-            status.text = updateCheckMessage ?: ""
+            status.text = L10n.tr(updateCheckMessage ?: "")
             status.visibility =
                 if (updateCheckMessage.isNullOrEmpty()) View.GONE else View.VISIBLE
         }
@@ -1277,7 +1314,7 @@ class MainActivity : Activity() {
             // as chat downloads, no storage permission needed.
             val request = DownloadManager.Request(Uri.parse(url))
                 .setTitle(fileName)
-                .setDescription("Muse Switcher update v${info.version}")
+                .setDescription(L10n.tr("Muse Switcher update v${info.version}"))
                 .setNotificationVisibility(
                     DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(
@@ -1578,7 +1615,8 @@ class MainActivity : Activity() {
         bar.addView(ui.button("‹") { show(Screen.Dashboard) }, ui.lp(ui.wrap, end = 8))
         val snap = store.quota[acc.id]
         val pillText = acc.name + (snap?.planRemainingPercent?.let { " · $it%" } ?: "") + "  ▾"
-        bar.addView(ui.chip(pillText, true) { quickSwitch(acc.id) }, ui.lp(0, weight = 1f, end = 8))
+        bar.addView(ui.chip(pillText, true, translate = false) { quickSwitch(acc.id) },
+            ui.lp(0, weight = 1f, end = 8))
         bar.addView(ui.button("↻") {
             // Make sure this account's route is the applied one
             // before its page fetches quota through it.
@@ -1617,9 +1655,11 @@ class MainActivity : Activity() {
             val q = store.quota[acc.id]?.planRemainingPercent?.let { " · $it% left" } ?: ""
             (if (acc.id == currentId) "● " else "") + acc.name + q
         }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Switch account")
-            .setItems(names) { _, which -> show(Screen.Account(store.accounts[which].id)) }
-            .setNegativeButton("Cancel", null).show()
+        AlertDialog.Builder(this).setTitle(L10n.tr("Switch account"))
+            .setItems(names.map { L10n.tr(it) }.toTypedArray()) { _, which ->
+                show(Screen.Account(store.accounts[which].id))
+            }
+            .setNegativeButton(L10n.tr("Cancel"), null).show()
     }
 
     // ---- Add account ----
@@ -1789,7 +1829,7 @@ class MainActivity : Activity() {
             r.addView(box)
             r.addView(ui.avatar(acc.name, acc.colorHex, 38))
             val nameCol = ui.column()
-            nameCol.addView(ui.label("  ${acc.name}", 16f, ui.text, true))
+            nameCol.addView(ui.label("  ${acc.name}", 16f, ui.text, true, translate = false))
             acc.proxy?.let { proxy ->
                 nameCol.addView(ui.badge(proxy.badgeText, proxy.enabled), ui.lp(ui.wrap, start = 6, top = 3))
             }
@@ -1836,8 +1876,8 @@ class MainActivity : Activity() {
                 "Full — allow everything")
         }
         AlertDialog.Builder(this)
-            .setTitle("Auto-approve for ${acc.name}?")
-            .setMessage(
+            .setTitle(L10n.tr("Auto-approve for ${acc.name}?"))
+            .setMessage(L10n.tr(
                 "Filtered: one-time tool “Allow” buttons for this account are clicked " +
                 "automatically, including publish/post/upload/schedule content. " +
                 "Payment/purchase, sending email or messages to people, cards whose main " +
@@ -1848,8 +1888,8 @@ class MainActivity : Activity() {
                 "password cards. Only “Always allow” (permanent permission) is never " +
                 "clicked. Full is dangerous: only choose it for an account where that is " +
                 "really what you want. Detection is text-based and cannot be perfect " +
-                "in either mode.")
-            .setItems(items) { _, which ->
+                "in either mode."))
+            .setItems(items.map { L10n.tr(it) }.toTypedArray()) { _, which ->
                 when {
                     acc.autoApprove && which == 2 -> {
                         acc.autoApprove = false
@@ -1869,7 +1909,7 @@ class MainActivity : Activity() {
                 refreshAutoApproveWatch()
                 show(Screen.Manage)
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(L10n.tr("Cancel"), null)
             .show()
     }
 
@@ -1887,9 +1927,9 @@ class MainActivity : Activity() {
         val email = ui.input("Email (optional)", acc.email ?: "")
         val box = ui.column(input, ui.spacer(10), email)
         box.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(4))
-        AlertDialog.Builder(this).setTitle("Rename account").setView(box)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Save") { _, _ ->
+        AlertDialog.Builder(this).setTitle(L10n.tr("Rename account")).setView(box)
+            .setNegativeButton(L10n.tr("Cancel"), null)
+            .setPositiveButton(L10n.tr("Save")) { _, _ ->
                 val n = input.text.toString().trim()
                 if (n.isNotEmpty()) {
                     acc.name = n
@@ -2075,19 +2115,21 @@ class MainActivity : Activity() {
         col.addView(ui.button("Test connection") {
             val checked = validated(forTest = true) ?: return@button
             val settings = checked.first ?: return@button
-            testLabel.text = "Testing\u2026"
+            testLabel.text = L10n.tr("Testing\u2026")
             scope.launch {
                 var message = webViews.testProxy(settings, checked.second)
                 if (settings.type == ProxyType.SOCKS5 && !settings.username.isNullOrEmpty()) {
-                    message += "\nNote: this test can pass while the account page still " +
-                        "fails \u2014 Android's WebView cannot send a SOCKS5 password. " +
-                        "Use the provider's HTTP endpoint instead."
+                    message += L10n.tr(
+                        "\nNote: this test can pass while the account page still " +
+                            "fails \u2014 Android's WebView cannot send a SOCKS5 password. " +
+                            "Use the provider's HTTP endpoint instead.")
                 }
                 if (!webViews.proxySupported()) {
-                    message += "\nWarning: this device's WebView does not support proxy " +
-                        "override, so the account page cannot use any proxy here."
+                    message += L10n.tr(
+                        "\nWarning: this device's WebView does not support proxy " +
+                            "override, so the account page cannot use any proxy here.")
                 }
-                testLabel.text = message
+                testLabel.text = L10n.tr(message)
             }
         }, ui.lp(ui.match))
         col.addView(ui.spacer(8))
@@ -2167,11 +2209,11 @@ class MainActivity : Activity() {
     // ---- Backup / files ----
 
     private fun backupMenu() {
-        AlertDialog.Builder(this).setTitle("Plain cookies backup (JSON)")
-            .setMessage("The same format as the Mac and iOS apps. Treat the file like a password: whoever holds it is logged in. Proxy settings and passwords are not included.")
-            .setPositiveButton("Export all") { _, _ -> exportBackup() }
-            .setNeutralButton("Import file…") { _, _ -> pickImportFile() }
-            .setNegativeButton("Cancel", null).show()
+        AlertDialog.Builder(this).setTitle(L10n.tr("Plain cookies backup (JSON)"))
+            .setMessage(L10n.tr("The same format as the Mac and iOS apps. Treat the file like a password: whoever holds it is logged in. Proxy settings and passwords are not included."))
+            .setPositiveButton(L10n.tr("Export all")) { _, _ -> exportBackup() }
+            .setNeutralButton(L10n.tr("Import file…")) { _, _ -> pickImportFile() }
+            .setNegativeButton(L10n.tr("Cancel"), null).show()
     }
 
     private fun exportBackup() {
@@ -2231,11 +2273,11 @@ class MainActivity : Activity() {
         val input = ui.input("Account name")
         val box = ui.column(input)
         box.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(4))
-        AlertDialog.Builder(this).setTitle("Name this account")
-            .setMessage("${cookies.size} cookies found in the file.")
+        AlertDialog.Builder(this).setTitle(L10n.tr("Name this account"))
+            .setMessage(L10n.tr("${cookies.size} cookies found in the file."))
             .setView(box)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Import") { _, _ ->
+            .setNegativeButton(L10n.tr("Cancel"), null)
+            .setPositiveButton(L10n.tr("Import")) { _, _ ->
                 val n = input.text.toString().trim()
                 if (n.isEmpty() || store.accounts.any { it.name.equals(n, true) }) {
                     toast("That name is empty or already used.")
@@ -2295,12 +2337,12 @@ class MainActivity : Activity() {
     private fun tutorialScreen(): View {
         val col = ui.column()
         fun section(title: String) {
-            col.addView(ui.spacer(20)); col.addView(ui.label(title, 17f, ui.text, true)); col.addView(ui.spacer(8))
+            col.addView(ui.spacer(20)); col.addView(ui.label(L10n.tr(title), 17f, ui.text, true)); col.addView(ui.spacer(8))
         }
-        fun step(n: Int, s: String) { col.addView(ui.label("$n.  $s", 14f)); col.addView(ui.spacer(8)) }
-        fun bullet(s: String) { col.addView(ui.label("•  $s", 14f)); col.addView(ui.spacer(6)) }
+        fun step(n: Int, s: String) { col.addView(ui.label("$n.  ${L10n.tr(s)}", 14f)); col.addView(ui.spacer(8)) }
+        fun bullet(s: String) { col.addView(ui.label("•  ${L10n.tr(s)}", 14f)); col.addView(ui.spacer(6)) }
         fun note(s: String) {
-            col.addView(ui.cardView(ui.label(s, 13f, ui.muted))); col.addView(ui.spacer(8))
+            col.addView(ui.cardView(ui.label(L10n.tr(s), 13f, ui.muted))); col.addView(ui.spacer(8))
         }
         col.addView(header("How to get cookies") { show(Screen.AddAccount) })
         col.addView(ui.spacer(10))
@@ -2340,14 +2382,18 @@ class MainActivity : Activity() {
         bullet("The import report tells you how many cookies were accepted, expired, or rejected — if the login cookie expired, fresh cookies are the only fix.")
         note("Important: cookies are your login. Anyone who has them can enter your account without a password, so never send them to anyone and never paste them into a website or chat.")
 
-        section("Ringkasan (Bahasa Indonesia)")
-        step(1, "Paling gampang dari Muse Switcher di Mac: klik akun yang mau dipindah sampai kartunya terbuka dan pastikan sudah login, lalu klik ikon cookie kecil di kartu itu (“Copy Cookie (Netscape)”). Cookies langsung ter-copy.")
-        step(2, "Pindahkan ke HP sendiri lewat cara yang cuma kamu yang pegang — file teks via USB atau penyimpanan pribadi sendiri. Jangan lewat chat atau website.")
-        step(3, "Di app ini: isi nama, paste ke kotak “Paste cookies” tanpa diedit, lalu tap “Import cookies”. Teks panjang kayak acak-acakan itu normal.")
-        bullet("Semua akun sekaligus: di Mac klik ikon awan di atas, cari “Plain cookies backup (JSON)”, klik “Export all cookies”, pindahkan file .json-nya ke HP, lalu di sini pakai “Choose a file…” — jangan di-paste ke kotak teks.")
-        bullet("Dari browser: login dulu di muse.ai, lalu pakai ekstensi cookie exporter (misalnya Cookie Editor) untuk ekspor SEMUA cookie situs itu sebagai JSON, baru paste di sini.")
-        bullet("Kalau tetap diminta login, cookies-nya sudah kedaluwarsa atau kepotong — login sekali di app ini, atau copy ulang yang masih segar.")
-        note("Penting: cookies itu sama dengan login kamu. Siapa pun yang punya bisa masuk akunmu tanpa password, jadi jangan kirim ke siapa pun dan jangan paste ke website atau chat.")
+        // Indonesian summary for English mode; in Indonesian mode
+        // the full tutorial above is already translated.
+        if (!L10n.isIndonesian) {
+            section("Ringkasan (Bahasa Indonesia)")
+            step(1, "Paling gampang dari Muse Switcher di Mac: klik akun yang mau dipindah sampai kartunya terbuka dan pastikan sudah login, lalu klik ikon cookie kecil di kartu itu (“Copy Cookie (Netscape)”). Cookies langsung ter-copy.")
+            step(2, "Pindahkan ke HP sendiri lewat cara yang cuma kamu yang pegang — file teks via USB atau penyimpanan pribadi sendiri. Jangan lewat chat atau website.")
+            step(3, "Di app ini: isi nama, paste ke kotak “Paste cookies” tanpa diedit, lalu tap “Import cookies”. Teks panjang kayak acak-acakan itu normal.")
+            bullet("Semua akun sekaligus: di Mac klik ikon awan di atas, cari “Plain cookies backup (JSON)”, klik “Export all cookies”, pindahkan file .json-nya ke HP, lalu di sini pakai “Choose a file…” — jangan di-paste ke kotak teks.")
+            bullet("Dari browser: login dulu di muse.ai, lalu pakai ekstensi cookie exporter (misalnya Cookie Editor) untuk ekspor SEMUA cookie situs itu sebagai JSON, baru paste di sini.")
+            bullet("Kalau tetap diminta login, cookies-nya sudah kedaluwarsa atau kepotong — login sekali di app ini, atau copy ulang yang masih segar.")
+            note("Penting: cookies itu sama dengan login kamu. Siapa pun yang punya bisa masuk akunmu tanpa password, jadi jangan kirim ke siapa pun dan jangan paste ke website atau chat.")
+        }
 
         val page = ui.column(col)
         page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
@@ -2359,12 +2405,12 @@ class MainActivity : Activity() {
     private fun proxyTutorialScreen(): View {
         val col = ui.column()
         fun section(title: String) {
-            col.addView(ui.spacer(20)); col.addView(ui.label(title, 17f, ui.text, true)); col.addView(ui.spacer(8))
+            col.addView(ui.spacer(20)); col.addView(ui.label(L10n.tr(title), 17f, ui.text, true)); col.addView(ui.spacer(8))
         }
-        fun step(n: Int, s: String) { col.addView(ui.label("$n.  $s", 14f)); col.addView(ui.spacer(8)) }
-        fun bullet(s: String) { col.addView(ui.label("\u2022  $s", 14f)); col.addView(ui.spacer(6)) }
+        fun step(n: Int, s: String) { col.addView(ui.label("$n.  ${L10n.tr(s)}", 14f)); col.addView(ui.spacer(8)) }
+        fun bullet(s: String) { col.addView(ui.label("\u2022  ${L10n.tr(s)}", 14f)); col.addView(ui.spacer(6)) }
         fun note(s: String) {
-            col.addView(ui.cardView(ui.label(s, 13f, ui.muted))); col.addView(ui.spacer(8))
+            col.addView(ui.cardView(ui.label(L10n.tr(s), 13f, ui.muted))); col.addView(ui.spacer(8))
         }
         col.addView(header("How to get a proxy") { show(proxyTutorialReturn) })
         col.addView(ui.spacer(10))
@@ -2411,15 +2457,19 @@ class MainActivity : Activity() {
         bullet("It asks you to sign in again: a new IP can look like a new location, so one fresh sign-in or security check is normal. Avoid switching one account between many IPs.")
         bullet("Everything is slow: pick a proxy city closer to you, or static residential instead of rotating. The test button's ms number compares quickly.")
 
-        section("Ringkasan (Bahasa Indonesia)")
-        step(1, "Proxy itu server perantara buat satu akun: trafik akun itu keluar lewat IP proxy, bukan IP HP kamu. Tiap akun bisa punya proxy sendiri, jadi IP-nya nggak campur.")
-        step(2, "Beli di provider proxy, biasanya yang residential dan static (IP tetap), pilih negara/kota dan jumlahnya sesuai akun yang mau dipisah.")
-        step(3, "Provider ngasih host, port, username, password \u2014 sering dalam satu baris kayak http://user:pass@gate.example.com:8080 atau gate.example.com:8080:user:pass. Di Android pilih endpoint HTTP kalau pakai password; SOCKS5 ber-password nggak bisa dikirim WebView Android.")
-        step(4, "Di app: Manage \u2192 Proxy di baris akun, paste baris itu, tap \u201cFill the fields from this\u201d, lalu \u201cTest connection\u201d. Kalau \u201cProxy reachable\u201d, tap Save.")
-        step(5, "Buka akunnya, halamannya reload sekali, setelah itu semua trafik akun itu lewat proxy. Login tetap aman.")
-        bullet("Jangan pakai proxy gratis buat akun yang sudah login: yang punya proxy bisa lihat kamu connect ke mana, IP-nya dipakai ribuan orang dan biasanya sudah kena flag/banned.")
-        bullet("Limit Android: proxy berlaku buat seluruh app, jadi app ini ganti proxy mengikuti akun yang lagi dipakai, dan group chat yang proxynya beda-beda jalan gantian (Queued), bukan barengan \u2014 biar nggak ada akun yang nyasar lewat proxy akun lain.")
-        note("Kalau proxy mati, akunnya sengaja tidak bisa load daripada diam-diam pakai IP asli kamu. Perbaiki proxynya, atau matikan switch-nya buat balik ke koneksi biasa.")
+        // Indonesian summary for English mode; in Indonesian mode
+        // the full tutorial above is already translated.
+        if (!L10n.isIndonesian) {
+            section("Ringkasan (Bahasa Indonesia)")
+            step(1, "Proxy itu server perantara buat satu akun: trafik akun itu keluar lewat IP proxy, bukan IP HP kamu. Tiap akun bisa punya proxy sendiri, jadi IP-nya nggak campur.")
+            step(2, "Beli di provider proxy, biasanya yang residential dan static (IP tetap), pilih negara/kota dan jumlahnya sesuai akun yang mau dipisah.")
+            step(3, "Provider ngasih host, port, username, password \u2014 sering dalam satu baris kayak http://user:pass@gate.example.com:8080 atau gate.example.com:8080:user:pass. Di Android pilih endpoint HTTP kalau pakai password; SOCKS5 ber-password nggak bisa dikirim WebView Android.")
+            step(4, "Di app: Manage \u2192 Proxy di baris akun, paste baris itu, tap \u201cFill the fields from this\u201d, lalu \u201cTest connection\u201d. Kalau \u201cProxy reachable\u201d, tap Save.")
+            step(5, "Buka akunnya, halamannya reload sekali, setelah itu semua trafik akun itu lewat proxy. Login tetap aman.")
+            bullet("Jangan pakai proxy gratis buat akun yang sudah login: yang punya proxy bisa lihat kamu connect ke mana, IP-nya dipakai ribuan orang dan biasanya sudah kena flag/banned.")
+            bullet("Limit Android: proxy berlaku buat seluruh app, jadi app ini ganti proxy mengikuti akun yang lagi dipakai, dan group chat yang proxynya beda-beda jalan gantian (Queued), bukan barengan \u2014 biar nggak ada akun yang nyasar lewat proxy akun lain.")
+            note("Kalau proxy mati, akunnya sengaja tidak bisa load daripada diam-diam pakai IP asli kamu. Perbaiki proxynya, atau matikan switch-nya buat balik ke koneksi biasa.")
+        }
 
         val page = ui.column(col)
         page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
@@ -2443,7 +2493,8 @@ class MainActivity : Activity() {
         for (group in store.groups) {
             val inner = ui.column()
             val r = ui.row()
-            r.addView(ui.label(group.name.ifEmpty { "Group" }, 17f, ui.text, true), ui.lp(0, weight = 1f))
+            r.addView(ui.label(group.name.ifEmpty { "Group" }, 17f, ui.text, true,
+                translate = group.name.isEmpty()), ui.lp(0, weight = 1f))
             r.addView(ui.chip(group.workflowMode.label, false) { show(Screen.Thread(group.id)) })
             inner.addView(r)
             inner.addView(ui.spacer(6))
@@ -2474,7 +2525,8 @@ class MainActivity : Activity() {
         }
         bar.addView(ui.button("‹") { show(Screen.Groups) }, ui.lp(ui.wrap, end = 8))
         val titles = ui.column()
-        titles.addView(ui.label(group.name.ifEmpty { "Group" }, 17f, ui.text, true))
+        titles.addView(ui.label(group.name.ifEmpty { "Group" }, 17f, ui.text, true,
+            translate = group.name.isEmpty()))
         titles.addView(ui.mutedLabel(
             "${group.workflowMode.label} · ${group.members.count { store.account(it.accountId) != null }} members · max ${GroupEngine.MAX_CONCURRENT} at once", 11f))
         bar.addView(titles, ui.lp(0, weight = 1f))
@@ -2534,7 +2586,7 @@ class MainActivity : Activity() {
             }, ui.lp(ui.wrap, end = 6))
             for (member in group.members) {
                 val acc = store.account(member.accountId) ?: continue
-                chips.addView(ui.chip(acc.name, acc.id in chipTargets) {
+                chips.addView(ui.chip(acc.name, acc.id in chipTargets, translate = false) {
                     if (acc.id in chipTargets) chipTargets.remove(acc.id) else chipTargets.add(acc.id)
                     chipAuto = false; updateThread(groupId)
                 }, ui.lp(ui.wrap, end = 6))
@@ -2570,9 +2622,9 @@ class MainActivity : Activity() {
         } else {
             r.addView(ui.avatar(m.senderName, m.colorHex ?: "#2462EA", 30))
             var head = "  " + m.senderName
-            m.stageLabel?.let { head += " · $it" }
+            m.stageLabel?.let { head += " · " + L10n.tr(it) }
             if (m.autoRouted) head += " · @Muse"
-            r.addView(ui.label(head, 14f, ui.text, true), ui.lp(0, weight = 1f))
+            r.addView(ui.label(head, 14f, ui.text, true, translate = false), ui.lp(0, weight = 1f))
             val statusColor = when (m.status) {
                 GroupChatStatus.DONE -> ui.muted
                 GroupChatStatus.FAILED, GroupChatStatus.NEEDS_LOGIN,
@@ -2585,7 +2637,8 @@ class MainActivity : Activity() {
         val progress = engine.progressByMessage[m.id]
         if (m.content.isNotEmpty()) {
             inner.addView(ui.spacer(6))
-            inner.addView(ui.label(m.content, 14f).apply { setTextIsSelectable(true) })
+            inner.addView(ui.label(m.content, 14f, translate = false)
+                .apply { setTextIsSelectable(true) })
         } else if (!m.isUser && !m.status.isTerminal) {
             inner.addView(ui.spacer(6))
             inner.addView(ui.mutedLabel(progress ?: when (m.status) {
@@ -2624,8 +2677,9 @@ class MainActivity : Activity() {
         if (!m.isUser && m.status in listOf(
                 GroupChatStatus.FAILED, GroupChatStatus.NEEDS_LOGIN, GroupChatStatus.TIMED_OUT)
         ) options.add("Retry")
-        AlertDialog.Builder(this).setTitle(m.senderName.ifEmpty { "Message" })
-            .setItems(options.toTypedArray()) { _, which ->
+        AlertDialog.Builder(this)
+            .setTitle(m.senderName.ifEmpty { L10n.tr("Message") })
+            .setItems(options.map { L10n.tr(it) }.toTypedArray()) { _, which ->
                 when (options[which]) {
                     "Copy text" -> {
                         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -2646,8 +2700,8 @@ class MainActivity : Activity() {
             val acc = store.account(member.accountId) ?: continue
             options.add("@" + acc.name); tokens.add("@" + acc.name + " ")
         }
-        AlertDialog.Builder(this).setTitle("Mention")
-            .setItems(options.toTypedArray()) { _, which ->
+        AlertDialog.Builder(this).setTitle(L10n.tr("Mention"))
+            .setItems(options.map { L10n.tr(it) }.toTypedArray()) { _, which ->
                 val composer = threadComposer ?: return@setItems
                 val at = composer.selectionStart.coerceAtLeast(0)
                 composer.text.insert(at, tokens[which])
@@ -2704,7 +2758,7 @@ class MainActivity : Activity() {
         val memberBoxes = mutableListOf<Triple<MuseAccount, android.widget.CheckBox, EditText>>()
         for (acc in store.accounts) {
             val member = group.members.firstOrNull { it.accountId == acc.id }
-            val box = ui.check(acc.name, member != null)
+            val box = ui.check(acc.name, member != null, translate = false)
             val role = ui.input("Role (optional, e.g. skeptical reviewer)", member?.role ?: "")
             col.addView(box)
             col.addView(role)
@@ -2730,7 +2784,8 @@ class MainActivity : Activity() {
             skillsCol.removeAllViews()
             for (skill in group.skills) {
                 val r = ui.row()
-                val box = ui.check(skill.name.ifEmpty { "Skill" }, skill.enabled)
+                val box = ui.check(skill.name.ifEmpty { "Skill" }, skill.enabled,
+                    translate = skill.name.isEmpty())
                 box.setOnCheckedChangeListener { _, checked -> skill.enabled = checked }
                 r.addView(box, ui.lp(0, weight = 1f))
                 r.addView(ui.button("Edit") { editSkill(skill) { drawSkills() } }, ui.lp(ui.wrap, end = 6))
@@ -2814,9 +2869,9 @@ class MainActivity : Activity() {
         val box = ui.column(name, ui.spacer(10), desc, ui.spacer(10), content)
         box.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(4))
         val scroll = ScrollView(this).apply { addView(box) }
-        AlertDialog.Builder(this).setTitle("Skill").setView(scroll)
-            .setNegativeButton("Cancel") { _, _ -> done() }
-            .setPositiveButton("Save") { _, _ ->
+        AlertDialog.Builder(this).setTitle(L10n.tr("Skill")).setView(scroll)
+            .setNegativeButton(L10n.tr("Cancel")) { _, _ -> done() }
+            .setPositiveButton(L10n.tr("Save")) { _, _ ->
                 skill.name = name.text.toString().trim()
                 skill.description = desc.text.toString().trim()
                 skill.content = content.text.toString()

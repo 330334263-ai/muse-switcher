@@ -36,6 +36,14 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
   let accountId: String
   let webView: WKWebView
   let dataStore: WKWebsiteDataStore
+  /// The proxy/timezone/data-store this view was actually built with.
+  /// ensureAccountView compares these against the saved account and
+  /// rebuilds on any mismatch, so a proxy change can never leave an
+  /// already-open view silently on the old route.
+  let appliedProxyUrl: String?
+  let appliedTimezone: String?
+  let appliedDataStoreId: String
+  let proxyConfigOk: Bool
   var ready: Bool = false
   var hasPaintedOnce: Bool = false
   var isForeground: Bool = false
@@ -51,13 +59,14 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
   init(accountId: String, account: MuseAccountRecord, frame: NSRect, controller: AppController) {
     self.accountId = accountId
     self.controller = controller
-    let uuid = UUID(uuidString: accountId) ?? UUID()
+    self.appliedProxyUrl = account.proxyUrl
+    self.appliedTimezone = account.timezone
+    self.appliedDataStoreId = account.effectiveDataStoreId
+    let uuid = UUID(uuidString: account.effectiveDataStoreId) ?? UUID()
     let store = WKWebsiteDataStore(forIdentifier: uuid)
-    if let proxyUrl = account.proxyUrl, let proxyCfg = makeProxyConfiguration(from: proxyUrl) {
-      store.proxyConfigurations = [proxyCfg]
-    } else {
-      store.proxyConfigurations = []
-    }
+    // Applied before the web view exists or loads anything; an
+    // unusable proxy fails closed instead of leaking the real IP.
+    self.proxyConfigOk = applyProxyConfiguration(to: store, proxyUrl: account.proxyUrl)
     self.dataStore = store
 
     let cfg = WKWebViewConfiguration()
@@ -108,6 +117,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     ready = true
     failRetryCount = 0
     let accId = self.accountId
+    controller?.noteProxyPageLoaded(accId)
     controller?.emitSnapshot()
     Task { @MainActor [weak self] in
       guard let self, let ctrl = self.controller else { return }
@@ -131,11 +141,27 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
   }
 
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-    handleNavigationError(error)
+    handleNavigationError(error, isMainView: webView === self.webView)
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-    handleNavigationError(error)
+    handleNavigationError(error, isMainView: webView === self.webView)
+  }
+
+  /// Full teardown for a proxy change: popups share this account's
+  /// data store and old route, so they must not outlive the Save.
+  func teardownForProxyChange() {
+    suspendTask?.cancel()
+    suspendTask = nil
+    webView.stopLoading()
+    webView.removeFromSuperview()
+    for win in popupWindows {
+      (win.contentView as? WKWebView)?.stopLoading()
+      win.orderOut(nil)
+      win.close()
+    }
+    popupWindows.removeAll()
+    pendingPopupWindows.removeAll()
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -149,9 +175,13 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     }
   }
 
-  private func handleNavigationError(_ error: Error) {
+  private func handleNavigationError(_ error: Error, isMainView: Bool) {
     let nsErr = error as NSError
     if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+    // A failed load through a set proxy is shown on the account card
+    // and badge — never a silent retry loop behind a blank page, and
+    // never a fallback to the real IP (allowFailover is off).
+    if isMainView { controller?.noteProxyNavigationFailure(accountId, error: error) }
     ready = false
     hasPaintedOnce = false
     guard let ctrl = controller else { return }
@@ -413,19 +443,19 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
 private final class MobileMirrorView: NSObject, WKNavigationDelegate {
   let accountId: String
   let webView: WKWebView
+  let appliedProxyUrl: String?
+  let appliedDataStoreId: String
   var ready: Bool = false
   var lastUsedMs: Int64 = nowMs()
   var openedSpacesOnce: Bool = false
 
   init(accountId: String, account: MuseAccountRecord, frame: NSRect) {
     self.accountId = accountId
-    let uuid = UUID(uuidString: accountId) ?? UUID()
+    self.appliedProxyUrl = account.proxyUrl
+    self.appliedDataStoreId = account.effectiveDataStoreId
+    let uuid = UUID(uuidString: account.effectiveDataStoreId) ?? UUID()
     let store = WKWebsiteDataStore(forIdentifier: uuid)
-    if let proxyUrl = account.proxyUrl, let proxyCfg = makeProxyConfiguration(from: proxyUrl) {
-      store.proxyConfigurations = [proxyCfg]
-    } else {
-      store.proxyConfigurations = []
-    }
+    applyProxyConfiguration(to: store, proxyUrl: account.proxyUrl)
     let cfg = WKWebViewConfiguration()
     cfg.websiteDataStore = store
     cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
@@ -448,6 +478,69 @@ private final class MobileMirrorView: NSObject, WKNavigationDelegate {
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     ready = true
+  }
+}
+
+/// One-shot exit-IP probe: loads api.ipify.org in a throwaway web
+/// view sharing the account's data store, so the IP it reports is
+/// the account container's real exit — the in-account proof that the
+/// proxy route is (or is not) in effect.
+@MainActor
+private final class ProxyExitProbe: NSObject, WKNavigationDelegate {
+  let webView: WKWebView
+  private var continuation: CheckedContinuation<String?, Never>?
+  private var finished = false
+
+  init(dataStore: WKWebsiteDataStore) {
+    let cfg = WKWebViewConfiguration()
+    cfg.websiteDataStore = dataStore
+    self.webView = WKWebView(frame: NSRect(x: -2400, y: -2400, width: 320, height: 240), configuration: cfg)
+    super.init()
+    self.webView.navigationDelegate = self
+    self.webView.isHidden = true
+  }
+
+  func run() async -> String? {
+    await withCheckedContinuation { (cont: CheckedContinuation<String?, Never>) in
+      self.continuation = cont
+      self.webView.load(URLRequest(url: URL(string: "https://api.ipify.org?format=json")!))
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: 10_000_000_000)
+        self?.finish(nil)
+      }
+    }
+  }
+
+  func finish(_ ip: String?) {
+    guard !finished else { return }
+    finished = true
+    webView.stopLoading()
+    webView.removeFromSuperview()
+    continuation?.resume(returning: ip)
+    continuation = nil
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      let raw = (try? await self.webView.evaluateJavaScript(
+        "document.body ? document.body.innerText : ''")) as? String ?? ""
+      var ip: String? = nil
+      if let data = raw.data(using: .utf8),
+         let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+         let value = obj["ip"] as? String, !value.isEmpty {
+        ip = value
+      }
+      self.finish(ip)
+    }
+  }
+
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    finish(nil)
+  }
+
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    finish(nil)
   }
 }
 
@@ -481,6 +574,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private var warmPool: [String: WarmMuseView] = [:]
   private var accountErrors: [String: String] = [:]
+  private var proxyStateByAccount: [String: AccountProxyState] = [:]
+  private var activeProxyProbes: [ObjectIdentifier: ProxyExitProbe] = [:]
   private var accountBotStates: [String: String] = [:]
   private var syncingAccountIds: Set<String> = []
   private var typedEmailHints: [String: String] = [:]
@@ -1394,6 +1489,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       warmAccountIds: warmPool.filter { $0.value.ready || $0.key == activeAccountId }.map(\.key),
       accountErrors: errs,
       accountBotStates: botStates,
+      proxyStates: currentProxyStates(),
       syncingAccountIds: Array(syncingAccountIds),
       groupChats: store.groupChats,
       activeGroupId: activeGroupId,
@@ -1429,6 +1525,200 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           let json = String(data: data, encoding: .utf8) else { return }
     let js = "window.__museOnSnapshot && window.__museOnSnapshot(\(json));"
     uiWebView?.evaluateJavaScript(js, completionHandler: nil)
+  }
+
+  // MARK: - Per-account proxy state, rotation & exit-IP proof
+
+  /// Badge state per proxied account. A stored state is only trusted
+  /// while its label still matches the saved proxy; otherwise the
+  /// state is derived (open view = "on", cold = "saved") so the badge
+  /// can never claim an old proxy is active.
+  private func currentProxyStates() -> [AccountProxyState] {
+    store.accounts.compactMap { acc -> AccountProxyState? in
+      guard let proxyUrl = acc.proxyUrl, !proxyUrl.isEmpty else { return nil }
+      let label = maskedProxyLabel(proxyUrl)
+      if let entry = warmPool[acc.id], !entry.proxyConfigOk {
+        return AccountProxyState(
+          accountId: acc.id, state: "error", label: label, exitIp: nil,
+          message: "Proxy address is not usable; the account is blocked instead of leaking your real IP. Fix it in Configure.")
+      }
+      if let stored = proxyStateByAccount[acc.id], stored.label == label {
+        return stored
+      }
+      return AccountProxyState(
+        accountId: acc.id,
+        state: warmPool[acc.id] != nil ? "on" : "saved",
+        label: label, exitIp: nil, message: nil)
+    }
+  }
+
+  private func setProxyState(_ accountId: String, state: String, exitIp: String? = nil, message: String? = nil) {
+    guard let acc = store.accounts.first(where: { $0.id == accountId }),
+          let proxyUrl = acc.proxyUrl, !proxyUrl.isEmpty else {
+      proxyStateByAccount.removeValue(forKey: accountId)
+      return
+    }
+    proxyStateByAccount[accountId] = AccountProxyState(
+      accountId: accountId, state: state, label: maskedProxyLabel(proxyUrl),
+      exitIp: exitIp, message: message)
+  }
+
+  /// The account's data store (current rotated identifier) with its
+  /// proxy applied. Cookie-only callers may use this too: applying
+  /// the same configuration is idempotent.
+  private func accountDataStore(for acc: MuseAccountRecord) -> WKWebsiteDataStore {
+    if let entry = warmPool[acc.id] { return entry.dataStore }
+    let uuid = UUID(uuidString: acc.effectiveDataStoreId) ?? UUID()
+    let ds = WKWebsiteDataStore(forIdentifier: uuid)
+    applyProxyConfiguration(to: ds, proxyUrl: acc.proxyUrl)
+    return ds
+  }
+
+  private func teardownAccountViews(_ accountId: String) {
+    if let entry = warmPool.removeValue(forKey: accountId) {
+      entry.teardownForProxyChange()
+    }
+    if let mv = mobileMirrorPool.removeValue(forKey: accountId) {
+      mv.webView.stopLoading()
+      mv.webView.removeFromSuperview()
+    }
+  }
+
+  /// Moves the account to a fresh WKWebsiteDataStore after a proxy
+  /// change, copying every cookie (the login) across and applying the
+  /// new proxy before anything loads from the new store.
+  ///
+  /// Why not just set proxyConfigurations on the existing store and
+  /// recreate the web view (the old behaviour)? WebKit keeps the old
+  /// route for an already-contacted host: muse.ai was loaded direct
+  /// before the Save, so the recreated view kept leaving from the
+  /// real IP until the whole app restarted (WebKit bug 327718,
+  /// duplicate of 316948). A fresh store has never contacted
+  /// muse.ai, so its first load already uses the new route — Save
+  /// applies immediately, no restart. Site local storage/cache do
+  /// not migrate; cookies do.
+  ///
+  /// Returns false only when cookies existed but none could be
+  /// copied; the old store is then kept (and the caller surfaces an
+  /// error) rather than logging the account out.
+  @discardableResult
+  private func rotateDataStoreForProxyChange(_ accountId: String) async -> Bool {
+    guard let idx = store.accounts.firstIndex(where: { $0.id == accountId }) else { return false }
+    let acc = store.accounts[idx]
+    let oldId = acc.effectiveDataStoreId
+    let newId = UUID().uuidString.lowercased()
+    guard let oldUuid = UUID(uuidString: oldId),
+          let newUuid = UUID(uuidString: newId) else { return false }
+    let oldStore = warmPool[accountId]?.dataStore ?? WKWebsiteDataStore(forIdentifier: oldUuid)
+    let cookies = await oldStore.httpCookieStore.allCookies()
+    let newStore = WKWebsiteDataStore(forIdentifier: newUuid)
+    applyProxyConfiguration(to: newStore, proxyUrl: acc.proxyUrl)
+    for cookie in cookies {
+      await newStore.httpCookieStore.setCookie(cookie)
+    }
+    if !cookies.isEmpty {
+      let copied = await newStore.httpCookieStore.allCookies()
+      if copied.isEmpty {
+        try? await WKWebsiteDataStore.remove(forIdentifier: newUuid)
+        return false
+      }
+    }
+    teardownAccountViews(accountId)
+    store.accounts[idx].dataStoreId = newId
+    StorePersistence.saveAtomic(store, to: storeUrl)
+    if oldUuid != newUuid {
+      try? await WKWebsiteDataStore.remove(forIdentifier: oldUuid)
+    }
+    return true
+  }
+
+  func noteProxyPageLoaded(_ accountId: String) {
+    guard let acc = store.accounts.first(where: { $0.id == accountId }),
+          let proxyUrl = acc.proxyUrl, !proxyUrl.isEmpty else { return }
+    if let err = accountErrors[accountId], err.hasPrefix("Proxy error") {
+      accountErrors.removeValue(forKey: accountId)
+    }
+    // Only downgrade an error/applying state; a verified "active"
+    // (with exit IP) stays until the next check.
+    let cur = proxyStateByAccount[accountId]
+    if cur == nil || cur?.state == "error" || cur?.state == "applying" || cur?.label != maskedProxyLabel(proxyUrl) {
+      setProxyState(accountId, state: "on")
+    }
+  }
+
+  func noteProxyNavigationFailure(_ accountId: String, error: Error) {
+    guard let acc = store.accounts.first(where: { $0.id == accountId }),
+          let proxyUrl = acc.proxyUrl, !proxyUrl.isEmpty else { return }
+    let label = maskedProxyLabel(proxyUrl)
+    let msg = "Proxy error · \(label) — the page failed to load (\(error.localizedDescription)). The account is NOT falling back to your real IP; fix the proxy or clear it in Configure."
+    accountErrors[accountId] = msg
+    setProxyState(accountId, state: "error", message: msg)
+    emitSnapshot()
+  }
+
+  /// Exit IP inside the account's own container (temp view sharing
+  /// its data store), or nil when the probe load itself fails.
+  private func probeExitIpInContainer(_ acc: MuseAccountRecord) async -> String? {
+    let probe = ProxyExitProbe(dataStore: accountDataStore(for: acc))
+    activeProxyProbes[ObjectIdentifier(probe)] = probe
+    containerView.addSubview(probe.webView)
+    let ip = await probe.run()
+    activeProxyProbes.removeValue(forKey: ObjectIdentifier(probe))
+    return ip
+  }
+
+  /// Proves whether the saved proxy is actually in effect: exit IP
+  /// inside the account container vs the proxy's exit IP measured
+  /// natively. Updates the badge state (and, when `announce`, the
+  /// notice bar) — mismatch/error are shown, never hidden.
+  @discardableResult
+  func verifyProxyExit(_ accountId: String, announce: Bool) async -> ProxyExitResult {
+    guard let acc = store.accounts.first(where: { $0.id == accountId }) else {
+      return ProxyExitResult(ok: false, state: "error", label: "", exitIp: nil, expectedIp: nil,
+                             message: "Account not found")
+    }
+    let label = maskedProxyLabel(acc.proxyUrl)
+    guard let proxyUrl = acc.proxyUrl, !proxyUrl.isEmpty else {
+      let ip = await probeExitIpInContainer(acc)
+      let msg = ip.map { "No proxy for \"\(acc.alias)\" — exit IP inside the account is \($0) (your normal connection)." }
+        ?? "No proxy for \"\(acc.alias)\"; the exit-IP check itself failed to load."
+      if announce { notice = msg; emitSnapshot() }
+      return ProxyExitResult(ok: ip != nil, state: "off", label: label, exitIp: ip, expectedIp: nil, message: msg)
+    }
+    setProxyState(accountId, state: "applying", message: "Checking exit IP inside the account…")
+    emitSnapshot()
+    async let expectedTask = fetchExitIp(proxyUrl: proxyUrl)
+    async let containerTask = probeExitIpInContainer(acc)
+    let expected = await expectedTask
+    let containerIp = await containerTask
+    let result: ProxyExitResult
+    if let expected, let containerIp, expected == containerIp {
+      result = ProxyExitResult(
+        ok: true, state: "active", label: label, exitIp: containerIp, expectedIp: expected,
+        message: "Proxy active for \"\(acc.alias)\" · \(label) · exit IP \(containerIp)")
+      if let err = accountErrors[accountId], err.hasPrefix("Proxy") {
+        accountErrors.removeValue(forKey: accountId)
+      }
+    } else if let expected, let containerIp {
+      result = ProxyExitResult(
+        ok: false, state: "mismatch", label: label, exitIp: containerIp, expectedIp: expected,
+        message: "Proxy NOT in effect for \"\(acc.alias)\": exit IP inside the account is \(containerIp), but the proxy exit is \(expected). Re-save the proxy; if it persists, restart the app and report it.")
+      accountErrors[accountId] = result.message
+    } else if expected == nil {
+      result = ProxyExitResult(
+        ok: false, state: "error", label: label, exitIp: containerIp, expectedIp: nil,
+        message: "Proxy error · \(label) — the proxy itself is unreachable from the app, so \"\(acc.alias)\" cannot load through it (no fallback to your real IP).")
+      accountErrors[accountId] = result.message
+    } else {
+      result = ProxyExitResult(
+        ok: false, state: "error", label: label, exitIp: nil, expectedIp: expected,
+        message: "Proxy error · \(label) — the account container could not load through the proxy (no fallback to your real IP). Check the proxy, then re-save.")
+      accountErrors[accountId] = result.message
+    }
+    setProxyState(accountId, state: result.state, exitIp: result.exitIp, message: result.ok ? nil : result.message)
+    if announce { notice = result.message }
+    emitSnapshot()
+    return result
   }
 
   // MARK: - WKWebView Isolation & Probing
@@ -1484,11 +1774,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     initialCookies: [CookieSpec]? = nil,
     clearBeforeImport: Bool = false
   ) async throws -> WarmMuseView {
-    guard let acc = store.accounts.first(where: { $0.id == accountId }) else { throw AppError("Account not found") }
+    guard var acc = store.accounts.first(where: { $0.id == accountId }) else { throw AppError("Account not found") }
     if let existing = warmPool[accountId], initialCookies == nil {
-      existing.lastUsedMs = nowMs()
-      if foreground { releaseSameProxyPeers(for: acc, reservingNewSlot: false) }
-      return existing
+      if existing.appliedProxyUrl == acc.proxyUrl
+          && existing.appliedDataStoreId == acc.effectiveDataStoreId
+          && existing.appliedTimezone == acc.timezone {
+        existing.lastUsedMs = nowMs()
+        if foreground { releaseSameProxyPeers(for: acc, reservingNewSlot: false) }
+        return existing
+      }
+      // The saved proxy/timezone changed under an already-open view
+      // (Configure Save, backup/sync import, …). Never keep serving
+      // the old route: a proxy change rotates to a fresh data store
+      // (see rotateDataStoreForProxyChange), anything else rebuilds.
+      if existing.appliedProxyUrl != acc.proxyUrl {
+        await rotateDataStoreForProxyChange(accountId)
+        acc = store.accounts.first(where: { $0.id == accountId }) ?? acc
+      } else {
+        teardownAccountViews(accountId)
+      }
     }
     removeWarmEntry(accountId)
     releaseSameProxyPeers(for: acc, reservingNewSlot: true)
@@ -1672,8 +1976,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   }
 
   private func writeCookies(_ cookies: [CookieSpec], toAccountId accountId: String) async -> Int {
-    let uuid = UUID(uuidString: accountId) ?? UUID()
-    let dataStore = warmPool[accountId]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
+    guard let acc = store.accounts.first(where: { $0.id == accountId }) else { return 0 }
+    let dataStore = accountDataStore(for: acc)
     var count = 0
     for spec in cookies {
       if let hc = makeHTTPCookie(from: spec) {
@@ -1685,8 +1989,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   }
 
   private func readCookies(fromAccountId accountId: String) async -> [CookieSpec] {
-    let uuid = UUID(uuidString: accountId) ?? UUID()
-    let dataStore = warmPool[accountId]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
+    guard let acc = store.accounts.first(where: { $0.id == accountId }) else { return [] }
+    let dataStore = accountDataStore(for: acc)
     let all = await dataStore.httpCookieStore.allCookies()
     return all.filter { isMuseAllowedCookieDomain($0.domain) }.map(cookieSpec(from:))
   }
@@ -1910,13 +2214,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       emitSnapshot()
     }
 
-    let uuid = UUID(uuidString: accountId) ?? UUID()
-    let ds = WKWebsiteDataStore(forIdentifier: uuid)
-    if let proxyUrl = acc.proxyUrl, let proxyCfg = makeProxyConfiguration(from: proxyUrl) {
-      ds.proxyConfigurations = [proxyCfg]
-    } else {
-      ds.proxyConfigurations = []
-    }
+    let ds = accountDataStore(for: acc)
     let cfg = WKWebViewConfiguration()
     cfg.websiteDataStore = ds
     let ucc = WKUserContentController()
@@ -2014,11 +2312,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       guard let self else { return }
       defer { self.metaEmailProbeInflight.remove(accountId) }
 
-      let uuid = UUID(uuidString: accountId) ?? UUID()
-      let ds = self.warmPool[accountId]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
-      if let proxyUrl = acc.proxyUrl, let proxyCfg = makeProxyConfiguration(from: proxyUrl) {
-        ds.proxyConfigurations = [proxyCfg]
-      }
+      let ds = self.accountDataStore(for: acc)
       let cfg = WKWebViewConfiguration()
       cfg.websiteDataStore = ds
       let tempWv = WKWebView(frame: NSRect(x: -2000, y: -2000, width: 800, height: 600), configuration: cfg)
@@ -2445,6 +2739,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       guard let id = p["accountId"] as? String,
             let idx = store.accounts.firstIndex(where: { $0.id == id }) else { throw AppError("Account not found") }
       var needsRecreate = false
+      var proxyChanged = false
+      let wasWarm = warmPool[id] != nil
       if let a = (p["alias"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty {
         let nextAlias = String(a.prefix(48))
         if nextAlias != store.accounts[idx].alias && !nextAlias.hasPrefix("Account awaiting sign-in") {
@@ -2474,7 +2770,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       if p.keys.contains("proxyUrl") {
         let np = try normalizeAccountProxy(p["proxyUrl"] as? String)
-        if store.accounts[idx].proxyUrl != np { store.accounts[idx].proxyUrl = np; needsRecreate = true }
+        if store.accounts[idx].proxyUrl != np {
+          store.accounts[idx].proxyUrl = np
+          needsRecreate = true
+          proxyChanged = true
+        }
       }
       if p.keys.contains("timezone") {
         let ntz = ((p["timezone"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2506,18 +2806,54 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         notice = "Cleared the old session and imported \(parsed.count) cookies for \"\(store.accounts[idx].alias)\""
         needsRecreate = true
       }
+      if proxyChanged {
+        // Save applies NOW, without an app restart: rotate to a fresh
+        // data store (login cookies copied, popups/mirror closed) so
+        // the recreated view's first muse.ai load already leaves via
+        // the new route, then prove it with the exit-IP check below.
+        let alias = store.accounts[idx].alias
+        if let np = store.accounts[idx].proxyUrl {
+          setProxyState(id, state: "applying", message: "Applying proxy and reloading the account…")
+          notice = "Proxy saved for \"\(alias)\" (\(maskedProxyLabel(np))) — reloading the account through it now; no app restart needed. Checking the exit IP inside the account…"
+        } else {
+          proxyStateByAccount.removeValue(forKey: id)
+          notice = "Proxy cleared for \"\(alias)\" — reloading the account on your normal connection now; no app restart needed."
+        }
+        if let err = accountErrors[id], err.hasPrefix("Proxy") {
+          accountErrors.removeValue(forKey: id)
+        }
+        let rotated = await rotateDataStoreForProxyChange(id)
+        if !rotated {
+          let msg = "Proxy saved for \"\(alias)\", but its login cookies could not be moved to a fresh container, so the open page may keep the old route until the app restarts."
+          accountErrors[id] = msg
+          setProxyState(id, state: "error", message: msg)
+          notice = msg
+        }
+        emitSnapshot()
+      }
       if let importedCookies {
         metaEmailProbedAtMs.removeValue(forKey: id)
         _ = try await ensureAccountView(id, foreground: activeAccountId == id, initialCookies: importedCookies, clearBeforeImport: true)
         if store.accounts[idx].email == nil {
           scheduleSilentMetaEmailProbe(accountId: id, cookies: importedCookies)
         }
-      } else if needsRecreate, let old = warmPool.removeValue(forKey: id) {
-        old.webView.removeFromSuperview()
+      } else if needsRecreate {
+        if !proxyChanged { teardownAccountViews(id) }
         if activeAccountId == id || splitSecondaryAccountId == id {
           _ = try await ensureAccountView(id, foreground: true)
-        } else if store.accounts[idx].autoApproveOn {
+        } else if store.accounts[idx].autoApproveOn || wasWarm {
+          // Was open in the background: reopen it in the background
+          // on the new route instead of leaving it cold/stale.
           _ = try? await ensureAccountView(id, foreground: false)
+        }
+        // Cold + not active: stays closed, badge reads "Proxy saved";
+        // the rotated store means its next open already uses the
+        // new route — still no restart.
+      }
+      if proxyChanged, store.accounts[idx].proxyUrl != nil, warmPool[id] != nil {
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          await self.verifyProxyExit(id, announce: true)
         }
       }
       // Turning auto-approve on starts watching immediately, even if
@@ -2535,10 +2871,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let removed = store.accounts.remove(at: idx)
       if let entry = warmPool.removeValue(forKey: id) { entry.webView.removeFromSuperview() }
       if let mv = mobileMirrorPool.removeValue(forKey: id) { mv.webView.stopLoading(); mv.webView.removeFromSuperview() }
-      if let uuid = UUID(uuidString: id) {
+      if let uuid = UUID(uuidString: removed.effectiveDataStoreId) {
+        try? await WKWebsiteDataStore.remove(forIdentifier: uuid)
+      }
+      if removed.effectiveDataStoreId != id, let uuid = UUID(uuidString: id) {
         try? await WKWebsiteDataStore.remove(forIdentifier: uuid)
       }
       accountErrors.removeValue(forKey: id)
+      proxyStateByAccount.removeValue(forKey: id)
       let key = MemberKey(kind: "muse", id: id)
       for i in store.groupChats.indices {
         store.groupChats[i].members.removeAll { $0 == key }
@@ -2560,8 +2900,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     case "clearAccountSession":
       guard let id = args.first as? String,
             let idx = store.accounts.firstIndex(where: { $0.id == id }) else { throw AppError("Account not found") }
-      let uuid = UUID(uuidString: id) ?? UUID()
-      let ds = warmPool[id]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
+      let ds = accountDataStore(for: store.accounts[idx])
       await ds.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
       store.accounts[idx].authState = "logged_out"
       store.accounts[idx].setAutoApproveMode("off")
@@ -2644,6 +2983,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "testProxy":
       let res = try await testAccountProxy(args.first as? String)
+      return try toJsonObj(res)
+
+    case "checkProxyExit":
+      guard let id = args.first as? String, !id.isEmpty else { throw AppError("Missing account ID") }
+      if warmPool[id] == nil, store.accounts.contains(where: { $0.id == id }) {
+        // Open it (background unless it is the active account) so the
+        // check measures the real account page container.
+        _ = try? await ensureAccountView(id, foreground: activeAccountId == id)
+      }
+      let res = await verifyProxyExit(id, announce: false)
       return try toJsonObj(res)
 
     case "togglePinAccount":
@@ -3915,7 +4264,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     // Auto-approve is a local per-device opt-in: never carried by a
     // backup/sync payload (and the plain cookie backup has no such field).
     let strippedAccounts = store.accounts.map { acc -> MuseAccountRecord in
-      var copy = acc; copy.setAutoApproveMode("off"); return copy
+      // dataStoreId names a WKWebsiteDataStore on THIS Mac only.
+      var copy = acc; copy.setAutoApproveMode("off"); copy.dataStoreId = nil; return copy
     }
     return BackupPayload(
       version: 1, exportedAtMs: nowMs(), accounts: strippedAccounts, accountCookies: ckMap,
@@ -3929,12 +4279,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     for acc in payload.accounts {
       if let idx = store.accounts.firstIndex(where: { $0.id == acc.id }) {
         store.accounts[idx].email = acc.email ?? store.accounts[idx].email
-        store.accounts[idx].proxyUrl = acc.proxyUrl ?? store.accounts[idx].proxyUrl
+        let importedProxy = acc.proxyUrl ?? store.accounts[idx].proxyUrl
+        if importedProxy != store.accounts[idx].proxyUrl {
+          // Route changed by import: drop the open view now; the
+          // next ensure rotates the data store and rebuilds on the
+          // new proxy instead of serving the old route.
+          store.accounts[idx].proxyUrl = importedProxy
+          proxyStateByAccount.removeValue(forKey: acc.id)
+          teardownAccountViews(acc.id)
+        }
         store.accounts[idx].timezone = acc.timezone ?? store.accounts[idx].timezone
         s.updatedAccounts += 1
       } else {
         var incoming = acc
         incoming.setAutoApproveMode("off")
+        incoming.dataStoreId = nil
         store.accounts.append(incoming)
         s.addedAccounts += 1
       }
@@ -4369,10 +4728,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
 
     let entry: MobileMirrorView
-    if let existing = mobileMirrorPool[accId] {
+    if let existing = mobileMirrorPool[accId],
+       existing.appliedProxyUrl == acc.proxyUrl,
+       existing.appliedDataStoreId == acc.effectiveDataStoreId {
       existing.lastUsedMs = nowMs()
       entry = existing
     } else {
+      if let stale = mobileMirrorPool.removeValue(forKey: accId) {
+        stale.webView.stopLoading()
+        stale.webView.removeFromSuperview()
+      }
       if mobileMirrorPool.count >= 3,
          let victim = mobileMirrorPool.values.filter({ $0.accountId != accId }).min(by: { $0.lastUsedMs < $1.lastUsedMs }) {
         victim.webView.stopLoading()

@@ -758,16 +758,16 @@ class WebViewManager(
     private fun showSaveImageDialog(accountId: String, view: WebView, imageUrl: String) {
         try {
             AlertDialog.Builder(context)
-                .setTitle("Save image?")
-                .setMessage("Save this image to the gallery (Pictures/Muse Switcher)?")
-                .setPositiveButton("Save") { _, _ ->
+                .setTitle(L10n.tr("Save image?"))
+                .setMessage(L10n.tr("Save this image to the gallery (Pictures/Muse Switcher)?"))
+                .setPositiveButton(L10n.tr("Save")) { _, _ ->
                     startDownload(
                         accountId, view, imageUrl,
                         view.settings.userAgentString, null,
                         MIME_FOR_EXTENSION[extensionOf(Uri.parse(imageUrl).path)]
                     )
                 }
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(L10n.tr("Cancel"), null)
                 .show()
         } catch (e: Exception) {
             // Activity finishing / dialog refused: never crash on a hold.
@@ -783,8 +783,8 @@ class WebViewManager(
         contentDisposition: String?,
         mimeType: String?
     ) {
-        fun toast(message: String) =
-            Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+        fun toast(message: String) = Toast.makeText(
+            context.applicationContext, L10n.tr(message), Toast.LENGTH_LONG).show()
         if (url.isNullOrEmpty()) {
             toast("Download failed: empty URL")
             return
@@ -973,7 +973,8 @@ class WebViewManager(
 
     private fun toastOnMain(message: String) {
         mainHandler.post {
-            Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+            Toast.makeText(
+                context.applicationContext, L10n.tr(message), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1433,7 +1434,7 @@ class WebViewManager(
             val bits = mutableListOf("$accepted cookies accepted")
             if (expired.isNotEmpty()) bits.add("${expired.size} already expired (${expired.joinToString(", ")})")
             if (rejected.isNotEmpty()) bits.add("${rejected.size} rejected by WebView (${rejected.joinToString(", ")})")
-            return bits.joinToString("; ") + "."
+            return bits.joinToString("; ") { L10n.tr(it) } + "."
         }
     }
 

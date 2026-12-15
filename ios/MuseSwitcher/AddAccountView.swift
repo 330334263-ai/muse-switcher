@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// parsing, same backup-file handling — just in the app's design language:
 /// a gradient header, explained choices, and one clear primary button.
 struct AddAccountView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     @EnvironmentObject private var store: AccountStore
     @Environment(\.dismiss) private var dismiss
 
@@ -29,28 +30,30 @@ struct AddAccountView: View {
                 .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
 
                 Section {
-                    Picker("Method", selection: $mode) {
-                        Text("Login in app").tag(0)
-                        Text("Import cookies").tag(1)
+                    Picker(selection: $mode) {
+                        Text(L("Login in app")).tag(0)
+                        Text(L("Import cookies")).tag(1)
+                    } label: {
+                        Text(L("Method"))
                     }
                     .pickerStyle(.segmented)
-                    .accessibilityLabel("How to add this account")
+                    .accessibilityLabel(L("How to add this account"))
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
 
                 Section {
-                    TextField("Name", text: $name)
+                    TextField(L("Name"), text: $name)
                         .textContentType(.nickname)
-                    TextField("Email (optional)", text: $email)
+                    TextField(L("Email (optional)"), text: $email)
                         .keyboardType(.emailAddress)
                         .textContentType(.emailAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } header: {
-                    Text("Account")
+                    Text(L("Account"))
                 } footer: {
-                    Text("The name is only a label in this app, so make it easy to tell apart — for example the account's purpose.")
+                    Text(L("The name is only a label in this app, so make it easy to tell apart — for example the account's purpose."))
                 }
 
                 proxySection
@@ -61,11 +64,11 @@ struct AddAccountView: View {
                     importSections
                 }
             }
-            .navigationTitle("Add account")
+            .navigationTitle(L("Add account"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(L("Cancel")) { dismiss() }
                 }
             }
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
@@ -79,7 +82,7 @@ struct AddAccountView: View {
                     ProxyTutorialView()
                 }
             }
-            .alert("Could not add account", isPresented: $showError) {
+            .alert(L("Could not add account"), isPresented: $showError) {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(errorMessage ?? "")
@@ -98,9 +101,9 @@ struct AddAccountView: View {
                 .background(RoundedRectangle(cornerRadius: 17, style: .continuous).fill(AppTheme.heroGradient))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Add a Muse account")
+                Text(L("Add a Muse account"))
                     .font(.title3.weight(.bold))
-                Text("Its own isolated session, switchable any time without logging in again.")
+                Text(L("Its own isolated session, switchable any time without logging in again."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -113,7 +116,7 @@ struct AddAccountView: View {
     private var loginSections: some View {
         Section {
             Label {
-                Text("After creating the account, muse.ai opens in its own isolated view. Sign in once — your session is saved automatically.")
+                Text(L("After creating the account, muse.ai opens in its own isolated view. Sign in once — your session is saved automatically."))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } icon: {
@@ -125,7 +128,7 @@ struct AddAccountView: View {
             Button {
                 createLoginAccount()
             } label: {
-                Label("Create account", systemImage: "arrow.right.circle.fill")
+                Label(L("Create account"), systemImage: "arrow.right.circle.fill")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
             }
@@ -149,10 +152,10 @@ struct AddAccountView: View {
                         .foregroundStyle(Color.indigo)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("How do I get my cookies?")
+                        Text(L("How do I get my cookies?"))
                             .font(.headline)
                             .foregroundStyle(.primary)
-                        Text("Step by step, in plain words — from Muse Switcher on your Mac or from your browser. Ada ringkasan Bahasa Indonesia juga.")
+                        Text(L("Step by step, in plain words — from Muse Switcher on your Mac or from your browser. Ada ringkasan Bahasa Indonesia juga."))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.leading)
@@ -167,7 +170,7 @@ struct AddAccountView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Opens a step-by-step cookie tutorial")
+            .accessibilityHint(L("Opens a step-by-step cookie tutorial"))
         }
         Section {
             TextEditor(text: $importText)
@@ -175,17 +178,17 @@ struct AddAccountView: View {
                 .font(.system(.body, design: .monospaced))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .accessibilityLabel("Pasted cookies")
+                .accessibilityLabel(L("Pasted cookies"))
         } header: {
-            Text("Paste cookies")
+            Text(L("Paste cookies"))
         } footer: {
-            Text("Accepts a JSON array, Netscape cookies.txt, or a raw name=value; header. Get them from the Cookie Editor browser extension on your Mac.")
+            Text(L("Accepts a JSON array, Netscape cookies.txt, or a raw name=value; header. Get them from the Cookie Editor browser extension on your Mac."))
         }
         Section {
             Button {
                 importPastedCookies()
             } label: {
-                Label("Import cookies", systemImage: "square.and.arrow.down")
+                Label(L("Import cookies"), systemImage: "square.and.arrow.down")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
             }
@@ -197,14 +200,14 @@ struct AddAccountView: View {
             Button {
                 showImporter = true
             } label: {
-                Label("Choose a file…", systemImage: "folder")
+                Label(L("Choose a file…"), systemImage: "folder")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
             }
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
         } footer: {
-            Text("A full Muse Switcher backup file works here too — every account in it is added, duplicates skipped.")
+            Text(L("A full Muse Switcher backup file works here too — every account in it is added, duplicates skipped."))
         }
     }
 
@@ -218,16 +221,16 @@ struct AddAccountView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
-                .accessibilityLabel("Dedicated proxy address, optional")
+                .accessibilityLabel(L("Dedicated proxy address, optional"))
             Button {
                 activeTutorial = .proxy
             } label: {
-                Label("How do I get a proxy?", systemImage: "questionmark.circle.fill")
+                Label(L("How do I get a proxy?"), systemImage: "questionmark.circle.fill")
             }
         } header: {
-            Text("Dedicated proxy (optional)")
+            Text(L("Dedicated proxy (optional)"))
         } footer: {
-            Text("Leave empty for your normal connection. Accepts http:// or socks5:// with user:pass@host:port, or host:port:user:pass. It applies to the account created here; a multi-account backup file keeps each account proxy-free, set them afterwards from the account card. Never use a free proxy for a logged-in account.")
+            Text(L("Leave empty for your normal connection. Accepts http:// or socks5:// with user:pass@host:port, or host:port:user:pass. It applies to the account created here; a multi-account backup file keeps each account proxy-free, set them afterwards from the account card. Never use a free proxy for a logged-in account."))
         }
     }
 
@@ -245,7 +248,7 @@ struct AddAccountView: View {
         let text = proxyURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return .none }
         guard let parsed = AccountProxySettings.parse(text) else {
-            errorMessage = "That proxy address does not look right. Use protocol://user:pass@host:port (protocol is http or socks5) or host:port:user:pass — or clear the field to use your normal connection."
+            errorMessage = L("That proxy address does not look right. Use protocol://user:pass@host:port (protocol is http or socks5) or host:port:user:pass — or clear the field to use your normal connection.")
             showError = true
             return .invalid
         }
@@ -256,7 +259,7 @@ struct AddAccountView: View {
 
     private func accountName() -> String {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        return trimmed.isEmpty ? "Account \(store.accounts.count + 1)" : trimmed
+        return trimmed.isEmpty ? String(format: L("Account %@"), "\(store.accounts.count + 1)") : trimmed
     }
 
     private func createLoginAccount() {
@@ -281,7 +284,7 @@ struct AddAccountView: View {
     private func importPastedCookies() {
         let cookies = CookieSync.parseCookieInput(importText)
         guard !cookies.isEmpty else {
-            errorMessage = "No cookies found. Paste a JSON array, Netscape cookies.txt, or a raw Cookie header."
+            errorMessage = L("No cookies found. Paste a JSON array, Netscape cookies.txt, or a raw Cookie header.")
             showError = true
             return
         }
@@ -308,13 +311,13 @@ struct AddAccountView: View {
         case .success(let urls):
             guard let url = urls.first else { return }
             guard url.startAccessingSecurityScopedResource() else {
-                errorMessage = "Could not access the selected file."
+                errorMessage = L("Could not access the selected file.")
                 showError = true
                 return
             }
             defer { url.stopAccessingSecurityScopedResource() }
             guard let data = try? Data(contentsOf: url) else {
-                errorMessage = "Could not read the selected file."
+                errorMessage = L("Could not read the selected file.")
                 showError = true
                 return
             }
@@ -350,10 +353,10 @@ struct AddAccountView: View {
                     return
                 }
             }
-            errorMessage = "No cookies found in this file."
+            errorMessage = L("No cookies found in this file.")
             showError = true
         case .failure:
-            errorMessage = "Could not read the selected file."
+            errorMessage = L("Could not read the selected file.")
             showError = true
         }
     }

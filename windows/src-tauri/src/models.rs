@@ -596,6 +596,18 @@ pub struct AccountPageError {
   pub message: String,
 }
 
+/// Live per-account proxy state for the card/sub-bar badge; `label`
+/// is scheme://host:port, never credentials. Mirrors macOS Models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountProxyState {
+  pub account_id: String,
+  pub state: String,
+  pub label: String,
+  pub exit_ip: Option<String>,
+  pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountBotState {
@@ -674,6 +686,7 @@ pub struct ManagerSnapshot {
   pub warm_account_ids: Vec<String>,
   pub account_errors: Vec<AccountPageError>,
   pub account_bot_states: Vec<AccountBotState>,
+  pub proxy_states: Vec<AccountProxyState>,
   pub syncing_account_ids: Vec<String>,
   pub group_chats: Vec<GroupChatRecord>,
   pub active_group_id: Option<String>,

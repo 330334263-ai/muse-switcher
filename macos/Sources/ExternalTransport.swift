@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import WebKit
 
 /// Parses and canonicalises a per-account proxy setting.
 ///
@@ -80,7 +81,66 @@ func makeProxyConfiguration(from proxyUrl: String) -> ProxyConfiguration? {
   if let user = comps.user, !user.isEmpty {
     configuration.applyCredential(username: user, password: comps.password ?? "")
   }
+  // Never silently fall back to the direct (real-IP) route when the
+  // proxy is unreachable: a dead proxy must fail the load visibly.
+  configuration.allowFailover = false
   return configuration
+}
+
+/// Proxy label safe to show anywhere: scheme://host:port, never
+/// credentials (renderer maskedProxyLabel parity).
+func maskedProxyLabel(_ proxyUrl: String?) -> String {
+  guard let proxyUrl, !proxyUrl.isEmpty,
+        let comps = URLComponents(string: proxyUrl),
+        let host = comps.host, !host.isEmpty else { return "Dedicated proxy" }
+  let scheme = comps.scheme?.lowercased() ?? "http"
+  if let port = comps.port { return "\(scheme)://\(host):\(port)" }
+  return "\(scheme)://\(host)"
+}
+
+/// Applies an account's proxy to its data store. Returns false when a
+/// proxy is set but cannot be represented: the store is then pointed
+/// at a dead local endpoint (fail closed) instead of being left with
+/// `proxyConfigurations = []`, which WebKit treats as "system/direct"
+/// and would leak the real IP behind a reassuring badge. An empty
+/// proxyUrl is the only way to get the direct/system route.
+@discardableResult
+func applyProxyConfiguration(to store: WKWebsiteDataStore, proxyUrl: String?) -> Bool {
+  guard let proxyUrl, !proxyUrl.isEmpty else {
+    store.proxyConfigurations = []
+    return true
+  }
+  guard let cfg = makeProxyConfiguration(from: proxyUrl) else {
+    var dead = ProxyConfiguration(
+      socksv5Proxy: NWEndpoint.hostPort(host: NWEndpoint.Host("127.0.0.1"), port: NWEndpoint.Port(rawValue: 9)!))
+    dead.allowFailover = false
+    store.proxyConfigurations = [dead]
+    return false
+  }
+  store.proxyConfigurations = [cfg]
+  return true
+}
+
+/// Exit IP through the given proxy (nil = direct), measured natively
+/// with the exact ProxyConfiguration the web view uses. This is the
+/// "expected" side of the in-account exit-IP check; it contacts
+/// api.ipify.org, so it only runs on a proxy Save or an explicit
+/// Check IP tap, never on ordinary page loads.
+func fetchExitIp(proxyUrl: String?) async -> String? {
+  let cfg = URLSessionConfiguration.ephemeral
+  cfg.timeoutIntervalForRequest = 8
+  cfg.timeoutIntervalForResource = 10
+  if let proxyUrl, !proxyUrl.isEmpty {
+    guard let proxyCfg = makeProxyConfiguration(from: proxyUrl) else { return nil }
+    cfg.proxyConfigurations = [proxyCfg]
+  }
+  let session = URLSession(configuration: cfg)
+  defer { session.invalidateAndCancel() }
+  guard let url = URL(string: "https://api.ipify.org?format=json"),
+        let (data, _) = try? await session.data(from: url),
+        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let ip = obj["ip"] as? String, !ip.isEmpty else { return nil }
+  return ip
 }
 
 func testAccountProxy(_ rawProxy: String?) async throws -> ProxyTestResult {

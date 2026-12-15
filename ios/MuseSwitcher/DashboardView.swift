@@ -12,6 +12,7 @@ import WebKit
 /// refresh) only re-check accounts whose web view is already live, and an
 /// account that was never checked simply says so.
 struct DashboardView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     let onAddAccount: () -> Void
 
     @EnvironmentObject private var store: AccountStore
@@ -70,6 +71,8 @@ struct DashboardView: View {
                     .padding(.horizontal, 16)
                 autoApproveSection
                     .padding(.horizontal, 16)
+                languageSection
+                    .padding(.horizontal, 16)
             }
             .padding(.top, 8)
             .padding(.bottom, 32)
@@ -83,7 +86,7 @@ struct DashboardView: View {
                 Button {
                     onAddAccount()
                 } label: {
-                    Label("Add account", systemImage: "plus")
+                    Label(L("Add account"), systemImage: "plus")
                 }
             }
         }
@@ -113,40 +116,40 @@ struct DashboardView: View {
         .fullScreenCover(isPresented: $showGroupChats) {
             GroupChatsView()
         }
-        .alert("Import backup", isPresented: $showAlert) {
+        .alert(L("Import backup"), isPresented: $showAlert) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(alertMessage ?? "")
         }
-        .confirmationDialog("Delete account?", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
+        .confirmationDialog(L("Delete account?"), isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
             if let account = pendingDeletion {
-                Button("Delete \(account.name)", role: .destructive) {
+                Button(String(format: L("Delete %@"), account.name), role: .destructive) {
                     deleteMuseAccount(account, from: store)
                     pendingDeletion = nil
                 }
             }
-            Button("Cancel", role: .cancel) {
+            Button(L("Cancel"), role: .cancel) {
                 pendingDeletion = nil
             }
         } message: {
-            Text("The account, its saved session cookies and its quota are removed from this iPhone. This cannot be undone.")
+            Text(L("The account, its saved session cookies and its quota are removed from this iPhone. This cannot be undone."))
         }
-        .confirmationDialog("Auto-approve for \(pendingAutoApprove?.name ?? "account")?", isPresented: $showAutoApproveConfirmation, titleVisibility: .visible) {
+        .confirmationDialog(String(format: L("Auto-approve for %@?"), pendingAutoApprove?.name ?? L("account")), isPresented: $showAutoApproveConfirmation, titleVisibility: .visible) {
             if let account = pendingAutoApprove {
-                Button("Filtered — danger cards stay manual") {
+                Button(L("Filtered — danger cards stay manual")) {
                     store.setAutoApprove(id: account.id, enabled: true, full: false)
                     pendingAutoApprove = nil
                 }
-                Button("Full — allow everything", role: .destructive) {
+                Button(L("Full — allow everything"), role: .destructive) {
                     store.setAutoApprove(id: account.id, enabled: true, full: true)
                     pendingAutoApprove = nil
                 }
             }
-            Button("Cancel", role: .cancel) {
+            Button(L("Cancel"), role: .cancel) {
                 pendingAutoApprove = nil
             }
         } message: {
-            Text("Filtered: one-time tool “Allow” buttons for this account are clicked automatically, including publish/post/upload/schedule content. Payment/purchase, sending email or messages to people, cards whose main purpose is deleting, password/credential/security changes, “Always allow”, and anything ambiguous stay manual.\n\nFull: EVERY standard one-time “Allow”/“Approve” card is clicked automatically, whatever the task — including payment, deleting and password cards. Only “Always allow” (permanent permission) is never clicked. Full is dangerous: only choose it for an account where that is really what you want. Detection is text-based and cannot be perfect in either mode.")
+            Text(L("Filtered: one-time tool “Allow” buttons for this account are clicked automatically, including publish/post/upload/schedule content. Payment/purchase, sending email or messages to people, cards whose main purpose is deleting, password/credential/security changes, “Always allow”, and anything ambiguous stay manual.\n\nFull: EVERY standard one-time “Allow”/“Approve” card is clicked automatically, whatever the task — including payment, deleting and password cards. Only “Always allow” (permanent permission) is never clicked. Full is dangerous: only choose it for an account where that is really what you want. Detection is text-based and cannot be perfect in either mode."))
         }
     }
 
@@ -166,10 +169,10 @@ struct DashboardView: View {
                     .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(AppTheme.heroGradient))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Update v\(update.version) available")
+                    Text(String(format: L("Update v%@ available"), update.version))
                         .font(.headline)
                         .foregroundStyle(.primary)
-                    Text("You have v\(updateChecker.currentVersion ?? "—"). On iOS the new version still installs via Sideloadly, AltStore or Xcode.")
+                    Text(String(format: L("You have v%@. On iOS the new version still installs via Sideloadly, AltStore or Xcode."), updateChecker.currentVersion ?? "—"))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
@@ -178,16 +181,16 @@ struct DashboardView: View {
             }
             HStack(spacing: 12) {
                 Spacer(minLength: 8)
-                Button("Later") {
+                Button(L("Later")) {
                     updateChecker.dismissAvailableUpdate()
                 }
                 .buttonStyle(.bordered)
-                .accessibilityHint("Hides this update until a newer version is released")
-                Button("Update") {
+                .accessibilityHint(L("Hides this update until a newer version is released"))
+                Button(L("Update")) {
                     UIApplication.shared.open(update.releaseURL)
                 }
                 .buttonStyle(.borderedProminent)
-                .accessibilityHint("Opens the v\(update.version) release page in Safari")
+                .accessibilityHint(String(format: L("Opens the v%@ release page in Safari"), update.version))
             }
         }
         .padding(16)
@@ -223,15 +226,15 @@ struct DashboardView: View {
                         .frame(width: 36, height: 36)
                         .background(Circle().fill(Color.white.opacity(0.2)))
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Most quota left")
+                        Text(L("Most quota left"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(Color.white.opacity(0.85))
-                        Text("\(best.account.name) — \(best.remaining)% left")
+                        Text(String(format: L("%@ — %@%% left"), best.account.name, "\(best.remaining)"))
                             .font(.headline)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 8)
-                    Button("Open") {
+                    Button(L("Open")) {
                         store.selectAccount(id: best.account.id)
                     }
                     .font(.subheadline.weight(.bold))
@@ -242,7 +245,7 @@ struct DashboardView: View {
                     .buttonStyle(.plain)
                 }
             } else {
-                Label("Open an account and its quota will show up here.", systemImage: "gauge")
+                Label(L("Open an account and its quota will show up here."), systemImage: "gauge")
                     .font(.subheadline)
                     .foregroundStyle(Color.white.opacity(0.9))
             }
@@ -282,7 +285,7 @@ struct DashboardView: View {
                         .controlSize(.small)
                         .tint(.white)
                 }
-                Text("Quota")
+                Text(L("Quota"))
                     .font(.caption.weight(.bold))
             }
             .padding(.horizontal, 12)
@@ -292,17 +295,17 @@ struct DashboardView: View {
         }
         .buttonStyle(.plain)
         .disabled(!quota.refreshing.isEmpty)
-        .accessibilityLabel("Refresh quota for open accounts")
+        .accessibilityLabel(L("Refresh quota for open accounts"))
     }
 
     private var accountCountText: String {
-        store.accounts.count == 1 ? "1 account" : "\(store.accounts.count) accounts"
+        store.accounts.count == 1 ? L("1 account") : String(format: L("%@ accounts"), "\(store.accounts.count)")
     }
 
     private var summarySubtitle: String {
         let loggedIn = store.accounts.filter { $0.isLoggedIn }.count
         let checked = store.accounts.filter { quota.snapshots[$0.id] != nil }.count
-        return "\(loggedIn) logged in · \(checked) quota checked"
+        return String(format: L("%@ logged in · %@ quota checked"), "\(loggedIn)", "\(checked)")
     }
 
     /// The account with the most plan quota left, among checked accounts
@@ -344,10 +347,10 @@ struct DashboardView: View {
                     .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(AppTheme.heroGradient))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Group Chats")
+                    Text(L("Group Chats"))
                         .font(.headline)
                         .foregroundStyle(.primary)
-                    Text("Your groups, with @mentions, roles, review and A2A relay.")
+                    Text(L("Your groups, with @mentions, roles, review and A2A relay."))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
@@ -364,8 +367,8 @@ struct DashboardView: View {
             .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Group Chats")
-        .accessibilityHint("Open your group chats")
+        .accessibilityLabel(L("Group Chats"))
+        .accessibilityHint(L("Open your group chats"))
     }
 
     // MARK: - Accounts
@@ -373,22 +376,22 @@ struct DashboardView: View {
     private var accountsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Text("Accounts")
+                Text(L("Accounts"))
                     .font(.title3.weight(.bold))
                 Text(filteredAccounts.count == store.accounts.count
                     ? "\(store.accounts.count)"
-                    : "\(filteredAccounts.count) of \(store.accounts.count)")
+                    : String(format: L("%@ of %@"), "\(filteredAccounts.count)", "\(store.accounts.count)"))
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(Color(uiColor: .secondarySystemFill)))
                 Spacer()
-                Button("Manage") {
+                Button(L("Manage")) {
                     activeSheet = .manage
                 }
                 .font(.subheadline.weight(.semibold))
-                .accessibilityLabel("Manage accounts: reorder, rename or delete")
+                .accessibilityLabel(L("Manage accounts: reorder, rename or delete"))
             }
             .padding(.horizontal, 16)
 
@@ -396,7 +399,7 @@ struct DashboardView: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                TextField("Search accounts by name or email", text: $accountSearch)
+                TextField(L("Search accounts by name or email"), text: $accountSearch)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)
@@ -407,7 +410,7 @@ struct DashboardView: View {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
                     }
-                    .accessibilityLabel("Clear search")
+                    .accessibilityLabel(L("Clear search"))
                 }
             }
             .padding(.horizontal, 12)
@@ -417,9 +420,9 @@ struct DashboardView: View {
 
             if filteredAccounts.isEmpty {
                 VStack(spacing: 6) {
-                    Text("No accounts match \"\(accountSearch)\"")
+                    Text(String(format: L("No accounts match \"%@\""), accountSearch))
                         .font(.subheadline.weight(.semibold))
-                    Text("Try a different name or email, or clear the search to see all \(store.accounts.count) accounts.")
+                    Text(String(format: L("Try a different name or email, or clear the search to see all %@ accounts."), "\(store.accounts.count)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -475,7 +478,7 @@ struct DashboardView: View {
                             .font(.headline)
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                        Text(account.email ?? (account.isLoggedIn ? "Logged in" : "Not logged in"))
+                        Text(account.email ?? (account.isLoggedIn ? L("Logged in") : L("Not logged in")))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -491,8 +494,8 @@ struct DashboardView: View {
                                         ? Color.indigo.opacity(0.12)
                                         : Color(uiColor: .secondarySystemFill)))
                                 .accessibilityLabel(proxy.enabled
-                                    ? "Dedicated proxy on, \(proxy.type.label), \(proxy.host) port \(proxy.port)"
-                                    : "Proxy configured but off")
+                                    ? String(format: L("Dedicated proxy on, %@, %@ port %@"), proxy.type.label, proxy.host, "\(proxy.port)")
+                                    : L("Proxy configured but off"))
                         }
                     }
                     Spacer(minLength: 8)
@@ -507,7 +510,7 @@ struct DashboardView: View {
                 }
 
                 if account.autoApprove {
-                    Label("Auto-approve \(account.autoApproveModeLabel) — tool Allow buttons are clicked automatically", systemImage: "checkmark.shield.fill")
+                    Label(String(format: L("Auto-approve %@ — tool Allow buttons are clicked automatically"), account.autoApproveModeLabel), systemImage: "checkmark.shield.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.orange)
                 }
@@ -522,46 +525,46 @@ struct DashboardView: View {
             .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityHint("Opens this account")
+        .accessibilityHint(L("Opens this account"))
         .contextMenu {
             Button {
                 store.selectAccount(id: account.id)
             } label: {
-                Label("Open account", systemImage: "arrow.up.forward.app")
+                Label(L("Open account"), systemImage: "arrow.up.forward.app")
             }
             Button {
                 activeSheet = .rename(account)
             } label: {
-                Label("Rename", systemImage: "pencil")
+                Label(L("Rename"), systemImage: "pencil")
             }
             Button {
                 activeSheet = .proxy(account)
             } label: {
-                Label("Dedicated proxy…", systemImage: "network")
+                Label(L("Dedicated proxy…"), systemImage: "network")
             }
             Button {
                 activeSheet = .manage
             } label: {
-                Label("Reorder accounts", systemImage: "arrow.up.arrow.down")
+                Label(L("Reorder accounts"), systemImage: "arrow.up.arrow.down")
             }
             if account.autoApprove {
                 Button {
                     store.setAutoApprove(id: account.id, enabled: false)
                 } label: {
-                    Label("Turn off auto-approve (\(account.autoApproveModeLabel))", systemImage: "checkmark.shield")
+                    Label(String(format: L("Turn off auto-approve (%@)"), account.autoApproveModeLabel), systemImage: "checkmark.shield")
                 }
                 Button {
                     pendingAutoApprove = account
                     showAutoApproveConfirmation = true
                 } label: {
-                    Label("Change auto-approve mode…", systemImage: "checkmark.shield")
+                    Label(L("Change auto-approve mode…"), systemImage: "checkmark.shield")
                 }
             } else {
                 Button {
                     pendingAutoApprove = account
                     showAutoApproveConfirmation = true
                 } label: {
-                    Label("Turn on auto-approve…", systemImage: "checkmark.shield")
+                    Label(L("Turn on auto-approve…"), systemImage: "checkmark.shield")
                 }
             }
             Divider()
@@ -569,7 +572,7 @@ struct DashboardView: View {
                 pendingDeletion = account
                 showDeleteConfirmation = true
             } label: {
-                Label("Delete account", systemImage: "trash")
+                Label(L("Delete account"), systemImage: "trash")
             }
         }
     }
@@ -586,13 +589,13 @@ struct DashboardView: View {
                 )
                 if snapshot.extraLabel != nil || snapshot.extraValue != nil {
                     QuotaMeter(
-                        label: snapshot.extraLabel ?? "Additional tokens",
+                        label: snapshot.extraLabel ?? L("Additional tokens"),
                         value: snapshot.extraValue ?? "",
                         subtext: snapshot.extraSubtext,
                         remainingPercent: snapshot.displayExtraRemainingPercent
                     )
                 }
-                Label("Checked \(AppTheme.relativeText(for: snapshot.checkedAt))", systemImage: "clock")
+                Label(String(format: L("Checked %@"), AppTheme.relativeText(for: snapshot.checkedAt)), systemImage: "clock")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -600,7 +603,7 @@ struct DashboardView: View {
             HStack(spacing: 8) {
                 Image(systemName: "gauge")
                     .foregroundStyle(.secondary)
-                Text("Open to check quota" + lastOpenedText(account))
+                Text(L("Open to check quota") + lastOpenedText(account))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
@@ -616,7 +619,7 @@ struct DashboardView: View {
 
     private func lastOpenedText(_ account: MuseAccount) -> String {
         guard let date = account.lastOpenedAt else { return "" }
-        return " · last opened " + AppTheme.relativeText(for: date)
+        return String(format: L(" · last opened %@"), AppTheme.relativeText(for: date))
     }
 
     // MARK: - Empty state
@@ -631,9 +634,9 @@ struct DashboardView: View {
                 .shadow(color: Color.indigo.opacity(0.35), radius: 12, x: 0, y: 6)
                 .accessibilityHidden(true)
             VStack(spacing: 6) {
-                Text("No accounts yet")
+                Text(L("No accounts yet"))
                     .font(.title2.weight(.bold))
-                Text("Add your first Muse account and switch between accounts without logging in again. Each one keeps its own isolated session, with the real desktop muse.ai.")
+                Text(L("Add your first Muse account and switch between accounts without logging in again. Each one keeps its own isolated session, with the real desktop muse.ai."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -641,7 +644,7 @@ struct DashboardView: View {
             Button {
                 onAddAccount()
             } label: {
-                Label("Add account", systemImage: "plus")
+                Label(L("Add account"), systemImage: "plus")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
             }
@@ -650,7 +653,7 @@ struct DashboardView: View {
             Button {
                 showImporter = true
             } label: {
-                Label("Import a backup instead", systemImage: "square.and.arrow.down")
+                Label(L("Import a backup instead"), systemImage: "square.and.arrow.down")
                     .font(.subheadline.weight(.semibold))
             }
         }
@@ -664,28 +667,28 @@ struct DashboardView: View {
 
     private var autoApproveSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Auto-approve")
+            Text(L("Auto-approve"))
                 .font(.title3.weight(.bold))
-            Text("Off by default, per account (long-press an account card): Filtered clicks one-time “Allow” buttons but keeps payment, sending email/messages to people, delete-purpose, password/security and “Always allow” cards manual — publish/post/upload/schedule content is allowed. Full clicks every standard one-time “Allow”/“Approve” card whatever the task, payment/delete/password included; only “Always allow” is never clicked. While the app is in front, up to 4 auto-approve accounts are watched in hidden pages (rotating every 60 seconds when more are on), so you do not need to open each chat. The setting is local to this iPhone and is not included in cookie backups.")
+            Text(L("Off by default, per account (long-press an account card): Filtered clicks one-time “Allow” buttons but keeps payment, sending email/messages to people, delete-purpose, password/security and “Always allow” cards manual — publish/post/upload/schedule content is allowed. Full clicks every standard one-time “Allow”/“Approve” card whatever the task, payment/delete/password included; only “Always allow” is never clicked. While the app is in front, up to 4 auto-approve accounts are watched in hidden pages (rotating every 60 seconds when more are on), so you do not need to open each chat. The setting is local to this iPhone and is not included in cookie backups."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Divider()
             Toggle(isOn: $keepAwake) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Keep screen awake for auto-approve")
+                    Text(L("Keep screen awake for auto-approve"))
                         .font(.subheadline.weight(.semibold))
-                    Text("iOS cannot run auto-approve in the background. With this on, the screen will not dim or lock while Muse Switcher is in front, so approvals keep being clicked while you are away. You can leave the app on the dashboard — auto-approve accounts are watched in hidden pages. Uses more battery.")
+                    Text(L("iOS cannot run auto-approve in the background. With this on, the screen will not dim or lock while Muse Switcher is in front, so approvals keep being clicked while you are away. You can leave the app on the dashboard — auto-approve accounts are watched in hidden pages. Uses more battery."))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             if keepAwake && !store.accounts.contains(where: { $0.autoApprove }) {
-                Text("No account has auto-approve on yet — long-press an account card to turn it on.")
+                Text(L("No account has auto-approve on yet — long-press an account card to turn it on."))
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
             if store.autoApproveLog.isEmpty {
-                Text("No auto-approvals logged yet.")
+                Text(L("No auto-approvals logged yet."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -712,6 +715,33 @@ struct DashboardView: View {
         .appCard()
     }
 
+    // MARK: - Language
+
+    /// English / Bahasa Indonesia, saved in UserDefaults
+    /// ("appLanguage") and applied immediately: every screen reads
+    /// the same key through @AppStorage, so this picker re-renders
+    /// the dashboard (and, via L(_:), every other screen) at once.
+    private var languageSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L("Language"))
+                .font(.title3.weight(.bold))
+            Picker(selection: $appLanguage) {
+                ForEach(AppLanguage.allCases, id: \.self) { language in
+                    Text(language.displayName).tag(language.rawValue)
+                }
+            } label: {
+                Text(L("Language"))
+            }
+            .pickerStyle(.segmented)
+            Text(L("Choose the language for this app. It applies right away and is saved on this iPhone."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .appCard()
+    }
+
     // MARK: - Updates
 
     /// Manual counterpart of the once-a-day automatic check: tapping
@@ -721,7 +751,7 @@ struct DashboardView: View {
     /// Later before, because the user explicitly asked just now.
     private var updatesSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Updates")
+            Text(L("Updates"))
                 .font(.title3.weight(.bold))
 
             VStack(spacing: 0) {
@@ -735,7 +765,7 @@ struct DashboardView: View {
                             .frame(width: 36, height: 36)
                             .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.green))
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(updateChecker.isChecking ? "Checking for updates…" : "Check for updates")
+                            Text(updateChecker.isChecking ? L("Checking for updates…") : L("Check for updates"))
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(.primary)
                             Text("Muse Switcher v\(updateChecker.currentVersion ?? "—")")
@@ -760,7 +790,7 @@ struct DashboardView: View {
                 // daily automatic one) is running the row is disabled,
                 // so double taps cannot stack up requests.
                 .disabled(updateChecker.isChecking)
-                .accessibilityHint("Checks GitHub for a newer Muse Switcher release now")
+                .accessibilityHint(L("Checks GitHub for a newer Muse Switcher release now"))
             }
             .appCard()
 
@@ -779,13 +809,13 @@ struct DashboardView: View {
 
     private var backupSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Backup")
+            Text(L("Backup"))
                 .font(.title3.weight(.bold))
 
             VStack(spacing: 0) {
                 backupRow(
-                    title: "Export all cookies",
-                    subtitle: "Plain cookies backup (JSON)",
+                    title: L("Export all cookies"),
+                    subtitle: L("Plain cookies backup (JSON)"),
                     systemImage: "square.and.arrow.up",
                     tint: .blue
                 ) {
@@ -794,8 +824,8 @@ struct DashboardView: View {
                 Divider()
                     .padding(.leading, 48)
                 backupRow(
-                    title: "Import backup",
-                    subtitle: "Same format as the Mac app",
+                    title: L("Import backup"),
+                    subtitle: L("Same format as the Mac app"),
                     systemImage: "square.and.arrow.down",
                     tint: .indigo
                 ) {
@@ -803,7 +833,7 @@ struct DashboardView: View {
                 }
             }
 
-            Label("The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, so you can move accounts between devices. Proxy settings and passwords are not included.", systemImage: "lock.fill")
+            Label(L("The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, so you can move accounts between devices. Proxy settings and passwords are not included."), systemImage: "lock.fill")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -821,10 +851,10 @@ struct DashboardView: View {
                     .frame(width: 36, height: 36)
                     .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
+                    Text(L(title))
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text(subtitle)
+                    Text(L(subtitle))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -849,7 +879,7 @@ struct DashboardView: View {
             try data.write(to: url)
             activeSheet = .share(url)
         } catch {
-            alertMessage = "Could not write the backup file."
+            alertMessage = L("Could not write the backup file.")
             showAlert = true
         }
     }
@@ -859,19 +889,19 @@ struct DashboardView: View {
         case .success(let urls):
             guard let url = urls.first else { return }
             guard url.startAccessingSecurityScopedResource() else {
-                alertMessage = "Could not access the selected file."
+                alertMessage = L("Could not access the selected file.")
                 showAlert = true
                 return
             }
             defer { url.stopAccessingSecurityScopedResource() }
             guard let data = try? Data(contentsOf: url) else {
-                alertMessage = "Could not read the selected file."
+                alertMessage = L("Could not read the selected file.")
                 showAlert = true
                 return
             }
             let imported = CookieSync.importData(data, existing: store.accounts)
             guard !imported.added.isEmpty || imported.skipped > 0 else {
-                alertMessage = "This file does not look like a Muse Switcher backup."
+                alertMessage = L("This file does not look like a Muse Switcher backup.")
                 showAlert = true
                 return
             }
@@ -879,10 +909,10 @@ struct DashboardView: View {
                 store.addAccount(name: account.name, email: account.email, cookies: account.cookies)
             }
             let totalCookies = imported.added.reduce(0) { $0 + $1.cookieCount }
-            alertMessage = "Imported \(imported.added.count) account(s) with \(totalCookies) cookies, skipped \(imported.skipped) duplicate(s)."
+            alertMessage = String(format: L("Imported %@ account(s) with %@ cookies, skipped %@ duplicate(s)."), "\(imported.added.count)", "\(totalCookies)", "\(imported.skipped)")
             showAlert = true
         case .failure:
-            alertMessage = "Could not read the selected file."
+            alertMessage = L("Could not read the selected file.")
             showAlert = true
         }
     }
@@ -943,6 +973,7 @@ func deleteMuseAccount(_ account: MuseAccount, from store: AccountStore) {
 ///   cleared. Cancelling the confirmation itself keeps the selection, so
 ///   it can still be adjusted — same as Mail or Photos.
 struct ManageAccountsView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     @EnvironmentObject private var store: AccountStore
     @Environment(\.dismiss) private var dismiss
     @State private var renameTarget: MuseAccount?
@@ -974,34 +1005,34 @@ struct ManageAccountsView: View {
                     accountList
                 }
             }
-            .navigationTitle(isSelecting ? "Select accounts" : "Manage accounts")
+            .navigationTitle(isSelecting ? L("Select accounts") : L("Manage accounts"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     if isSelecting {
-                        Button(allSelected ? "Deselect All" : "Select All") {
+                        Button(allSelected ? L("Deselect All") : L("Select All")) {
                             toggleSelectAll()
                         }
                         .disabled(store.accounts.isEmpty)
                     } else if !store.accounts.isEmpty {
-                        Button(isEditing ? "Done" : "Edit") {
+                        Button(isEditing ? L("Done") : L("Edit")) {
                             withAnimation {
                                 editMode = isEditing ? .inactive : .active
                             }
                         }
                         .font(.body.weight(isEditing ? .semibold : .regular))
-                        .accessibilityHint(isEditing ? "Stops reordering" : "Shows drag handles to reorder accounts")
+                        .accessibilityHint(isEditing ? L("Stops reordering") : L("Shows drag handles to reorder accounts"))
                     }
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     if isSelecting {
-                        Button("Cancel") { endSelecting() }
+                        Button(L("Cancel")) { endSelecting() }
                     } else if !isEditing {
                         if !store.accounts.isEmpty {
-                            Button("Select") { beginSelecting() }
-                                .accessibilityHint("Select several accounts to delete at once")
+                            Button(L("Select")) { beginSelecting() }
+                                .accessibilityHint(L("Select several accounts to delete at once"))
                         }
-                        Button("Done") { dismiss() }
+                        Button(L("Done")) { dismiss() }
                             .font(.body.weight(.semibold))
                     }
                 }
@@ -1023,7 +1054,7 @@ struct ManageAccountsView: View {
                         performDeletion(request)
                     }
                 }
-                Button("Cancel", role: .cancel) {
+                Button(L("Cancel"), role: .cancel) {
                     deletionRequest = nil
                 }
             } message: {
@@ -1060,7 +1091,7 @@ struct ManageAccountsView: View {
                     .onMove(perform: store.moveAccounts)
                 }
             } header: {
-                Text("Accounts")
+                Text(L("Accounts"))
             } footer: {
                 Text(footerText)
             }
@@ -1071,9 +1102,9 @@ struct ManageAccountsView: View {
 
     private var footerText: String {
         if isSelecting {
-            return "Tap accounts to select them, then Delete. Select All picks every account in this list."
+            return L("Tap accounts to select them, then Delete. Select All picks every account in this list.")
         }
-        return "Tap Edit, then drag the handles to change the order accounts appear in on the dashboard and in the switcher. Tap Select to delete several accounts at once."
+        return L("Tap Edit, then drag the handles to change the order accounts appear in on the dashboard and in the switcher. Tap Select to delete several accounts at once.")
     }
 
     private var emptyState: some View {
@@ -1082,9 +1113,9 @@ struct ManageAccountsView: View {
                 .font(.largeTitle)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text("No accounts")
+            Text(L("No accounts"))
                 .font(.headline)
-            Text("There are no accounts on this iPhone. Tap Done and add one from the dashboard.")
+            Text(L("There are no accounts on this iPhone. Tap Done and add one from the dashboard."))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -1103,25 +1134,25 @@ struct ManageAccountsView: View {
                 Button {
                     renameTarget = account
                 } label: {
-                    Label("Rename", systemImage: "pencil")
+                    Label(L("Rename"), systemImage: "pencil")
                 }
                 Button {
                     proxyTarget = account
                 } label: {
-                    Label("Dedicated proxy…", systemImage: "network")
+                    Label(L("Dedicated proxy…"), systemImage: "network")
                 }
                 Divider()
                 Button(role: .destructive) {
                     requestDeletion(.single(account))
                 } label: {
-                    Label("Delete account", systemImage: "trash")
+                    Label(L("Delete account"), systemImage: "trash")
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .font(.title3)
                     .foregroundStyle(.secondary)
             }
-            .accessibilityLabel("Actions for \(account.name)")
+            .accessibilityLabel(String(format: L("Actions for %@"), account.name))
         }
         .padding(.vertical, 2)
     }
@@ -1150,9 +1181,9 @@ struct ManageAccountsView: View {
                 : Color(uiColor: .secondarySystemGroupedBackground)
         )
         .accessibilityLabel("\(account.name), \(subtitle(for: account))")
-        .accessibilityValue(isSelected ? "Selected" : "Not selected")
+        .accessibilityValue(isSelected ? L("Selected") : L("Not selected"))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityHint(isSelected ? "Tap to deselect" : "Tap to select for deletion")
+        .accessibilityHint(isSelected ? L("Tap to deselect") : L("Tap to select for deletion"))
     }
 
     private func accountText(_ account: MuseAccount) -> some View {
@@ -1166,11 +1197,11 @@ struct ManageAccountsView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             if account.autoApprove {
-                Text("Auto-approve \(account.autoApproveModeLabel)")
+                Text(String(format: L("Auto-approve %@"), account.autoApproveModeLabel))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.orange)
             }
-            Text("\(account.cookieCount) cookies")
+            Text(String(format: L("%@ cookies"), "\(account.cookieCount)"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let proxy = account.proxy {
@@ -1183,7 +1214,7 @@ struct ManageAccountsView: View {
     }
 
     private func subtitle(for account: MuseAccount) -> String {
-        account.email ?? (account.isLoggedIn ? "Logged in" : "Not logged in")
+        account.email ?? (account.isLoggedIn ? L("Logged in") : L("Not logged in"))
     }
 
     // MARK: - Select mode
@@ -1216,15 +1247,15 @@ struct ManageAccountsView: View {
                         requestDeletion(.selected(accounts))
                     }
                 } label: {
-                    Label("Delete (\(selectedAccounts.count))", systemImage: "trash")
+                    Label(String(format: L("Delete (%@)"), "\(selectedAccounts.count)"), systemImage: "trash")
                         .font(.body.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
                 .disabled(selectedAccounts.isEmpty)
                 .accessibilityLabel(selectedAccounts.isEmpty
-                    ? "Delete, nothing selected"
-                    : "Delete \(selectedAccounts.count) selected accounts")
+                    ? L("Delete, nothing selected")
+                    : String(format: L("Delete %@ selected accounts"), "\(selectedAccounts.count)"))
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -1234,8 +1265,8 @@ struct ManageAccountsView: View {
 
     private var selectedCountText: String {
         let count = selectedAccounts.count
-        if count == 0 { return "None selected" }
-        return "\(count) of \(store.accounts.count) selected"
+        if count == 0 { return L("None selected") }
+        return String(format: L("%@ of %@ selected"), "\(count)", "\(store.accounts.count)")
     }
 
     private func beginSelecting() {
@@ -1289,25 +1320,25 @@ struct ManageAccountsView: View {
     }
 
     private var deletionDialogTitle: String {
-        guard let request = deletionRequest else { return "Delete account?" }
+        guard let request = deletionRequest else { return L("Delete account?") }
         switch request {
         case .single:
-            return "Delete account?"
+            return L("Delete account?")
         case .selected(let accounts):
             return accounts.count == 1
-                ? "Delete 1 account?"
-                : "Delete \(accounts.count) accounts?"
+                ? L("Delete 1 account?")
+                : String(format: L("Delete %@ accounts?"), "\(accounts.count)")
         }
     }
 
     private func deletionButtonTitle(for request: DeletionRequest) -> String {
         switch request {
         case .single(let account):
-            return "Delete \(account.name)"
+            return String(format: L("Delete %@"), account.name)
         case .selected(let accounts):
             return accounts.count == 1
-                ? "Delete 1 account"
-                : "Delete \(accounts.count) accounts"
+                ? L("Delete 1 account")
+                : String(format: L("Delete %@ accounts"), "\(accounts.count)")
         }
     }
 
@@ -1315,7 +1346,7 @@ struct ManageAccountsView: View {
         guard let request = deletionRequest else { return "" }
         switch request {
         case .single:
-            return "The account, its saved session cookies and its quota are removed from this iPhone. This cannot be undone."
+            return L("The account, its saved session cookies and its quota are removed from this iPhone. This cannot be undone.")
         case .selected(let accounts):
             return selectedDeletionMessage(names: accounts.map { $0.name })
         }
@@ -1329,12 +1360,12 @@ private func accountNamesSummary(_ names: [String]) -> String {
     if names.isEmpty { return "" }
     if names.count > 5 {
         let shown = Array(names.prefix(5))
-        return shown.joined(separator: ", ") + " and \(names.count - 5) more"
+        return shown.joined(separator: ", ") + String(format: L(" and %@ more"), "\(names.count - 5)")
     }
     if names.count == 1 { return names[0] }
-    if names.count == 2 { return names[0] + " and " + names[1] }
+    if names.count == 2 { return names[0] + L(" and ") + names[1] }
     let head = Array(names.dropLast())
-    return head.joined(separator: ", ") + ", and " + (names.last ?? "")
+    return head.joined(separator: ", ") + L(", and ") + (names.last ?? "")
 }
 
 /// Confirmation body for a Select-mode delete: who is going away, by name,
@@ -1342,9 +1373,9 @@ private func accountNamesSummary(_ names: [String]) -> String {
 private func selectedDeletionMessage(names: [String]) -> String {
     let summary = accountNamesSummary(names)
     if names.count == 1 {
-        return "\(summary) and its saved session cookies and quota are removed from this iPhone. This cannot be undone."
+        return String(format: L("%@ and its saved session cookies and quota are removed from this iPhone. This cannot be undone."), summary)
     }
-    return "\(summary) — these \(names.count) accounts, their saved session cookies and quota are removed from this iPhone. This cannot be undone."
+    return String(format: L("%@ — these %@ accounts, their saved session cookies and quota are removed from this iPhone. This cannot be undone."), summary, "\(names.count)")
 }
 
 // MARK: - Rename
@@ -1353,6 +1384,7 @@ private func selectedDeletionMessage(names: [String]) -> String {
 /// the manage page. (The store always supported renaming; the old UI never
 /// exposed it.)
 struct RenameAccountView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     let account: MuseAccount
 
     @EnvironmentObject private var store: AccountStore
@@ -1371,23 +1403,23 @@ struct RenameAccountView: View {
                 Section {
                     HStack(spacing: 12) {
                         AccountAvatar(account: account, size: 40)
-                        TextField("Account name", text: $name)
+                        TextField(L("Account name"), text: $name)
                             .focused($nameIsFocused)
                             .submitLabel(.done)
                             .onSubmit { save() }
                     }
                 } footer: {
-                    Text("Only the name shown in this app changes. The Muse account itself is untouched.")
+                    Text(L("Only the name shown in this app changes. The Muse account itself is untouched."))
                 }
             }
-            .navigationTitle("Rename account")
+            .navigationTitle(L("Rename account"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(L("Cancel")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }
+                    Button(L("Save")) { save() }
                         .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
@@ -1417,6 +1449,7 @@ struct RenameAccountView: View {
 /// The password is never shown back: a saved one reads as "saved —
 /// leave blank to keep", and saving stores it in the Keychain only.
 struct ProxySettingsView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     let account: MuseAccount
 
     @EnvironmentObject private var store: AccountStore
@@ -1451,35 +1484,39 @@ struct ProxySettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    Toggle("Use a dedicated proxy for this account", isOn: $enabled)
+                    Toggle(isOn: $enabled) {
+                        Text(L("Use a dedicated proxy for this account"))
+                    }
                 } footer: {
-                    Text("Only this account's traffic uses it — sign-in, chats, quota and group chats included. Other accounts keep their own connection. If the proxy is down, this account will not load instead of silently using your real IP.")
+                    Text(L("Only this account's traffic uses it — sign-in, chats, quota and group chats included. Other accounts keep their own connection. If the proxy is down, this account will not load instead of silently using your real IP."))
                 }
 
                 Section {
-                    Picker("Type", selection: $type) {
+                    Picker(selection: $type) {
                         ForEach(ProxyType.allCases, id: \.self) { proxyType in
                             Text(proxyType.label).tag(proxyType)
                         }
+                    } label: {
+                        Text(L("Type"))
                     }
                     .pickerStyle(.segmented)
-                    TextField("Host (gate.example.com)", text: $host)
+                    TextField(L("Host (gate.example.com)"), text: $host)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    TextField("Port (8080)", text: $portText)
+                    TextField(L("Port (8080)"), text: $portText)
                         .keyboardType(.numberPad)
-                    TextField("Username (optional)", text: $username)
+                    TextField(L("Username (optional)"), text: $username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     SecureField(
-                        hasSavedPassword ? "Password (saved — leave blank to keep)" : "Password (optional)",
+                        hasSavedPassword ? L("Password (saved — leave blank to keep)") : L("Password (optional)"),
                         text: $password)
                         .textContentType(.password)
                 } header: {
-                    Text("Proxy")
+                    Text(L("Proxy"))
                 } footer: {
-                    Text("Leave username and password empty if your provider whitelists your IP instead. The password is stored in this iPhone's Keychain only — never in the cookie backup.")
+                    Text(L("Leave username and password empty if your provider whitelists your IP instead. The password is stored in this iPhone's Keychain only — never in the cookie backup."))
                 }
 
                 Section {
@@ -1487,17 +1524,17 @@ struct ProxySettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    Button("Fill the fields from this") { fillFromPaste() }
+                    Button(L("Fill the fields from this")) { fillFromPaste() }
                         .disabled(pasteText.trimmingCharacters(in: .whitespaces).isEmpty)
                     Button {
                         showTutorial = true
                     } label: {
-                        Label("How do I get a proxy?", systemImage: "questionmark.circle.fill")
+                        Label(L("How do I get a proxy?"), systemImage: "questionmark.circle.fill")
                     }
                 } header: {
-                    Text("Paste what your provider gave you")
+                    Text(L("Paste what your provider gave you"))
                 } footer: {
-                    Text("Also accepts host:port:user:pass. Filling only puts the values in the fields above — check them, test, then Save.")
+                    Text(L("Also accepts host:port:user:pass. Filling only puts the values in the fields above — check them, test, then Save."))
                 }
 
                 Section {
@@ -1507,15 +1544,15 @@ struct ProxySettingsView: View {
                         if isTesting {
                             HStack(spacing: 8) {
                                 ProgressView().controlSize(.small)
-                                Text("Testing…")
+                                Text(L("Testing…"))
                             }
                         } else {
-                            Label("Test connection", systemImage: "bolt.horizontal.circle")
+                            Label(L("Test connection"), systemImage: "bolt.horizontal.circle")
                         }
                     }
                     .disabled(isTesting)
                     if let testMessage {
-                        Text(testMessage)
+                        Text(L(testMessage))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -1525,25 +1562,25 @@ struct ProxySettingsView: View {
                             .foregroundStyle(.red)
                     }
                 } footer: {
-                    Text("Saving reloads this account's page next time you open it, so the new route applies to everything. The login itself is kept.")
+                    Text(L("Saving reloads this account's page next time you open it, so the new route applies to everything. The login itself is kept."))
                 }
 
                 if account.proxy != nil {
                     Section {
-                        Button("Remove proxy from this account", role: .destructive) {
+                        Button(L("Remove proxy from this account"), role: .destructive) {
                             showRemoveConfirmation = true
                         }
                     }
                 }
             }
-            .navigationTitle("Proxy — \(account.name)")
+            .navigationTitle(String(format: L("Proxy — %@"), account.name))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(L("Cancel")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }
+                    Button(L("Save")) { save() }
                         .font(.body.weight(.semibold))
                 }
             }
@@ -1551,14 +1588,14 @@ struct ProxySettingsView: View {
                 ProxyTutorialView()
             }
             .confirmationDialog(
-                "Remove this account's proxy?",
+                L("Remove this account's proxy?"),
                 isPresented: $showRemoveConfirmation,
                 titleVisibility: .visible
             ) {
-                Button("Remove proxy", role: .destructive) { removeProxy() }
-                Button("Cancel", role: .cancel) {}
+                Button(L("Remove proxy"), role: .destructive) { removeProxy() }
+                Button(L("Cancel"), role: .cancel) {}
             } message: {
-                Text("The saved password is deleted too, and the account goes back to your normal connection.")
+                Text(L("The saved password is deleted too, and the account goes back to your normal connection."))
             }
         }
     }
@@ -1578,11 +1615,11 @@ struct ProxySettingsView: View {
             return nil
         }
         if trimmedHost.isEmpty {
-            errorMessage = "Enter the proxy host — the address your provider gave you, like gate.example.com or 203.0.113.10."
+            errorMessage = L("Enter the proxy host — the address your provider gave you, like gate.example.com or 203.0.113.10.")
             return nil
         }
         guard let port = Int(portText.trimmingCharacters(in: .whitespaces)) else {
-            errorMessage = "The port must be a number between 1 and 65535, like 8080 or 1080."
+            errorMessage = L("The port must be a number between 1 and 65535, like 8080 or 1080.")
             return nil
         }
         if let problem = AccountProxySettings.validate(
@@ -1592,11 +1629,11 @@ struct ProxySettingsView: View {
             return nil
         }
         if trimmedUsername.isEmpty && !password.isEmpty {
-            errorMessage = "You typed a password but no username. Fill in both, or clear both if your provider whitelists your IP."
+            errorMessage = L("You typed a password but no username. Fill in both, or clear both if your provider whitelists your IP.")
             return nil
         }
         if !trimmedUsername.isEmpty && password.isEmpty && !hasSavedPassword {
-            errorMessage = "You typed a username but no password. Fill in both, or clear both if your provider whitelists your IP."
+            errorMessage = L("You typed a username but no password. Fill in both, or clear both if your provider whitelists your IP.")
             return nil
         }
         return AccountProxySettings(
@@ -1628,7 +1665,7 @@ struct ProxySettingsView: View {
         if saved {
             dismiss()
         } else {
-            errorMessage = "The password could not be saved to the Keychain, so nothing was changed. Unlock the iPhone and try again."
+            errorMessage = L("The password could not be saved to the Keychain, so nothing was changed. Unlock the iPhone and try again.")
         }
     }
 
@@ -1636,14 +1673,14 @@ struct ProxySettingsView: View {
         if store.updateProxy(id: account.id, settings: nil, passwordChange: .remove) {
             dismiss()
         } else {
-            errorMessage = "The proxy could not be removed. Try again."
+            errorMessage = L("The proxy could not be removed. Try again.")
         }
     }
 
     private func fillFromPaste() {
         errorMessage = nil
         guard let parsed = AccountProxySettings.parse(pasteText) else {
-            errorMessage = "That does not look like a proxy address. Use protocol://user:pass@host:port (protocol is http or socks5) or host:port:user:pass — the tutorial shows examples."
+            errorMessage = L("That does not look like a proxy address. Use protocol://user:pass@host:port (protocol is http or socks5) or host:port:user:pass — the tutorial shows examples.")
             return
         }
         enabled = true
@@ -1653,7 +1690,7 @@ struct ProxySettingsView: View {
         username = parsed.settings.username ?? ""
         password = parsed.password ?? ""
         pasteText = ""
-        testMessage = "Filled in. Test the connection, then Save."
+        testMessage = L("Filled in. Test the connection, then Save.")
     }
 
     private func testConnection() {
@@ -1853,9 +1890,9 @@ final class UpdateChecker: ObservableObject {
             if manual {
                 manualCheckFailed = false
                 if let update = availableUpdate {
-                    manualCheckMessage = "Update v\(update.version) available — see the banner at the top."
+                    manualCheckMessage = String(format: L("Update v%@ available — see the banner at the top."), update.version)
                 } else {
-                    manualCheckMessage = "You're on the latest version (\(current))."
+                    manualCheckMessage = String(format: L("You're on the latest version (%@)."), current)
                 }
             }
         } catch {
@@ -1873,7 +1910,7 @@ final class UpdateChecker: ObservableObject {
     private func reportManualFailure(manual: Bool) {
         guard manual else { return }
         manualCheckFailed = true
-        manualCheckMessage = "Couldn't check for updates. Check your connection and try again."
+        manualCheckMessage = L("Couldn't check for updates. Check your connection and try again.")
     }
 
     /// The update to show, or nil when it is not newer than this build

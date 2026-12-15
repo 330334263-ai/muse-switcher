@@ -1,8 +1,10 @@
 /**
- * Comprehensive English UI localization pass for Muse Switcher.
- * Ensures switching Language -> English translates the entire desktop shell
- * (Settings, Sidebar, Subbar, Group Chat, Skills/Plugins, Sync, Modals, Tooltips)
- * while leaving user-authored names, emails, and chat contents untouched.
+ * Comprehensive English / Bahasa Indonesia UI localization passes for
+ * Muse Switcher. Ensures switching Language -> English or Bahasa Indonesia
+ * translates the entire desktop shell (Settings, Sidebar, Subbar, Group
+ * Chat, Skills/Plugins, Sync, Modals, Tooltips) while leaving user-authored
+ * names, emails, and chat contents untouched. Chinese -> English below;
+ * English -> Indonesian further down (applyDomI18nPass picks by language).
  */
 
 const EXACT_PHRASES: Record<string, string> = {
@@ -647,42 +649,990 @@ export function translateZhToEn(raw: string): string {
 
 const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "TEXTAREA", "CODE", "PRE"]);
 
-export function pickLocalizedReleaseNotes(raw: string, lang: "zh-CN" | "en-US"): string {
+
+// ---------------------------------------------------------------------------
+// Bahasa Indonesia pass (en -> id).
+// The renderer is English-first: bi(zh, en) returns the English string for
+// id-ID, hardcoded strings are English, and leftover hardcoded Chinese is
+// first run through translateZhToEn. This map then turns that English UI
+// text into Indonesian. Exact whole-node matches only, so user-authored
+// account names, emails, and chat contents are left untouched.
+// ---------------------------------------------------------------------------
+
+const ID_PHRASES: Record<string, string> = {
+  // Topbar, navigation & subbar
+  "Dashboard": "Dasbor",
+  "Workspace": "Ruang Kerja",
+  "Group Chat": "Grup Chat",
+  "Skills & Plugins": "Skill & Plugin",
+  "Add Account": "Tambah Akun",
+  "New Group": "Grup Baru",
+  "New Skill": "Skill Baru",
+  "Install Plugin": "Pasang Plugin",
+  "Back to Workspace": "Kembali ke Ruang Kerja",
+  "Back": "Kembali",
+  "Forward": "Maju",
+  "New Chat / Muse Home": "Chat Baru / Beranda Muse",
+  "New chat / Back to Muse home": "Chat baru / Kembali ke beranda Muse",
+  "Copy Current URL": "Salin URL Saat Ini",
+  "Copy current page link": "Salin tautan halaman saat ini",
+  "Reload Current Page": "Muat Ulang Halaman",
+  "Refresh current page": "Muat ulang halaman saat ini",
+  "Open Muse Spaces": "Buka Muse Spaces",
+  "Spaces": "Spaces",
+  "Export Conversation as Markdown": "Ekspor Obrolan sebagai Markdown",
+  "Export the current Muse chat as Markdown": "Ekspor chat Muse saat ini sebagai Markdown",
+  "Export": "Ekspor",
+  "Sync Account Quota": "Sinkron Kuota Akun",
+  "Sync current account quota": "Sinkron kuota akun saat ini",
+  "Quota": "Kuota",
+  "Quota ·": "Kuota ·",
+  "Extra ·": "Ekstra ·",
+  "Last synced ·": "Terakhir sinkron ·",
+  "Never synced": "Belum pernah sinkron",
+  "Switch to Account with Most Quota": "Pindah ke Akun Kuota Terbanyak",
+  "Automatically switch to the account with the most remaining quota":
+    "Otomatis pindah ke akun dengan sisa kuota terbanyak",
+  "Best Quota": "Kuota Terbanyak",
+  "Fullest account": "Akun Terpenuh",
+  "Quota Low · Switch": "Kuota Hampir Habis · Pindah",
+  "Quota almost full · Switch to a fuller account": "Kuota hampir penuh · Pindah ke akun lebih longgar",
+  "Continue Conversation on Best-Quota Account": "Lanjut Obrolan di Akun Kuota Terbanyak",
+  "Extract the current chat context and continue on the account with the most quota":
+    "Ambil konteks chat saat ini dan lanjut di akun kuota terbanyak",
+  "Continue chat": "Lanjut Chat",
+  "Handoff": "Oper Chat",
+  "Quick Prompts": "Prompt Cepat",
+  "Manage": "Kelola",
+  "Manage Quick Prompts": "Kelola Prompt Cepat",
+  "Manage custom quick prompts": "Kelola prompt cepat kustom",
+  "Manage quick Prompt shortcuts": "Kelola pintasan Prompt cepat",
+  "Inject Skill…": "Suntik Skill…",
+  "Quick inject Skill…": "Suntik Skill cepat…",
+  "Encrypted Backup & WebDAV Sync": "Backup Terenkripsi & Sinkron WebDAV",
+  "Encrypted backup & WebDAV sync": "Backup terenkripsi & sinkron WebDAV",
+  "Settings & Updates": "Pengaturan & Update",
+  "Preferences & check for updates": "Preferensi & cek update",
+  "Toggle Light / Dark Theme": "Ganti Tema Terang / Gelap",
+  "Switch light/dark theme": "Ganti tema terang/gelap",
+  "Toggle Sidebar": "Buka/Tutup Sidebar",
+  "Split View": "Tampilan Belah",
+  "Exit Split View": "Keluar Tampilan Belah",
+  "Open in Split View": "Buka di Tampilan Belah",
+  "Exit Mini Mode to use Split View": "Keluar Mode Mini untuk pakai Tampilan Belah",
+  "Add at least 2 accounts to use Split View": "Tambah minimal 2 akun untuk Tampilan Belah",
+  "Left": "Kiri",
+  "Right": "Kanan",
+  "Left Only": "Kiri Saja",
+  "Both Panes": "Dua Panel",
+  "Send prompts/skills to both split panes": "Kirim prompt/skill ke dua panel belah",
+  "Switch right pane account": "Ganti akun panel kanan",
+  "Swap left and right": "Tukar kiri dan kanan",
+  "Drag to resize · Double-click to reset": "Seret untuk ubah ukuran · Klik dua kali untuk reset",
+  "Phone Link running · Click to view QR pairing": "Phone Link berjalan · Klik untuk lihat pairing QR",
+  "Phone Link (Muse Relay) · Scan with your phone to connect multiple Muse accounts":
+    "Phone Link (Muse Relay) · Scan pakai HP untuk menghubungkan banyak akun Muse",
+  "New version available": "Versi baru tersedia",
+  "Pending": "Menunggu",
+  "Updating": "Memperbarui",
+  "Update": "Update",
+
+  // Sidebar, dashboard & account cards / badges
+  "Filter accounts / email / tags…": "Saring akun / email / tag…",
+  "All": "Semua",
+  "Config": "Atur",
+  "Configure": "Atur",
+  "Configure Account": "Atur Akun",
+  "Configure account": "Atur akun",
+  "Account settings / Tags / Proxy / Cookie": "Pengaturan akun / Tag / Proxy / Cookie",
+  "Account settings / tags / proxy / cookies": "Pengaturan akun / tag / proxy / cookie",
+  "Pin Account": "Sematkan Akun",
+  "Pin account": "Sematkan akun",
+  "Unpin Account": "Lepas Sematan Akun",
+  "Unpin account": "Lepas sematan akun",
+  "Pinned": "Disematkan",
+  "Copy Cookies (Netscape)": "Salin Cookie (Netscape)",
+  "Copy Cookie (Netscape)": "Salin Cookie (Netscape)",
+  "Open Meta Account Center": "Buka Pusat Akun Meta",
+  "Open Meta Account Center to identify email": "Buka Pusat Akun Meta untuk identifikasi email",
+  "Clear Session & Re-login": "Bersihkan Sesi & Login Ulang",
+  "Clear container and sign in again": "Bersihkan kontainer dan login lagi",
+  "Delete Account": "Hapus Akun",
+  "Delete account": "Hapus akun",
+  "Custom Proxy": "Proxy Khusus",
+  "Dedicated proxy": "Proxy khusus",
+  "Working": "Bekerja",
+  "Needs Approval": "Butuh Persetujuan",
+  "Awaiting approval": "Menunggu persetujuan",
+  "Awaiting authorization": "Menunggu otorisasi",
+  "Awaiting confirmation": "Menunggu konfirmasi",
+  "Awaiting confirmation / approval · Click to handle": "Menunggu konfirmasi / persetujuan · Klik untuk tangani",
+  "Awaiting approval · Click to open": "Menunggu persetujuan · Klik untuk buka",
+  "Click to switch to this account and handle the confirmation":
+    "Klik untuk pindah ke akun ini dan tangani konfirmasi",
+  "Click to open this account and review approval": "Klik untuk buka akun ini dan tinjau persetujuan",
+  "Muse Bot working": "Muse Bot bekerja",
+  "Muse Bot is working": "Muse Bot sedang bekerja",
+  "Warm": "Aktif",
+  "Online": "Online",
+  "Instant": "Instan",
+  "Instant switch": "Pindah instan",
+  "Prewarmed in background — click for instant switch": "Sudah aktif di latar — klik untuk pindah instan",
+  "Warm in background — click for instant switch": "Aktif di latar — klik untuk pindah instan",
+  "Syncing": "Menyinkronkan",
+  "Syncing…": "Menyinkronkan…",
+  "Syncing quota…": "Menyinkronkan kuota…",
+  "Syncing quota and status…": "Menyinkronkan kuota dan status…",
+  "Syncing quota & status…": "Menyinkronkan kuota & status…",
+  "Open →": "Buka →",
+  "Go →": "Buka →",
+  "Open account": "Buka akun",
+  "View usage": "Lihat pemakaian",
+  "Your accounts,": "Akun-akunmu,",
+  "at a glance": "sekilas pandang",
+  "Add your first Muse account to see its quota, session status, and last sync here — then open it in one click.":
+    "Tambah akun Muse pertamamu untuk melihat kuota, status sesi, dan sinkron terakhir di sini — lalu buka sekali klik.",
+  "Drive multiple Muse accounts": "Kelola banyak akun Muse",
+  "in parallel, from one desktop": "secara paralel, dari satu desktop",
+  "No more repeated QR scans in the browser or cookies leaking between accounts. Each Meta Muse account gets its own WebKit container, proxy, and quota detection — plus multi-account group chats and SKILL.md extensions.":
+    "Tidak ada lagi scan QR berulang di browser atau cookie bocor antar-akun. Tiap akun Meta Muse dapat kontainer WebKit, proxy, dan deteksi kuota sendiri — plus grup chat multi-akun dan ekstensi SKILL.md.",
+  "Native container isolation": "Isolasi kontainer native",
+  "Each account has its own WKWebsiteDataStore, cookies, proxy, and time zone — instant switching with no refresh and no cross-account leaks.":
+    "Tiap akun punya WKWebsiteDataStore, cookie, proxy, dan zona waktu sendiri — pindah instan tanpa refresh dan tanpa bocor antar-akun.",
+  "Multi-account group chats": "Grup chat multi-akun",
+  "Bring multiple Muse accounts and external API/CLI agents into one group chat, with parallel discussion, review flows, and smart account selection by quota.":
+    "Satukan banyak akun Muse dan agent API/CLI eksternal dalam satu grup chat, dengan diskusi paralel, alur review, dan pemilihan akun pintar berdasarkan kuota.",
+  "Skill & plugin workflows": "Alur kerja Skill & plugin",
+  "Compatible with standard SKILL.md, in-page /slash skill completion, automatic tool-permission approval, and one-click conversation export.":
+    "Kompatibel dengan SKILL.md standar, pelengkapan skill /slash di halaman, persetujuan izin tool otomatis, dan ekspor obrolan sekali klik.",
+  "Shortcuts:": "Pintasan:",
+  "Report Issue": "Lapor Issue",
+  "File an issue": "Buat issue",
+  "Feedback": "Masukan",
+  "Star on GitHub": "Beri Star di GitHub",
+  "Like it? Star us on GitHub": "Suka? Beri Star di GitHub",
+  "Feature request or bug? Open an Issue": "Minta fitur atau ada bug? Buat Issue",
+  "Want more features? File an issue": "Mau fitur lain? Buat issue",
+  "Dismiss": "Tutup",
+  "Refresh All Account Quotas": "Muat Ulang Kuota Semua Akun",
+  "Refresh all account quotas": "Muat ulang kuota semua akun",
+  "Refresh": "Muat Ulang",
+  "Free": "Gratis",
+  "Extra Usage": "Kuota Ekstra",
+  "Base Full": "Kuota Dasar Penuh",
+  "Signed Out": "Sudah Logout",
+  "Not Signed In": "Belum Login",
+  "Not signed in": "Belum login",
+  "Session": "Sesi",
+  "Unknown": "Tidak diketahui",
+  "Expired": "Kedaluwarsa",
+  "No Muse accounts yet.": "Belum ada akun Muse.",
+  "Click \"Add Account\" in the top-right to get started.": "Klik \"Tambah Akun\" di kanan atas untuk mulai.",
+  "Click “Add account” at the top right to get started.": "Klik “Tambah akun” di kanan atas untuk mulai.",
+  "No matching accounts found.": "Tidak ada akun yang cocok.",
+  "Click to switch": "Klik untuk pindah",
+
+  // Settings page
+  "Preferences & Updates": "Preferensi & Update",
+  "Software Updates": "Update Perangkat Lunak",
+  "Software updates & auto-upgrade": "Update perangkat lunak & upgrade otomatis",
+  "Up to Date": "Sudah Terbaru",
+  "Up to date": "Sudah terbaru",
+  "Check GitHub Releases for new versions with one-click download and update.":
+    "Cek GitHub Releases untuk versi baru, unduh dan update sekali klik.",
+  "Check GitHub Releases for new versions, with one-click download, automatic replacement, and restart.":
+    "Cek GitHub Releases untuk versi baru, dengan unduh sekali klik, penggantian otomatis, dan restart.",
+  "Checking…": "Mengecek…",
+  "Check for Updates": "Cek Update",
+  "Check for updates": "Cek update",
+  "Update Now": "Update Sekarang",
+  "Update automatically now": "Update otomatis sekarang",
+  "Updating…": "Memperbarui…",
+  "Check for Updates on Startup": "Cek Update Saat Aplikasi Dibuka",
+  "Check for updates on launch": "Cek update saat aplikasi dibuka",
+  "Silently check GitHub Releases on launch and show a subtle badge when an update is ready.":
+    "Diam-diam cek GitHub Releases saat aplikasi dibuka dan tampilkan penanda kecil kalau ada update.",
+  "Silently checks GitHub Releases in the background and shows a subtle notice in the top bar when an update is available.":
+    "Diam-diam cek GitHub Releases di latar dan tampilkan pemberitahuan kecil di bar atas kalau ada update.",
+  "General & Memory": "Umum & Memori",
+  "General & keep-alive": "Umum & keep-alive",
+  "Auto-Approve Tool Permissions (Active & Warm Accounts)":
+    "Auto-Approve Izin Tool (Akun Aktif & Latar)",
+  "Auto-approve tool permissions — per account, off by default":
+    "Auto-approve izin tool — per akun, mati secara default",
+  "Automatically click one-time allow buttons while blocking destructive, sign-out, payment, and password actions.":
+    "Otomatis klik tombol izinkan sekali pakai sambil memblokir aksi destruktif, logout, pembayaran, dan kata sandi.",
+  "Max Warm Accounts on Same Network": "Maks Akun Aktif di Jaringan Sama",
+  "Max prewarmed accounts on the same network": "Maks akun prewarm di jaringan yang sama",
+  "Accounts without dedicated proxies share one network exit. Default keeps at most 2 recent accounts warm; accounts with custom proxies are unaffected.":
+    "Akun tanpa proxy khusus berbagi satu jalur keluar jaringan. Default maksimal 2 akun terakhir tetap aktif; akun dengan proxy khusus tidak terpengaruh.",
+  "Accounts without a dedicated proxy share the same network exit. By default, at most 2 recently used accounts are prewarmed, balancing instant switching and account safety. Accounts with a dedicated proxy are not subject to this limit.":
+    "Akun tanpa proxy khusus berbagi jalur keluar jaringan yang sama. Secara default, maksimal 2 akun yang baru dipakai di-prewarm, menyeimbangkan pindah instan dan keamanan akun. Akun dengan proxy khusus tidak kena batas ini.",
+  "Active only (1 · Lowest RAM)": "Hanya akun aktif (1 · RAM Terkecil)",
+  "Only the current 1 (safest)": "Hanya 1 akun saat ini (teraman)",
+  "Up to 2 (Recommended)": "Maksimal 2 (Direkomendasikan)",
+  "At most 2 (recommended)": "Maksimal 2 (direkomendasikan)",
+  "Up to 3 (Faster Switch)": "Maksimal 3 (Pindah Lebih Cepat)",
+  "At most 3 (smoother)": "Maksimal 3 (lebih mulus)",
+  "Up to 8 (Keep All Warm)": "Maksimal 8 (Semua Tetap Aktif)",
+  "At most 8 (prewarm all)": "Maksimal 8 (prewarm semua)",
+  "Set to 0 for manual refresh only.": "Atur ke 0 untuk muat ulang manual saja.",
+  "Hibernate & Auto-Reclaim Idle Background Accounts": "Hibernasi & Rebut Ulang Akun Latar yang Diam",
+  "Silently hibernate background accounts (reduces same-IP risk controls)":
+    "Hibernasi akun latar diam-diam (mengurangi kontrol risiko IP sama)",
+  "Suspends background connections after switching away and automatically unloads idle WebViews after 4 min to save RAM and battery (sessions stay saved on disk).":
+    "Menjeda koneksi latar setelah pindah akun dan otomatis membongkar WebView yang diam setelah 4 menit untuk hemat RAM dan baterai (sesi tetap tersimpan di disk).",
+  "After switching away, automatically pauses hidden accounts' background connections and heartbeat requests, and unloads idle hidden WebViews after 4 minutes to save memory and battery; resumes seamlessly when you switch back. Accounts with auto-approve on stay loaded so their watcher keeps running.":
+    "Setelah pindah, otomatis menjeda koneksi latar dan permintaan heartbeat akun tersembunyi, dan membongkar WebView tersembunyi yang diam setelah 4 menit untuk hemat memori dan baterai; lanjut mulus saat kembali. Akun dengan auto-approve menyala tetap dimuat agar watcher-nya terus jalan.",
+  "Background Completion & Approval Notifications": "Notifikasi Selesai & Persetujuan di Latar",
+  "Background task & authorization alerts (macOS notifications)":
+    "Peringatan tugas latar & otorisasi (notifikasi macOS)",
+  "Send a desktop notification when a background account finishes replying or requests tool approval.":
+    "Kirim notifikasi desktop saat akun latar selesai membalas atau meminta persetujuan tool.",
+  "Sends a system notification when a background or minimized Muse account finishes replying or is awaiting authorization — click to jump straight to that account.":
+    "Mengirim notifikasi sistem saat akun Muse di latar atau diminimalkan selesai membalas atau menunggu otorisasi — klik untuk langsung ke akun itu.",
+  "Minimize to System Tray on Close": "Minimalkan ke System Tray Saat Ditutup",
+  "Minimize to the system tray when the window closes": "Minimalkan ke system tray saat jendela ditutup",
+  "Keep menu bar / tray shortcut active when closing the window.":
+    "Jaga pintasan menu bar / tray tetap aktif saat jendela ditutup.",
+  "Keeps the menu-bar shortcut and background keep-alive state.":
+    "Menjaga pintasan menu-bar dan status keep-alive latar.",
+  "Background Quota & Keep-Alive Interval": "Interval Kuota Latar & Keep-Alive",
+  "Background silent keep-alive / quota check interval": "Interval keep-alive diam latar / cek kuota",
+  "Silently refresh account quota and session status on this interval.":
+    "Diam-diam muat ulang kuota akun dan status sesi pada interval ini.",
+  "Free Background Memory": "Bebaskan Memori Latar",
+  "Free background memory now": "Bebaskan memori latar sekarang",
+  "Free RAM": "Bebaskan RAM",
+  "Free Background WebView Memory": "Bebaskan Memori WebView Latar",
+  "Immediately unload all hidden background WebView processes to reclaim RAM (login sessions & cookies remain persisted on disk).":
+    "Segera bongkar semua proses WebView latar tersembunyi untuk merebut RAM (sesi login & cookie tetap tersimpan di disk).",
+  "Immediately unloads hidden background WebView processes to reclaim RAM (login sessions and cookies stay saved on disk). Accounts with auto-approve on are kept running so their watcher never stops.":
+    "Segera membongkar proses WebView latar tersembunyi untuk merebut RAM (sesi login dan cookie tetap tersimpan di disk). Akun dengan auto-approve menyala tetap jalan agar watcher-nya tidak berhenti.",
+  "Global Show/Hide Shortcut": "Pintasan Global Tampil/Sembunyi",
+  "Shortcut": "Pintasan",
+  "Appearance & Personalization": "Tampilan & Personalisasi",
+  "Appearance & Language": "Tampilan & Bahasa",
+  "Privacy & Security": "Privasi & Keamanan",
+  "Dynamic Avatar Accent": "Aksen Dinamis dari Avatar",
+  "Dynamic Avatar Accent (Optional)": "Aksen Dinamis Avatar (Opsional)",
+  "Subtly adapt the accent color from the active account avatar (off by default).":
+    "Sesuaikan warna aksen dari avatar akun aktif secara halus (mati secara default).",
+  "Subtly adapts accent color from active Muse avatar; off keeps default accent.":
+    "Menyesuaikan warna aksen dari avatar Muse aktif secara halus; mati berarti aksen default.",
+  "Data Directory & Site Adapters": "Direktori Data & Adapter Situs",
+  "Local Data Directory": "Direktori Data Lokal",
+  "Local data directory": "Direktori data lokal",
+  "Skills Directory": "Direktori Skill",
+  "Data Dir:": "Dir Data:",
+  "Skills Dir:": "Dir Skill:",
+  "Data directory:": "Direktori data:",
+  "Skills directory:": "Direktori skill:",
+  "Site Adapter Overrides (Advanced)": "Override Adapter Situs (Lanjutan)",
+  "Muse Site Selector Adapter Overrides (Advanced)": "Override Adapter Selektor Situs Muse (Lanjutan)",
+  "Muse site selector adapter overrides (Advanced)": "Override adapter selektor situs Muse (Lanjutan)",
+  "Override DOM selectors (JSON arrays) if muse.ai frontend updates break composer or reply detection in group chat.":
+    "Override selektor DOM (array JSON) kalau update frontend muse.ai merusak deteksi kotak ketik atau balasan di grup chat.",
+  "If a muse.ai front-end DOM update stops group chat from finding the input box or reply area, override the selector configuration here (JSON array).":
+    "Kalau update DOM front-end muse.ai membuat grup chat tidak menemukan kotak ketik atau area balasan, override konfigurasi selektor di sini (array JSON).",
+  "Save Overrides": "Simpan Override",
+  "Save adapter overrides": "Simpan override adapter",
+  "Reset Defaults": "Reset ke Default",
+  "Restore defaults": "Pulihkan default",
+  "Leave blank to use built-in Muse selectors…": "Kosongkan untuk pakai selektor Muse bawaan…",
+  "Leave blank to use the built-in Muse adapter rules…": "Kosongkan untuk pakai aturan adapter Muse bawaan…",
+  "Open Source & Feedback": "Open Source & Masukan",
+  "Open-source repo & feedback": "Repo open-source & masukan",
+  "Star on GitHub if you like Muse Switcher, or open an Issue for feedback & feature requests.":
+    "Beri Star di GitHub kalau suka Muse Switcher, atau buat Issue untuk masukan & permintaan fitur.",
+  "If you like it, please Star the repo. For feature requests or issues, file an Issue.":
+    "Kalau suka, beri Star repo-nya. Untuk permintaan fitur atau masalah, buat Issue.",
+  "Every 15 min": "Setiap 15 menit",
+  "Every 30 min": "Setiap 30 menit",
+  "Every 60 min": "Setiap 60 menit",
+  "Every 2 hours": "Setiap 2 jam",
+  "Disabled": "Nonaktif",
+  "Enabled": "Aktif",
+  "Manual only (0)": "Manual saja (0)",
+  "Saved": "Tersimpan",
+  "Save settings": "Simpan pengaturan",
+  "Save Config": "Simpan Konfigurasi",
+
+  // Account dialog, proxy & auto-approve
+  "Account Settings & Cookie Import": "Pengaturan Akun & Impor Cookie",
+  "Account settings & Cookie import": "Pengaturan akun & impor Cookie",
+  "Add Muse Account": "Tambah Akun Muse",
+  "Add Muse account": "Tambah akun Muse",
+  "Save Changes": "Simpan Perubahan",
+  "Save changes": "Simpan perubahan",
+  "Create & Open": "Buat & Buka",
+  "Create & open": "Buat & buka",
+  "Account Alias (leave blank to auto-detect email)": "Nama Akun (kosongkan untuk deteksi email otomatis)",
+  "Account name / nickname (leave blank to auto-detect the email)":
+    "Nama akun / panggilan (kosongkan untuk deteksi email otomatis)",
+  "Login Email (locked once edited; won't be overwritten by in-app mail)":
+    "Email Login (terkunci setelah diubah; tidak ditimpa email di aplikasi)",
+  "Sign-in email (locks automatically after editing and will not be overwritten by the email bound inside Muse)":
+    "Email login (terkunci otomatis setelah diubah dan tidak akan ditimpa email yang terikat di Muse)",
+  "Notes (optional)": "Catatan (opsional)",
+  "Tags (optional, comma-separated)": "Tag (opsional, pisahkan koma)",
+  "Group tags (optional, separate multiple tags with commas)":
+    "Tag grup (opsional, pisahkan beberapa tag dengan koma)",
+  "Dedicated Proxy (optional, HTTP / SOCKS5, e.g. http://127.0.0.1:7890)":
+    "Proxy Khusus (opsional, HTTP / SOCKS5, mis. http://127.0.0.1:7890)",
+  "Dedicated proxy (optional, supports HTTP / SOCKS5, e.g. http://127.0.0.1:7890)":
+    "Proxy khusus (opsional, mendukung HTTP / SOCKS5, mis. http://127.0.0.1:7890)",
+  "Leave blank to follow system proxy": "Kosongkan untuk ikut proxy sistem",
+  "Leave blank to follow the system proxy": "Kosongkan untuk ikut proxy sistem",
+  "Custom Timezone (optional, e.g. America/Los_Angeles)": "Zona Waktu Kustom (opsional, mis. Asia/Jakarta)",
+  "Custom time zone (optional, e.g. America/Los_Angeles, Asia/Shanghai)":
+    "Zona waktu kustom (opsional, mis. Asia/Jakarta, America/Los_Angeles)",
+  "Leave blank to follow system timezone": "Kosongkan untuk ikut zona waktu sistem",
+  "Leave blank to follow the system time zone": "Kosongkan untuk ikut zona waktu sistem",
+  "Import Cookies (optional: JSON array / Netscape cookies.txt / HTTP Cookie header)":
+    "Impor Cookie (opsional: array JSON / Netscape cookies.txt / header HTTP Cookie)",
+  "Import cookies (optional, supports JSON array / Netscape cookies.txt / HTTP Cookie header)":
+    "Impor cookie (opsional, mendukung array JSON / Netscape cookies.txt / header HTTP Cookie)",
+  "Tip: Include both .muse.ai and .meta.com cookies to auto-detect account email.":
+    "Tips: Sertakan cookie .muse.ai dan .meta.com untuk deteksi email akun otomatis.",
+  "Tip: if both .muse.ai and .meta.com cookies are present, the real email can be identified automatically.":
+    "Tips: kalau cookie .muse.ai dan .meta.com ada, email asli bisa diidentifikasi otomatis.",
+  "Test Connection": "Tes Koneksi",
+  "Test connection": "Tes koneksi",
+  "Check IP": "Cek IP",
+  "Measure the exit IP inside this account's container and compare it with the proxy's exit IP":
+    "Ukur IP keluar di dalam kontainer akun ini dan bandingkan dengan IP keluar proxy",
+  "Checking exit IP inside the account…": "Mengecek IP keluar di dalam akun…",
+  "Set for this account; it applies as soon as the account opens. Saving a proxy applies immediately — no app restart.":
+    "Terpasang untuk akun ini; berlaku begitu akun dibuka. Menyimpan proxy langsung berlaku — tanpa restart aplikasi.",
+  "Reloading the account through the new proxy and checking its exit IP…":
+    "Memuat ulang akun lewat proxy baru dan mengecek IP keluarnya…",
+  "This account's view is open through this proxy. Use Check IP to prove the exit IP inside the account.":
+    "Tampilan akun ini terbuka lewat proxy ini. Pakai Cek IP untuk membuktikan IP keluar di dalam akun.",
+  "Verified: the exit IP inside this account matches the proxy's exit IP.":
+    "Terverifikasi: IP keluar di dalam akun ini cocok dengan IP keluar proxy.",
+  "The exit IP inside this account is not the proxy's exit IP.":
+    "IP keluar di dalam akun ini bukan IP keluar proxy.",
+  "The proxy is unreachable; the account is not falling back to your real IP.":
+    "Proxy tidak terjangkau; akun tidak jatuh kembali ke IP aslimu.",
+  "Auto-approve tool permissions for this account only": "Auto-approve izin tool hanya untuk akun ini",
+  "Automatically click one-time “Allow” on tool-approval cards":
+    "Otomatis klik “Allow” sekali pakai di kartu persetujuan tool",
+  "Off": "Mati",
+  "Every approval waits for you. (Default.)": "Semua persetujuan menunggu kamu. (Default.)",
+  "Filtered": "Terfilter",
+  "Full — allow everything": "Penuh — izinkan semua",
+  "Auto-approve: FULL": "Auto-approve: PENUH",
+  "Auto-approve: Filtered": "Auto-approve: Terfilter",
+  "Per-account": "Per akun",
+  "Enable per account in the account's Configure dialog": "Aktifkan per akun di dialog Atur akun",
+  "No auto-approvals logged yet.": "Belum ada auto-approve tercatat.",
+  "Click Cooldown (ms)": "Jeda Klik (ms)",
+  "Click cooldown (ms)": "Jeda klik (ms)",
+  "Extra Dangerous Keywords (comma-separated, never auto-clicked)":
+    "Kata Kunci Berbahaya Tambahan (pisahkan koma, tidak pernah diklik otomatis)",
+  "Extra high-risk keywords to block (comma-separated; never auto-click on a match)":
+    "Kata kunci risiko tinggi tambahan untuk diblokir (pisahkan koma; tidak pernah klik otomatis kalau cocok)",
+  "Background Check Interval (minutes, 0 = manual)": "Interval Cek Latar (menit, 0 = manual)",
+  "Background check interval (minutes, 0 = manual only)": "Interval cek latar (menit, 0 = manual saja)",
+
+  // Group chat
+  "No group chats yet.": "Belum ada grup chat.",
+  "Bring multiple Muse accounts and external agents into one collaborative group chat.":
+    "Satukan banyak akun Muse dan agent eksternal dalam satu grup chat kolaboratif.",
+  "Add multiple Muse accounts or external agents to one group chat to collaborate.":
+    "Tambah banyak akun Muse atau agent eksternal ke satu grup chat untuk kolaborasi.",
+  "Group Chats": "Grup Chat",
+  "Group chat list": "Daftar grup chat",
+  "Create a Multi-Account Muse Group Chat": "Buat Grup Chat Muse Multi-Akun",
+  "Create a multi-account Muse group chat": "Buat grup chat Muse multi-akun",
+  "Create Group Chat": "Buat Grup Chat",
+  "New Group Chat": "Grup Chat Baru",
+  "Edit Group Chat": "Ubah Grup Chat",
+  "Delete group chat": "Hapus grup chat",
+  "Group Chat Name": "Nama Grup Chat",
+  "Group chat name": "Nama grup chat",
+  "Select Members (Muse accounts and external API/CLI agents)":
+    "Pilih Anggota (akun Muse dan agent API/CLI eksternal)",
+  "Select group members (multiple Muse accounts and external API/CLI agents)":
+    "Pilih anggota grup (banyak akun Muse dan agent API/CLI eksternal)",
+  "No accounts or external agents available yet.": "Belum ada akun atau agent eksternal tersedia.",
+  "No accounts or external agents available yet — add some first.":
+    "Belum ada akun atau agent eksternal tersedia — tambah dulu.",
+  "Save Group Chat": "Simpan Grup Chat",
+  "Save group chat": "Simpan grup chat",
+  "Workflow": "Alur Kerja",
+  "Collaboration mode": "Mode kolaborasi",
+  "Parallel": "Paralel",
+  "Review": "Review",
+  "Review Pipeline": "Alur Review",
+  "Review flow": "Alur review",
+  "A2A Relay": "Oper A2A",
+  "A2A handoff": "Oper A2A",
+  "Max Hops": "Maks Operan",
+  "Handoff limit": "Batas operan",
+  "@Everyone": "@Semua",
+  "@All members": "@Semua anggota",
+  "All Members": "Semua Anggota",
+  "All target members reply in parallel": "Semua anggota tujuan membalas paralel",
+  "1st drafts → middle review → last synthesizes": "Pertama membuat draf → tengah me-review → terakhir menyimpulkan",
+  "Members can @mention each other to relay": "Anggota bisa saling @mention untuk mengoper",
+  "Pin Context": "Sematkan Konteks",
+  "Pin Round": "Sematkan Ronde Ini",
+  "@Muse Auto-Route": "@Muse Pilih Otomatis",
+  "Send to Muse": "Kirim ke Muse",
+  "Attach to Group": "Pasang ke Grup",
+  "Add Member": "Tambah Anggota",
+  "New Topic": "Topik Baru",
+  "Shared Context": "Konteks Bersama",
+  "Shared context": "Konteks bersama",
+  "External Agents": "Agent Eksternal",
+  "Add External Agent": "Tambah Agent Eksternal",
+  "No external API or CLI agents added yet.": "Belum ada agent API atau CLI eksternal ditambahkan.",
+  "External API / Local CLI Agents": "Agent API Eksternal / CLI Lokal",
+  "External API / local CLI agent management": "Kelola agent API eksternal / CLI lokal",
+  "Quick Fill:": "Isi Cepat:",
+  "Quick fill:": "Isi cepat:",
+  "Type": "Jenis",
+  "OpenAI-Compatible API": "API Kompatibel OpenAI",
+  "OpenAI-compatible API": "API kompatibel OpenAI",
+  "Local CLI Tool": "Tool CLI Lokal",
+  "Local CLI tool": "Tool CLI lokal",
+  "Member Name": "Nama Anggota",
+  "Member name": "Nama anggota",
+  "CLI Command": "Perintah CLI",
+  "CLI command": "Perintah CLI",
+  "Working Directory (optional)": "Direktori Kerja (opsional)",
+  "Working directory (optional)": "Direktori kerja (opsional)",
+  "Shared Background Context (synced to all members)": "Konteks Latar Bersama (disinkronkan ke semua anggota)",
+  "Shared background context (synced automatically to all group members)":
+    "Konteks latar bersama (otomatis disinkronkan ke semua anggota grup)",
+  "Attach from Global Skill Library:": "Pasang dari Pustaka Skill Global:",
+  "Import from the global Skill library in one click:": "Impor dari pustaka Skill global sekali klik:",
+  "No skills attached to this group yet. Pick one above.":
+    "Belum ada skill terpasang di grup ini. Pilih satu di atas.",
+  "This group chat has no skills attached yet — click the button above to import from the Skill library.":
+    "Grup chat ini belum punya skill terpasang — klik tombol di atas untuk impor dari pustaka Skill.",
+  "Group Knowledge, Skills & Roles": "Pengetahuan, Skill & Peran Grup",
+  "Group chat knowledge base, skills & roles": "Basis pengetahuan, skill & peran grup chat",
+  "Member Roles": "Peran Anggota",
+  "Member roles": "Peran anggota",
+  "Ask the group (⌘/Ctrl + Enter to send, @member or @Muse)…":
+    "Tanya grup (⌘/Ctrl + Enter untuk kirim, @anggota atau @Muse)…",
+  "Ask a group chat question (⌘/Ctrl + Enter to send, supports @member or @Muse)…":
+    "Tulis pertanyaan grup chat (⌘/Ctrl + Enter untuk kirim, mendukung @anggota atau @Muse)…",
+  "Queued…": "Antre…",
+  "Sending…": "Mengirim…",
+  "Generating…": "Menghasilkan…",
+  "Failed": "Gagal",
+  "Waiting for reply…": "Menunggu balasan…",
+  "No description": "Tanpa deskripsi",
+
+  // Skills & plugins
+  "Skills": "Skill",
+  "Plugins": "Plugin",
+  "Extensions": "Ekstensi",
+  "Skills Library": "Pustaka Skill",
+  "Skill Library (SKILL.md Compatible)": "Pustaka Skill (Kompatibel SKILL.md)",
+  "Muse Plugins": "Plugin Muse",
+  "Muse plugin manager": "Pengelola plugin Muse",
+  "Install Custom Plugin": "Pasang Plugin Kustom",
+  "Install custom plugin": "Pasang plugin kustom",
+  "Install Plugin JSON": "Pasang JSON Plugin",
+  "Import Plugin File": "Impor File Plugin",
+  "Import SKILL.md": "Impor SKILL.md",
+  "Import .md": "Impor .md",
+  "Scan Folder": "Pindai Folder",
+  "Scan Local Folder": "Pindai Folder Lokal",
+  "Cross-Account Sync": "Sinkron Antar-Akun",
+  "Skill & MCP Sync": "Sinkron Skill & MCP",
+  "Audit Active Account": "Inventaris Akun Aktif",
+  "From Plugin": "Dari Plugin",
+  "Included with plugin": "Termasuk plugin",
+  "Built-in Presets:": "Preset Bawaan:",
+  "Built-in presets:": "Preset bawaan:",
+  "Directory:": "Direktori:",
+  "No matching skills.": "Tidak ada skill yang cocok.",
+  "Built-in": "Bawaan",
+  "Custom": "Kustom",
+  "Edit Skill": "Ubah Skill",
+  "New Custom Skill": "Skill Kustom Baru",
+  "Skill Name": "Nama Skill",
+  "Skill name": "Nama skill",
+  "Slash Trigger (/slug)": "Pemicu Slash (/slug)",
+  "Slash trigger (/slug)": "Pemicu slash (/slug)",
+  "Category": "Kategori",
+  "Scope": "Cakupan",
+  "Global (Muse + Group Chat)": "Global (Chat Muse + Grup Chat)",
+  "Global (Muse chats + group chats)": "Global (chat Muse + grup chat)",
+  "Muse Chat Only": "Chat Muse Saja",
+  "Muse chats only": "Chat Muse saja",
+  "Group Chat Only": "Grup Chat Saja",
+  "Group chats only": "Grup chat saja",
+  "Short Description": "Deskripsi Singkat",
+  "Short description": "Deskripsi singkat",
+  "Save Skill": "Simpan Skill",
+  "Install Custom Muse Plugin (JSON Manifest)": "Pasang Plugin Muse Kustom (Manifest JSON)",
+  "Install a custom Muse plugin (JSON manifest)": "Pasang plugin Muse kustom (manifest JSON)",
+  "Fill Example Plugin": "Isi Contoh Plugin",
+  "Insert sample plugin": "Masukkan contoh plugin",
+  "Validate & Install": "Validasi & Pasang",
+  "Validate & install": "Validasi & pasang",
+  "Export SKILL.md": "Ekspor SKILL.md",
+  "Export Plugin JSON": "Ekspor JSON Plugin",
+  "Export plugin JSON": "Ekspor JSON plugin",
+  "Uninstall Plugin": "Copot Plugin",
+  "Uninstall plugin": "Copot plugin",
+  "Custom CSS Injected into Muse Pages": "CSS Kustom Disuntikkan ke Halaman Muse",
+  "Custom CSS injected into Muse pages": "CSS kustom disuntikkan ke halaman Muse",
+  "Search skills by name / slug / category…": "Cari skill berdasarkan nama / slug / kategori…",
+  "Search by skill name / slug / category…": "Cari berdasarkan nama skill / slug / kategori…",
+  "Tips": "Tips",
+  "Quick Actions": "Aksi Cepat",
+
+  // Backup & sync
+  "Encrypted Backup & Cloud Sync": "Backup Terenkripsi & Sinkron Cloud",
+  "Encrypted backup & cloud sync": "Backup terenkripsi & sinkron cloud",
+  "Encrypted Backup & Cross-Device Sync": "Backup Terenkripsi & Sinkron Antar-Perangkat",
+  "All account cookies, proxies, group chats, skills, and plugins are encrypted locally with AES-256-GCM.":
+    "Semua cookie akun, proxy, grup chat, skill, dan plugin dienkripsi lokal dengan AES-256-GCM.",
+  "All account cookies, proxy settings, group chat history, and Skills/plugins are protected with local AES-256-GCM end-to-end encryption.":
+    "Semua cookie akun, pengaturan proxy, riwayat grup chat, dan Skill/plugin dilindungi enkripsi ujung-ke-ujung AES-256-GCM lokal.",
+  "Passphrase is used locally for PBKDF2-SHA256 key derivation and never uploaded. Imports merge incrementally.":
+    "Kata sandi hanya dipakai lokal untuk derivasi kunci PBKDF2-SHA256 dan tidak pernah diunggah. Impor menggabung bertahap.",
+  "The passphrase is only used locally for PBKDF2-SHA256 key derivation and encryption — it is never uploaded. Import merges incrementally and never overwrites existing local data.":
+    "Kata sandi hanya dipakai lokal untuk derivasi kunci PBKDF2-SHA256 dan enkripsi — tidak pernah diunggah. Impor menggabung bertahap dan tidak menimpa data lokal yang ada.",
+  "Encryption / Decryption Passphrase (min 4 chars)": "Kata Sandi Enkripsi / Dekripsi (min 4 karakter)",
+  "Encryption / decryption passphrase (at least 4 characters)":
+    "Kata sandi enkripsi / dekripsi (minimal 4 karakter)",
+  "Enter custom passphrase…": "Masukkan kata sandi kustom…",
+  "Enter a custom passphrase…": "Masukkan kata sandi kustom…",
+  "Local Encrypted Backup (.musebackup)": "Backup Terenkripsi Lokal (.musebackup)",
+  "Local encrypted backup file (.musebackup)": "File backup terenkripsi lokal (.musebackup)",
+  "Export Encrypted Backup": "Ekspor Backup Terenkripsi",
+  "Export encrypted backup": "Ekspor backup terenkripsi",
+  "Import Encrypted Backup": "Impor Backup Terenkripsi",
+  "Import & Merge": "Impor & Gabung",
+  "Import & merge incrementally": "Impor & gabung bertahap",
+  "Plain cookies backup (JSON)": "Backup cookie polos (JSON)",
+  "Export all cookies": "Ekspor semua cookie",
+  "Import backup": "Impor backup",
+  "WebDAV E2EE Cloud Sync": "Sinkron Cloud WebDAV E2EE",
+  "WebDAV end-to-end encrypted cloud sync": "Sinkron cloud WebDAV terenkripsi ujung-ke-ujung",
+  "Compatible with Nextcloud, Jianguoyun, AList/OpenList, and NAS WebDAV (HTTPS required for public endpoints).":
+    "Kompatibel dengan WebDAV Nextcloud, Jianguoyun, AList/OpenList, dan NAS (HTTPS wajib untuk endpoint publik).",
+  "Compatible with standard WebDAV services such as Nutstore, Nextcloud, AList / OpenList, and NAS (HTTPS required on public networks, HTTP allowed on LAN).":
+    "Kompatibel dengan layanan WebDAV standar seperti Nutstore, Nextcloud, AList / OpenList, dan NAS (HTTPS wajib di jaringan publik, HTTP boleh di LAN).",
+  "WebDAV Directory URL": "URL Direktori WebDAV",
+  "WebDAV directory URL": "URL direktori WebDAV",
+  "Username": "Nama pengguna",
+  "App Password": "Kata Sandi Aplikasi",
+  "App password": "Kata sandi aplikasi",
+  "Sync Filename": "Nama File Sinkron",
+  "Sync file name": "Nama file sinkron",
+  "Encrypt & Upload": "Enkripsi & Unggah",
+  "Encrypt & upload": "Enkripsi & unggah",
+  "Pull & Merge": "Tarik & Gabung",
+  "Pull & merge": "Tarik & gabung",
+  "Migrate from Legacy Chrome Extension": "Migrasi dari Ekstensi Chrome Lama",
+  "Migrate from the legacy Chrome extension": "Migrasi dari ekstensi Chrome lama",
+  "Import Legacy JSON": "Impor JSON Lama",
+  "Import legacy extension JSON": "Impor JSON ekstensi lama",
+  "Sign In or Import Muse Account": "Login atau Impor Akun Muse",
+  "Migrate Legacy Backup": "Migrasi Backup Lama",
+
+  // Phone Link / relay
+  "Mobile Relay · Muse Relay": "Phone Link · Muse Relay",
+  "Phone Link · Muse Relay": "Phone Link · Muse Relay",
+  "Mobile Relay (Muse Relay)": "Phone Link (Muse Relay)",
+  "Not enabled": "Belum aktif",
+  "Starting LAN relay server…": "Menyalakan server relay LAN…",
+  "Starting LAN service…": "Menyalakan layanan LAN…",
+  "Enable Mobile Remote Connection": "Aktifkan Koneksi Jarak Jauh HP",
+  "Enable remote connection from your phone": "Aktifkan koneksi jarak jauh dari HP",
+  "Scan the QR code on your phone to control all desktop Muse accounts and group chats over E2EE.":
+    "Scan kode QR pakai HP untuk mengontrol semua akun Muse dan grup chat desktop lewat E2EE.",
+  "While the computer stays on, scan the QR code with your phone browser to control all Muse accounts and group chats like an app":
+    "Selama komputer menyala, scan kode QR pakai browser HP untuk mengontrol semua akun Muse dan grup chat seperti aplikasi",
+  "LAN / Tailscale Direct": "Langsung LAN / Tailscale",
+  "LAN / Tailscale direct": "Langsung LAN / Tailscale",
+  "Public E2EE Relay (4G/5G)": "Relay E2EE Publik (4G/5G)",
+  "Public encrypted relay (4G/5G)": "Relay terenkripsi publik (4G/5G)",
+  "Scan with phone camera (Add to Home Screen for PWA)":
+    "Scan pakai kamera HP (Tambah ke Layar Utama untuk PWA)",
+  "Scan with your phone camera to use (can be added to the Home Screen)":
+    "Scan pakai kamera HP untuk memakai (bisa ditambah ke Layar Utama)",
+  "Copy Pairing URL": "Salin URL Pairing",
+  "Copy pairing link": "Salin tautan pairing",
+  "Preview in Browser": "Pratinjau di Browser",
+  "Preview in this computer's browser": "Pratinjau di browser komputer ini",
+  "Enable the toggle above to generate a LAN / Tailscale pairing QR code.":
+    "Aktifkan tombol di atas untuk membuat kode QR pairing LAN / Tailscale.",
+  "After clicking “Enable now” above, a LAN / Tailscale QR pairing code will be generated automatically.":
+    "Setelah klik “Aktifkan sekarang” di atas, kode QR pairing LAN / Tailscale akan dibuat otomatis.",
+  "Listen Port": "Port Dengar",
+  "Listen port": "Port dengar",
+  "Apply Port": "Terapkan Port",
+  "Apply port": "Terapkan port",
+  "Phone and computer must be on the same Wi-Fi or Tailscale network":
+    "HP dan komputer harus di Wi-Fi atau jaringan Tailscale yang sama",
+  "Your phone must be on the same Wi-Fi or Tailscale virtual LAN as your computer":
+    "HP kamu harus di Wi-Fi atau LAN virtual Tailscale yang sama dengan komputer",
+  "Cloudflare Worker Relay URL (AES-256-GCM E2EE; server never sees plaintext)":
+    "URL Relay Cloudflare Worker (E2EE AES-256-GCM; server tidak pernah melihat teks asli)",
+  "Cloudflare Worker relay address (AES-256-GCM end-to-end encryption — the server cannot see plaintext)":
+    "Alamat relay Cloudflare Worker (enkripsi ujung-ke-ujung AES-256-GCM — server tidak bisa melihat teks asli)",
+  "Save & Connect": "Simpan & Hubungkan",
+  "Save & connect": "Simpan & hubungkan",
+  "View 1-min Deploy Guide": "Lihat Panduan Deploy 1 Menit",
+  "See the 1-minute deploy guide": "Lihat panduan deploy 1 menit",
+  "Diagnose": "Diagnosis",
+  "Diagnose now": "Diagnosis sekarang",
+  "Cause:": "Penyebab:",
+  "Fix:": "Perbaikan:",
+  "Copy Command": "Salin Perintah",
+  "Copy command": "Salin perintah",
+  "4G / 5G Public E2EE Pairing QR": "QR Pairing E2EE Publik 4G / 5G",
+  "4G / 5G public end-to-end encrypted pairing code": "Kode pairing terenkripsi ujung-ke-ujung publik 4G / 5G",
+  "Encryption keys stay only in the QR code and your devices; relay only forwards ciphertext.":
+    "Kunci enkripsi hanya ada di kode QR dan perangkatmu; relay hanya meneruskan teks sandi.",
+  "Encryption keys are stored only in the QR code and on local devices; the relay server only forwards ciphertext.":
+    "Kunci enkripsi hanya disimpan di kode QR dan perangkat lokal; server relay hanya meneruskan teks sandi.",
+  "Copy Public Pairing URL": "Salin URL Pairing Publik",
+  "Copy public pairing link": "Salin tautan pairing publik",
+  "Enter your Cloudflare Worker URL and enable relay to generate the public E2EE QR code.":
+    "Masukkan URL Cloudflare Worker dan aktifkan relay untuk membuat kode QR E2EE publik.",
+  "Reset Pairing Secret": "Reset Kunci Pairing",
+  "Reset pairing key": "Reset kunci pairing",
+  "Immediately revoke old QR codes and paired phones": "Segera cabut kode QR lama dan HP terpairing",
+  "Immediately invalidate the old QR code and paired phones":
+    "Segera batalkan kode QR lama dan HP terpairing",
+  "Running · Click to stop": "Berjalan · Klik untuk berhenti",
+  "Enabled · Click to disable": "Aktif · Klik untuk nonaktifkan",
+  "Enable Now": "Aktifkan Sekarang",
+  "Enable now": "Aktifkan sekarang",
+  "Testing…": "Menguji…",
+  "Test Relay": "Tes Relay",
+  "Test relay": "Tes relay",
+  "Recheck": "Cek Ulang",
+  "Connecting to public relay…": "Menghubungkan ke relay publik…",
+  "Connecting to the public relay…": "Menghubungkan ke relay publik…",
+  "Relay URL not configured": "URL relay belum diatur",
+  "No relay address entered": "Alamat relay belum dimasukkan",
+  "Stopped": "Berhenti",
+  "Running": "Berjalan",
+  "Failed to generate QR code": "Gagal membuat kode QR",
+
+  // Downloads & update modal
+  "No downloads yet": "Belum ada unduhan",
+  "No download history": "Tidak ada riwayat unduhan",
+  "Downloads · Saved to Downloads folder": "Unduhan · Tersimpan di folder Unduhan",
+  "Download manager · Saved to the “Downloads” folder": "Pengelola unduhan · Tersimpan di folder “Unduhan”",
+  "Clear Finished": "Bersihkan yang Selesai",
+  "Clear finished": "Bersihkan yang selesai",
+  "Open Downloads Folder": "Buka Folder Unduhan",
+  "Open downloads folder": "Buka folder unduhan",
+  "View downloads & files": "Lihat unduhan & file",
+  "View download progress and files": "Lihat progres unduhan dan file",
+  "View recent downloads": "Lihat unduhan terakhir",
+  "View recently downloaded files": "Lihat file yang baru diunduh",
+  "Software Update · Muse Switcher": "Update Perangkat Lunak · Muse Switcher",
+  "Software update · Muse Switcher": "Update perangkat lunak · Muse Switcher",
+  "⚠️ Auto-update failed (not restarted)": "⚠️ Update otomatis gagal (tidak restart)",
+  "Open GitHub": "Buka GitHub",
+  "Go to GitHub": "Ke GitHub",
+  "Later": "Nanti",
+  "Got It": "Mengerti",
+  "Got it": "Mengerti",
+  "Retry Auto-Update": "Coba Lagi Update Otomatis",
+  "Retry auto-update": "Coba lagi update otomatis",
+  "Update & Restart Now": "Update & Restart Sekarang",
+  "Update automatically & restart now": "Update otomatis & restart sekarang",
+  "Network interrupted; download incomplete": "Jaringan terputus; unduhan tidak selesai",
+  "Network connection interrupted, download incomplete": "Koneksi jaringan terputus, unduhan tidak selesai",
+  "Checking for updates…": "Mengecek update…",
+  "Auto-updating…": "Update otomatis…",
+
+  // Common buttons & dialog labels
+  "Cancel": "Batal",
+  "Confirm": "Konfirmasi",
+  "Save": "Simpan",
+  "Close": "Tutup",
+  "Delete": "Hapus",
+  "Edit": "Ubah",
+  "New": "Baru",
+  "Import": "Impor",
+  "Clear": "Bersihkan",
+  "Send": "Kirim",
+  "Retry": "Coba Lagi",
+  "Copy": "Salin",
+  "Remove": "Hapus",
+  "Done": "Selesai",
+  "Add Prompt": "Tambah Prompt",
+  "Edit Prompt Name": "Ubah Nama Prompt",
+  "Edit prompt name": "Ubah nama prompt",
+  "New Prompt Name": "Nama Prompt Baru",
+  "New prompt name": "Nama prompt baru",
+  "Prompt Content (click pill to insert, Shift+Click to send immediately)":
+    "Isi Prompt (klik pil untuk sisipkan, Shift+Klik untuk kirim langsung)",
+  "Prompt content (click the pill to insert into the Muse input box, Shift+Click to send directly)":
+    "Isi prompt (klik pil untuk sisipkan ke kotak ketik Muse, Shift+Klik untuk kirim langsung)",
+  "No quick prompts yet. Add one below.": "Belum ada prompt cepat. Tambah satu di bawah.",
+  "No quick prompts yet — add one below.": "Belum ada prompt cepat — tambah satu di bawah.",
+  "Insert into active Muse composer": "Sisipkan ke kotak ketik Muse aktif",
+  "Insert into the current Muse chat box": "Sisipkan ke kotak chat Muse saat ini",
+  "Reveal in Explorer": "Tampilkan di Explorer",
+  "Reveal in Finder": "Tampilkan di Finder",
+  "Unknown error": "Kesalahan tidak diketahui",
+  "Cancelled": "Dibatalkan",
+  "Preparing…": "Menyiapkan…",
+  "Error": "Kesalahan",
+  "Signed in · Syncing email & quota…": "Sudah login · Menyinkronkan email & kuota…",
+  "Signed in (click mail icon to detect email)": "Sudah login (klik ikon email untuk deteksi email)",
+  "Account not found": "Akun tidak ditemukan",
+  "Account view unavailable": "Tampilan akun tidak tersedia",
+  "Account container not ready": "Kontainer akun belum siap",
+  "Missing target account ID": "ID akun tujuan hilang",
+  "No Muse account selected": "Tidak ada akun Muse terpilih",
+  "Select and open a Muse account first": "Pilih dan buka akun Muse dulu",
+  "Injection failed": "Suntikan gagal",
+  "Port must be between 1024 and 65535": "Port harus antara 1024 dan 65535",
+  "Enter a relay URL first": "Masukkan URL relay dulu",
+  "Connectivity check failed": "Cek konektivitas gagal",
+  "Copied fix command to clipboard": "Perintah perbaikan tersalin ke clipboard",
+  "Fix command copied to clipboard": "Perintah perbaikan tersalin ke clipboard",
+  "Copied LAN pairing URL": "URL pairing LAN tersalin",
+  "LAN pairing link copied": "Tautan pairing LAN tersalin",
+  "Copied public E2EE pairing URL": "URL pairing E2EE publik tersalin",
+  "Public encrypted pairing link copied": "Tautan pairing terenkripsi publik tersalin",
+  "Testing latency…": "Menguji latensi…",
+  "External agent added": "Agent eksternal ditambahkan",
+  "Group knowledge & skills saved": "Pengetahuan & skill grup tersimpan",
+  "Skill saved": "Skill tersimpan",
+  "Muse account deleted": "Akun Muse dihapus",
+  "Quick prompt deleted": "Prompt cepat dihapus",
+  "Opened Meta Account Center (email will sync automatically)":
+    "Pusat Akun Meta dibuka (email akan sinkron otomatis)",
+  "Pairing secret reset — re-scan QR on previously paired devices":
+    "Kunci pairing direset — scan ulang QR di perangkat yang sudah terpairing",
+  "Pinned to shared context": "Disematkan ke konteks bersama",
+  "Site adapter overrides updated": "Override adapter situs diperbarui",
+  "Restored default Muse site adapter rules": "Aturan adapter situs Muse default dipulihkan",
+  "Synced current account quota, avatar & status": "Kuota, avatar & status akun saat ini tersinkron",
+  "Syncing quota, email & status across all accounts…": "Menyinkronkan kuota, email & status semua akun…",
+  "Copied current Muse page URL": "URL halaman Muse saat ini tersalin",
+  "Deleted account and its isolated data directory": "Akun dan direktori data terisolasinya dihapus",
+  "No valid JSON array found": "Array JSON valid tidak ditemukan",
+  "No valid Skill/MCP JSON array found in latest reply.":
+    "Array JSON Skill/MCP valid tidak ditemukan di balasan terakhir.",
+  "Parse & Import": "Urai & Impor",
+  "Paste JSON code block returned by Muse…": "Tempel blok kode JSON dari Muse…",
+  "Audit prompt sent. Click 'Import Latest Reply' once Muse finishes.":
+    "Prompt inventaris terkirim. Klik 'Impor Balasan Terakhir' setelah Muse selesai.",
+  "Could not read latest reply. You can paste JSON manually.":
+    "Tidak bisa membaca balasan terakhir. Kamu bisa tempel JSON manual.",
+  "Failed to send audit prompt": "Gagal mengirim prompt inventaris",
+  "Failed to fill sync prompt": "Gagal mengisi prompt sinkron",
+  "Privacy PIN lock disabled": "Kunci PIN privasi dimatikan",
+  "Privacy PIN saved": "PIN privasi tersimpan",
+  "Enter 4–8 digit PIN": "Masukkan PIN 4–8 digit",
+  "Enter a 4–8 digit numeric PIN": "Masukkan PIN angka 4–8 digit",
+  "Confirm PIN": "Konfirmasi PIN",
+  "Save PIN": "Simpan PIN",
+  "PIN codes do not match": "Kode PIN tidak cocok",
+  "Scanning warm accounts for scheduled tasks…": "Memindai akun aktif untuk tugas terjadwal…",
+  "No idle background WebViews to free": "Tidak ada WebView latar diam untuk dibebaskan",
+  "Export every account's name and cookies to a single plain JSON file, or restore accounts from such a file. Unlike the encrypted backup above, this file is not protected by a passphrase — treat it like a password and do not share it.": "Ekspor nama dan cookie semua akun ke satu file JSON polos, atau pulihkan akun dari file seperti itu. Berbeda dengan backup terenkripsi di atas, file ini tidak dilindungi kata sandi — perlakukan seperti kata sandi dan jangan dibagikan.",
+  "There is no global switch. Open an account's Configure dialog and choose Off, Filtered or Full for that account only; its card then shows the mode badge, and the account is watched in the background even if you never open its chat. Only exact one-time “Allow”/“Approve” buttons on standard tool-approval cards are clicked, and “Always allow” is never clicked in either mode. Filtered keeps payment/purchase, sending email or messages to people, pure deletes, password/credential/security changes and anything ambiguous manual, while publish/post/upload/schedule cards pass. Full allows every standard one-time Allow card, including payment, deletes and passwords. The setting is local to this device and is not included in cookie backups or sync.": "Tidak ada sakelar global. Buka dialog Atur akun dan pilih Mati, Terfilter, atau Penuh hanya untuk akun itu; kartunya lalu menampilkan badge mode, dan akun diawasi di latar walau chat-nya tidak pernah kamu buka. Hanya tombol “Allow”/“Approve” sekali pakai yang persis pada kartu persetujuan tool standar yang diklik, dan “Always allow” tidak pernah diklik di mode mana pun. Terfilter membuat pembayaran/pembelian, pengiriman email atau pesan ke orang, hapus murni, perubahan kata sandi/kredensial/keamanan, dan apa pun yang ambigu tetap manual, sementara kartu publish/post/upload/jadwal lolos. Penuh mengizinkan semua kartu Allow sekali pakai standar, termasuk pembayaran, hapus, dan kata sandi. Pengaturan ini lokal di perangkat ini dan tidak termasuk dalam backup cookie atau sinkron.",
+  "Off by default. The account is watched in the background even if you never open its chat. “Always allow” (permanent permission) is never clicked in either mode. Local to this device; not in backups or sync. Importing cookies or clearing the session turns it back off.": "Mati secara default. Akun diawasi di latar walau chat-nya tidak pernah kamu buka. “Always allow” (izin permanen) tidak pernah diklik di mode mana pun. Lokal di perangkat ini; tidak ada di backup atau sinkron. Impor cookie atau membersihkan sesi mematikannya lagi.",
+  "Ordinary tool approvals are clicked automatically, including publish/post/upload/schedule-content cards. Payment/purchase, sending email or messages to people, pure deletes, password/credential/security changes and anything ambiguous stay manual. Detection is text-based and cannot be perfect.": "Persetujuan tool biasa diklik otomatis, termasuk kartu publish/post/upload/jadwal konten. Pembayaran/pembelian, pengiriman email atau pesan ke orang, hapus murni, perubahan kata sandi/kredensial/keamanan, dan apa pun yang ambigu tetap manual. Deteksi berbasis teks dan tidak bisa sempurna.",
+  "Warning: EVERY standard one-time “Allow”/“Approve” card is clicked automatically, whatever the task — including payments, deleting data and password/credential use. Nothing waits for you except “Always allow”, which is still never clicked. Only choose this for an account where you fully accept that.": "Peringatan: SEMUA kartu “Allow”/“Approve” sekali pakai standar diklik otomatis, apa pun tugasnya — termasuk pembayaran, menghapus data, dan pemakaian kata sandi/kredensial. Tidak ada yang menunggu kamu kecuali “Always allow”, yang tetap tidak pernah diklik. Pilih ini hanya untuk akun yang risikonya benar-benar kamu terima.",
+  "Select a": "Pilih",
+  "file exported by the legacy extension to migrate all accounts and sign-in state into isolated desktop containers in one click.": "yang diekspor ekstensi lama untuk migrasi semua akun dan status login ke kontainer desktop terisolasi sekali klik.",
+};
+
+const ID_REGEX_RULES: Array<[RegExp, string]> = [
+  [/^Current version v([\d.]+)$/, "Versi saat ini v$1"],
+  [/^Current v([\d.]+)$/, "Saat ini v$1"],
+  [/^Latest v([\d.]+)$/, "Terbaru v$1"],
+  [/^New version v([\d.]+)$/, "Versi baru v$1"],
+  [/^New v([\d.]+)$/, "Baru v$1"],
+  [/^Updating (\d+)%$/, "Memperbarui $1%"],
+  [/^Installer ~(.+)$/, "Penginstal ~$1"],
+  [/^You're up to date \(v([\d.]+)\)$/, "Sudah versi terbaru (v$1)"],
+  [/^New version v([\d.]+) available$/, "Versi baru v$1 tersedia"],
+  [/^Updating to v([\d.]+), app will restart automatically…$/,
+    "Memperbarui ke v$1, aplikasi akan restart otomatis…"],
+  [/^Update check failed: (.+)$/, "Cek update gagal: $1"],
+  [/^(\d+) accounts · (\d+) warm$/, "$1 akun · $2 aktif"],
+  [/^(\d+) accounts$/, "$1 akun"],
+  [/^(\d+) account\(s\) awaiting approval$/, "$1 akun menunggu persetujuan"],
+  [/^(\d+) account\(s\) awaiting approval: (.+)$/, "$1 akun menunggu persetujuan: $2"],
+  [/^(\d+) accounts awaiting confirmation — expand the sidebar to review$/,
+    "$1 akun menunggu konfirmasi — buka sidebar untuk meninjau"],
+  [/^(\d+) account\(s\) currently marked \((\d+) Filtered, (\d+) Full\)\.$/,
+    "$1 akun saat ini ditandai ($2 Terfilter, $3 Penuh)."],
+  [/^Recent auto-approvals: (.+)$/, "Auto-approve terakhir: $1"],
+  [/^Proxy saved · (.+)$/, "Proxy tersimpan · $1"],
+  [/^Proxy applying… · (.+)$/, "Proxy menerapkan… · $1"],
+  [/^Proxy on · (.+)$/, "Proxy terpasang · $1"],
+  [/^Proxy active · (.+)$/, "Proxy aktif · $1"],
+  [/^Proxy NOT in effect · (.+)$/, "Proxy TIDAK berlaku · $1"],
+  [/^Proxy error · (.+)$/, "Proxy error · $1"],
+  [/^Auto-approve FULL: (.+)$/, "Auto-approve PENUH: $1"],
+  [/^Auto-approve Filtered: (.+)$/, "Auto-approve Terfilter: $1"],
+  [/^(\d+)d left$/, "sisa $1 hari"],
+  [/^(\d+)h left$/, "sisa $1 jam"],
+  [/^(\d+)% used$/, "terpakai $1%"],
+  [/^·\s*(\d+)% used$/, "· terpakai $1%"],
+  [/^(\d+)% used \((.+) left\)$/, "terpakai $1% (sisa $2)"],
+  [/^Free (\d+)%$/, "Gratis $1%"],
+  [/^Pro (\d+)%$/, "Pro $1%"],
+  [/^Basic (\d+)%$/, "Dasar $1%"],
+  [/^Team (\d+)%$/, "Tim $1%"],
+  [/^Extra (\d+)%$/, "Ekstra $1%"],
+  [/^Base full · Extra (\d+)%$/, "Kuota dasar penuh · Ekstra $1%"],
+  [/^Weekly reset: (.+)$/, "Reset mingguan: $1"],
+  [/^(\d+) members$/, "$1 anggota"],
+  [/^(\d+) hops$/, "$1 operan"],
+  [/^(\d+) messages · (.+)$/, "$1 pesan · $2"],
+  [/^(\d+) skills enabled$/, "$1 skill aktif"],
+  [/^(\d+) groups · (\d+) external$/, "$1 grup · $2 eksternal"],
+  [/^Knowledge & Skills \((\d+)\)$/, "Pengetahuan & Skill ($1)"],
+  [/^Group Skills \((\d+)\)$/, "Skill Grup ($1)"],
+  [/^Configure Plugin: (.+)$/, "Atur Plugin: $1"],
+  [/^Auto-route: (.+)$/, "Pilih otomatis: $1"],
+  [/^● LAN Relay Running \(Port (\d+)\)$/, "● Relay LAN Berjalan (Port $1)"],
+  [/^● LAN service running \(port (\d+)\)$/, "● Layanan LAN berjalan (port $1)"],
+  [/^● Public encrypted relay connected · (\d+) phones online$/,
+    "● Relay terenkripsi publik terhubung · $1 HP online"],
+  [/^● Public E2EE Relay Connected$/, "● Relay E2EE Publik Terhubung"],
+  [/^Every (\d+) minutes$/, "Setiap $1 menit"],
+  [/^Expand \/ collapse sidebar \((.+)\)$/, "Buka / tutup sidebar ($1)"],
+  [/^Split View \((.+)\)$/, "Tampilan Belah ($1)"],
+  [/^Synced quota & status for all (\d+) account\(s\)$/,
+    "Kuota & status semua $1 akun tersinkron"],
+  [/^Cleared session and imported (\d+) cookies for "(.+)"$/,
+    'Sesi dibersihkan dan $1 cookie diimpor untuk "$2"'],
+  [/^Deleted account "(.+)"$/, 'Akun "$1" dihapus'],
+  [/^Cleared session for "(.+)" — please sign in again$/,
+    'Sesi "$1" dibersihkan — silakan login lagi'],
+  [/^Copied (\d+) cookies \((.+)\)$/, "$1 cookie tersalin ($2)"],
+  [/^Switched to best-quota account "(.+)"$/, 'Pindah ke akun kuota terbanyak "$1"'],
+  [/^Switched to "(.+)" and inserted recent context into composer$/,
+    'Pindah ke "$1" dan konteks terakhir disisipkan ke kotak ketik'],
+  [/^Saved quick prompt "(.+)"$/, 'Prompt cepat "$1" tersimpan'],
+  [/^Exported (\d+) messages to (.+)$/, "$1 pesan diekspor ke $2"],
+  [/^Imported (\d+) SKILL\.md file\(s\)$/, "$1 file SKILL.md diimpor"],
+  [/^Exported (.+)$/, "Diekspor $1"],
+  [/^Attached "(.+)" to group "(.+)"$/, '"$1" dipasang ke grup "$2"'],
+  [/^Saved plugin "(.+)" configuration$/, 'Konfigurasi plugin "$1" tersimpan'],
+  [/^Installed plugin "(.+)"$/, 'Plugin "$1" terpasang'],
+  [/^Exported plugin "(.+)"$/, 'Plugin "$1" diekspor'],
+  [/^Uninstalled plugin "(.+)"$/, 'Plugin "$1" dicopot'],
+  [/^Webhook "(.+)" succeeded$/, 'Webhook "$1" berhasil'],
+  [/^Encrypted & exported (\d+) account\(s\)$/, "$1 akun terenkripsi & diekspor"],
+  [/^Import complete: \+(\d+) account\(s\), \+(\d+) skill\(s\)$/,
+    "Impor selesai: +$1 akun, +$2 skill"],
+  [/^Migrated (\d+) Muse account\(s\) from legacy Chrome extension$/,
+    "$1 akun Muse dimigrasi dari ekstensi Chrome lama"],
+  [/^Encrypted & uploaded (\d+) account\(s\) to WebDAV$/,
+    "$1 akun terenkripsi & diunggah ke WebDAV"],
+  [/^WebDAV pull complete: \+(\d+) account\(s\)$/, "Tarik WebDAV selesai: +$1 akun"],
+  [/^Loading isolated Muse workspace for "(.+)"…$/,
+    'Memuat ruang kerja Muse terisolasi untuk "$1"…'],
+  [/^Loading the dedicated Muse session container for “(.+)”…$/,
+    "Memuat kontainer sesi Muse khusus untuk “$1”…"],
+  [/^"(.+)" awaiting approval$/, '"$1" menunggu persetujuan'],
+  [/^Freed (\d+) background WebView\(s\)$/, "$1 WebView latar dibebaskan"],
+  [/^Sent "(.+)" to both split panes$/, '"$1" terkirim ke dua panel belah'],
+  [/^Sent "(.+)"$/, '"$1" terkirim'],
+  [/^Inserted "(.+)" into both split panes$/, '"$1" disisipkan ke dua panel belah'],
+  [/^Inserted skill "(.+)" into both split panes$/, 'Skill "$1" disisipkan ke dua panel belah'],
+  [/^Inserted skill "(.+)" into composer$/, 'Skill "$1" disisipkan ke kotak ketik'],
+  [/^Inserted "(.+)" into composer$/, '"$1" disisipkan ke kotak ketik'],
+  [/^Inserted '(.+)'$/, "'$1' disisipkan"],
+  [/^Filled (\d+) capabilities into target account composer$/,
+    "$1 kemampuan diisi ke kotak ketik akun tujuan"],
+  [/^Filled '(.+)' sync prompt into target account$/,
+    "Prompt sinkron '$1' diisi ke akun tujuan"],
+  [/^Imported (\d+) capabilities from (.+)$/, "$1 kemampuan diimpor dari $2"],
+  [/^Imported (\d+) shared capabilities$/, "$1 kemampuan bersama diimpor"],
+  [/^Synced to (\d+)$/, "Tersinkron ke $1"],
+  [/^(\d+) pending$/, "$1 menunggu"],
+  [/^Save applies immediately — the account reloads through the new proxy.*Windows note:.*$/, "Simpan langsung berlaku — akun dimuat ulang lewat proxy baru (login tetap, popup ditutup), tanpa restart aplikasi, dan badge-nya menampilkan IP keluar terverifikasi. Proxy mati menampilkan error, bukan diam-diam memakai IP aslimu. Catatan Windows: WebView2 tidak bisa mengirim nama pengguna/kata sandi proxy, jadi proxy terautentikasi akan gagal di tampilan akun walau Tes koneksi (yang memakai kredensial) bilang terjangkau — pakai proxy whitelist IP atau tanpa auth di Windows."],
+  [/^Save applies immediately — the account reloads through the new proxy.*$/, "Simpan langsung berlaku — akun dimuat ulang lewat proxy baru (login tetap, popup ditutup), tanpa restart aplikasi, dan badge-nya menampilkan IP keluar terverifikasi. Proxy mati menampilkan error, bukan diam-diam memakai IP aslimu."],
+];
+
+export function translateEnToId(raw: string): string {
+  if (!raw) return raw;
+  // Hardcoded Chinese strings first go through the zh -> en pass.
+  const en = /[\u4e00-\u9fff]/.test(raw) ? translateZhToEn(raw) : raw;
+  const trimmed = en.trim();
+  if (!trimmed) return en;
+  const exact = ID_PHRASES[trimmed];
+  if (exact) return en.replace(trimmed, exact);
+  for (const [pattern, replacement] of ID_REGEX_RULES) {
+    if (pattern.test(trimmed)) {
+      return en.replace(trimmed, trimmed.replace(pattern, replacement));
+    }
+  }
+  return en;
+}
+
+export type DomLang = "en-US" | "id-ID";
+
+export function translateForDomLang(raw: string, lang: DomLang): string {
+  return lang === "id-ID" ? translateEnToId(raw) : translateZhToEn(raw);
+}
+
+export function pickLocalizedReleaseNotes(
+  raw: string,
+  lang: "zh-CN" | "en-US" | "id-ID"
+): string {
   const text = (raw || "").trim();
   if (!text) return "";
   const enMatch = text.match(/(?:^|\n)#{1,3}\s*English\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
   const zhMatch = text.match(/(?:^|\n)#{1,3}\s*中文\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/);
-  if (lang === "en-US" && enMatch?.[1]?.trim()) return enMatch[1].trim();
+  const idMatch = text.match(
+    /(?:^|\n)#{1,3}\s*(?:Bahasa Indonesia|Indonesia)\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i
+  );
+  if (lang === "id-ID" && idMatch?.[1]?.trim()) return idMatch[1].trim();
+  // Indonesian falls back to the English section (same rule as bi()).
+  if ((lang === "en-US" || lang === "id-ID") && enMatch?.[1]?.trim()) return enMatch[1].trim();
   if (lang === "zh-CN" && zhMatch?.[1]?.trim()) return zhMatch[1].trim();
   return text;
 }
 
-export function applyEnglishDomPass(root: HTMLElement): void {
+export function applyDomI18nPass(root: HTMLElement, lang: DomLang): void {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let node: Node | null = walker.nextNode();
   while (node) {
     const parent = node.parentElement;
     if (parent && !SKIP_TAGS.has(parent.tagName) && !parent.closest('[data-no-i18n="1"]')) {
       const val = node.nodeValue;
-      if (val && /[\u4e00-\u9fff]/.test(val)) {
-        const next = translateZhToEn(val);
+      // English pass only needs to touch Chinese text; the Indonesian pass
+      // translates the English UI text (and any leftover Chinese via en).
+      if (val && (lang === "id-ID" ? /[A-Za-z\u4e00-\u9fff]/.test(val) : /[\u4e00-\u9fff]/.test(val))) {
+        const next = translateForDomLang(val, lang);
         if (next !== val) node.nodeValue = next;
       }
     }
     node = walker.nextNode();
   }
 
-  root.querySelectorAll<HTMLElement>("[placeholder], [title]").forEach((el) => {
+  root.querySelectorAll<HTMLElement>("[placeholder], [title], [aria-label]").forEach((el) => {
     if (el.closest('[data-no-i18n="1"]')) return;
-    const ph = el.getAttribute("placeholder");
-    if (ph && /[\u4e00-\u9fff]/.test(ph)) {
-      const next = translateZhToEn(ph);
-      if (next !== ph) el.setAttribute("placeholder", next);
-    }
-    const title = el.getAttribute("title");
-    if (title && /[\u4e00-\u9fff]/.test(title)) {
-      const next = translateZhToEn(title);
-      if (next !== title) el.setAttribute("title", next);
+    for (const attr of ["placeholder", "title", "aria-label"] as const) {
+      const val = el.getAttribute(attr);
+      if (val && (lang === "id-ID" ? /[A-Za-z\u4e00-\u9fff]/.test(val) : /[\u4e00-\u9fff]/.test(val))) {
+        const next = translateForDomLang(val, lang);
+        if (next !== val) el.setAttribute(attr, next);
+      }
     }
   });
+}
+
+export function applyEnglishDomPass(root: HTMLElement): void {
+  applyDomI18nPass(root, "en-US");
 }

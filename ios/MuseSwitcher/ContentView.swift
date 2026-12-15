@@ -17,6 +17,7 @@ import WebKit
 /// simply mirrors it. Both directions are guarded by equality checks, so
 /// syncing settles instead of looping.
 struct ContentView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     @EnvironmentObject private var store: AccountStore
     @ObservedObject private var webViewManager = WebViewManager.shared
     @State private var showAddAccount = false
@@ -127,7 +128,7 @@ struct ContentView: View {
         // the back button, and the switch pill underneath.
         .overlay(alignment: .top) {
             if keepAwake && scenePhase == .active {
-                Text("☀️ Keep-awake on — screen stays on for auto-approve")
+                Text(L("☀️ Keep-awake on — screen stays on for auto-approve"))
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -138,7 +139,7 @@ struct ContentView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 54)
                     .allowsHitTesting(false)
-                    .accessibilityLabel("Keep-awake on, screen stays on for auto-approve")
+                    .accessibilityLabel(L("Keep-awake on, screen stays on for auto-approve"))
             }
         }
         // Download banner: progress, then "Saved …" with a Share button
@@ -153,7 +154,7 @@ struct ContentView: View {
                         .lineLimit(2)
                     Spacer(minLength: 0)
                     if webViewManager.downloadedFileURL != nil {
-                        Button("Share") { showDownloadShare = true }
+                        Button(L("Share")) { showDownloadShare = true }
                             .font(.footnote.bold())
                     }
                     Button {
@@ -161,7 +162,7 @@ struct ContentView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                     }
-                    .accessibilityLabel("Dismiss")
+                    .accessibilityLabel(L("Dismiss"))
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -239,7 +240,7 @@ struct ContentView: View {
                 .id(id)
         } else if store.account(id: id) != nil {
             // Path arrived before the web view was prepared; prepare it now.
-            ProgressView("Opening account…")
+            ProgressView { Text(L("Opening account…")) }
                 .onAppear { applySelection(.account(id)) }
         } else {
             // The account was deleted while its screen was on the stack.
@@ -247,9 +248,9 @@ struct ContentView: View {
                 Image(systemName: "person.crop.circle.badge.xmark")
                     .font(.largeTitle)
                     .foregroundStyle(.secondary)
-                Text("This account no longer exists.")
+                Text(L("This account no longer exists."))
                     .foregroundStyle(.secondary)
-                Button("Back to dashboard") {
+                Button(L("Back to dashboard")) {
                     store.selectDashboard()
                 }
                 .buttonStyle(.borderedProminent)
@@ -302,6 +303,7 @@ struct ContentView: View {
 /// switcher, reload and a small menu on the right. Nothing is drawn over
 /// the page itself.
 struct AccountScreenView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     let account: MuseAccount
     let webView: WKWebView
 
@@ -330,66 +332,66 @@ struct AccountScreenView: View {
                     Button {
                         webView.reload()
                     } label: {
-                        Label("Reload", systemImage: "arrow.clockwise")
+                        Label(L("Reload"), systemImage: "arrow.clockwise")
                     }
                     Menu {
                         Button {
                             showSwitcher = true
                         } label: {
-                            Label("Switch account", systemImage: "person.2")
+                            Label(L("Switch account"), systemImage: "person.2")
                         }
                         Button {
                             QuotaService.shared.refresh(accountID: account.id, webView: webView, force: true)
                         } label: {
-                            Label("Refresh quota", systemImage: "gauge")
+                            Label(L("Refresh quota"), systemImage: "gauge")
                         }
                         Button {
                             webView.reload()
                         } label: {
-                            Label("Reload page", systemImage: "arrow.clockwise")
+                            Label(L("Reload page"), systemImage: "arrow.clockwise")
                         }
                         if autoApproveOn {
                             Button {
                                 store.setAutoApprove(id: account.id, enabled: false)
                             } label: {
-                                Label("Auto-approve \(autoApproveFull ? "Full" : "Filtered") — turn off", systemImage: "checkmark.shield.fill")
+                                Label(String(format: L("Auto-approve %@ — turn off"), L(autoApproveFull ? "Full" : "Filtered")), systemImage: "checkmark.shield.fill")
                             }
                             Button {
                                 showAutoApproveConfirmation = true
                             } label: {
-                                Label("Change auto-approve mode…", systemImage: "checkmark.shield")
+                                Label(L("Change auto-approve mode…"), systemImage: "checkmark.shield")
                             }
                         } else {
                             Button {
                                 showAutoApproveConfirmation = true
                             } label: {
-                                Label("Turn on auto-approve…", systemImage: "checkmark.shield")
+                                Label(L("Turn on auto-approve…"), systemImage: "checkmark.shield")
                             }
                         }
                         Divider()
                         Button {
                             store.selectDashboard()
                         } label: {
-                            Label("Dashboard", systemImage: "square.grid.2x2")
+                            Label(L("Dashboard"), systemImage: "square.grid.2x2")
                         }
                     } label: {
-                        Label("More actions", systemImage: "ellipsis.circle")
+                        Label(L("More actions"), systemImage: "ellipsis.circle")
                     }
                 }
             }
             .sheet(isPresented: $showSwitcher) {
                 AccountSwitcherView(currentAccountID: account.id)
             }
-            .confirmationDialog("Auto-approve for \(account.name)?", isPresented: $showAutoApproveConfirmation, titleVisibility: .visible) {
-                Button("Filtered — danger cards stay manual") {
+            .confirmationDialog(String(format: L("Auto-approve for %@?"), account.name), isPresented: $showAutoApproveConfirmation, titleVisibility: .visible) {
+                Button(L("Filtered — danger cards stay manual")) {
                     store.setAutoApprove(id: account.id, enabled: true, full: false)
                 }
-                Button("Full — allow everything", role: .destructive) {
+                Button(L("Full — allow everything"), role: .destructive) {
                     store.setAutoApprove(id: account.id, enabled: true, full: true)
                 }
-                Button("Cancel", role: .cancel) {}
+                Button(L("Cancel"), role: .cancel) {}
             } message: {
-                Text("Filtered: one-time tool “Allow” buttons for this account are clicked automatically, including publish/post/upload/schedule content. Payment/purchase, sending email or messages to people, cards whose main purpose is deleting, password/credential/security changes, “Always allow”, and anything ambiguous stay manual.\n\nFull: EVERY standard one-time “Allow”/“Approve” card is clicked automatically, whatever the task — including payment, deleting and password cards. Only “Always allow” (permanent permission) is never clicked. Full is dangerous: only choose it for an account where that is really what you want. Detection is text-based and cannot be perfect in either mode.")
+                Text(L("Filtered: one-time tool “Allow” buttons for this account are clicked automatically, including publish/post/upload/schedule content. Payment/purchase, sending email or messages to people, cards whose main purpose is deleting, password/credential/security changes, “Always allow”, and anything ambiguous stay manual.\n\nFull: EVERY standard one-time “Allow”/“Approve” card is clicked automatically, whatever the task — including payment, deleting and password cards. Only “Always allow” (permanent permission) is never clicked. Full is dangerous: only choose it for an account where that is really what you want. Detection is text-based and cannot be perfect in either mode."))
             }
             .task {
                 // Collect auto-approve clicks into the audit log while this
@@ -430,14 +432,14 @@ struct AccountScreenView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Switch account, currently \(account.name)")
-        .accessibilityHint(quotaPillText ?? "Quota not checked yet")
+        .accessibilityLabel(String(format: L("Switch account, currently %@"), account.name))
+        .accessibilityHint(quotaPillText ?? L("Quota not checked yet"))
     }
 
     private var quotaPillText: String? {
         guard let snapshot = quota.snapshots[account.id] else { return nil }
         if let remaining = snapshot.displayPlanRemainingPercent {
-            return "\(remaining)% left"
+            return String(format: L("%@%% left"), "\(remaining)")
         }
         return snapshot.planValue.isEmpty ? nil : snapshot.planValue
     }
@@ -462,6 +464,7 @@ struct AccountScreenView: View {
 /// page, the muse.ai redirect after a finished login) clears that same
 /// state.
 struct PopupWebView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     let popup: WKWebView
 
     @ObservedObject private var webViewManager = WebViewManager.shared
@@ -469,11 +472,11 @@ struct PopupWebView: View {
     var body: some View {
         NavigationStack {
             MuseWebView(webView: popup)
-                .navigationTitle(webViewManager.popupHost ?? "Sign in")
+                .navigationTitle(webViewManager.popupHost ?? L("Sign in"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Close") {
+                        Button(L("Close")) {
                             WebViewManager.shared.dismissPopup(popup)
                         }
                     }
@@ -489,6 +492,7 @@ struct PopupWebView: View {
 /// away. Quota shown here is whatever was last checked — opening this sheet
 /// never spins up web views for accounts that are not already live.
 struct AccountSwitcherView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     let currentAccountID: UUID
 
     @EnvironmentObject private var store: AccountStore
@@ -510,10 +514,10 @@ struct AccountSwitcherView: View {
                                 .frame(width: 40, height: 40)
                                 .background(Circle().fill(Color.indigo.opacity(0.12)))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Dashboard")
+                                Text(L("Dashboard"))
                                     .font(.body.weight(.semibold))
                                     .foregroundStyle(.primary)
-                                Text("All accounts and quota")
+                                Text(L("All accounts and quota"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -527,18 +531,20 @@ struct AccountSwitcherView: View {
                     .buttonStyle(.plain)
                 }
 
-                Section("Accounts") {
+                Section {
                     ForEach(store.accounts) { account in
                         accountRow(account)
                     }
+                } header: {
+                    Text(L("Accounts"))
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("Switch account")
+            .navigationTitle(L("Switch account"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(L("Cancel")) { dismiss() }
                 }
             }
         }
@@ -561,7 +567,7 @@ struct AccountSwitcherView: View {
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    Text(account.email ?? (account.isLoggedIn ? "Logged in" : "Not logged in"))
+                    Text(account.email ?? (account.isLoggedIn ? L("Logged in") : L("Not logged in")))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -582,7 +588,7 @@ struct AccountSwitcherView: View {
                 if isCurrent {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(Color.accentColor)
-                        .accessibilityLabel("Current account")
+                        .accessibilityLabel(L("Current account"))
                 }
             }
             .contentShape(Rectangle())

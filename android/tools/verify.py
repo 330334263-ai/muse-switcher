@@ -34,8 +34,8 @@ check("manifest: launcher MainActivity, no backup", ".MainActivity" in man and '
 gradle = (ROOT/"app/build.gradle.kts").read_text()
 check("universal APK: no abiFilters / ndk / splits",
       not re.search(r"abiFilters|ndk\s*\{|splits\s*\{", gradle))
-check("version 1.8.0/41, min26 target35",
-      all(s in gradle for s in ('versionName = "1.8.0"',"versionCode = 41","minSdk = 26","targetSdk = 35","compileSdk = 35")))
+check("version 1.8.3/44, min26 target35",
+      all(s in gradle for s in ('versionName = "1.8.3"',"versionCode = 44","minSdk = 26","targetSdk = 35","compileSdk = 35")))
 check("deps only webkit+coroutines", gradle.count("implementation(") == 2)
 
 # ---------- JS syntax ----------
@@ -527,6 +527,33 @@ check("auto-approve service: root load + last chat URL passed to watcher",
       and "__museAutoApproveLastChatUrl" in _service_kt
       and "lastUrlKey(id)" in _service_kt
       and "__museAutoApproveHidden = true" in _service_kt)
+
+# ---------- Indonesian localization (Ui.kt L10n) ----------
+ui_kt = (ROOT/"app/src/main/java/com/fallahibagaskara/museswitcher/Ui.kt").read_text()
+check("l10n: appLanguage pref, English default, id opt-in",
+      all(x in ui_kt for x in ('private const val KEY = "appLanguage"',
+          'getString(KEY, "en")', 'putString(KEY, language)',
+          'var language: String = "en"')))
+check("l10n: dictionary 150+ phrases + interpolation templates",
+      ui_kt.count(' to "') + ui_kt.count(" to\n") >= 150
+      and ui_kt.count("Regex(\"\"\"") >= 40)
+check("l10n: tr() in Ui text funnels (title/label/button/badge/pill/...)",
+      ui_kt.count("L10n.tr(") >= 12
+      and "hint = L10n.tr(hintText)" in ui_kt)
+check("l10n: user text bypasses translation (translate=false sites)",
+      main_kt.count("translate = false") >= 8
+      and "translate = acc.email == null" in main_kt
+      and "translate = label == null" in main_kt)
+check("l10n: dashboard language picker, stored + rebuilt in place",
+      all(x in main_kt for x in ("languageCard()", 'ui.chip("English"',
+          'ui.chip("Bahasa Indonesia"', "L10n.setLanguage(this, lang)",
+          "col.addView(languageCard())")))
+check("l10n: toast/alert/confirm funnels translate",
+      all(x in main_kt for x in ("Toast.makeText(this, L10n.tr(s)",
+          "setTitle(L10n.tr(title))", "setMessage(L10n.tr(message))")))
+check("l10n: approval/quota matchers untouched (JS assets, no L10n)",
+      "L10n" not in _aa_js
+      and "L10n" not in (ROOT/"app/src/main/assets/quota.js").read_text())
 
 print(f"\n{len(fails)} failure(s)")
 sys.exit(1 if fails else 0)

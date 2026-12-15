@@ -99,6 +99,17 @@ to its authors.
 - **Release safety** — CI builds for every platform, and a release check
   that refuses to ship stale or wrong-version assets.
 
+### New in v1.8.3
+
+- **Bahasa Indonesia** — interface language option in Settings on all
+  four platforms (macOS, Windows, iOS, Android), alongside English
+  (default) and 中文 on desktop. Switching applies immediately.
+- **Desktop proxy applies immediately** — saving a per-account proxy on
+  macOS/Windows now takes effect without restarting the app, with a
+  clear **Proxy active** badge showing host:port and exit IP, plus a
+  **Check IP** button to verify the account really exits via the proxy.
+  A failing proxy no longer silently falls back to your real IP.
+
 ### New in v1.8.2
 
 - **Merged from upstream v1.7.10–v1.7.12** (desktop, credited to the

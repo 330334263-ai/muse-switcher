@@ -41,7 +41,7 @@ struct MuseAccount: Identifiable, Codable, Equatable {
     /// Badge wording for the account card.
     var autoApproveModeLabel: String {
         if !autoApprove { return "OFF" }
-        return autoApproveFull ? "Full" : "Filtered"
+        return autoApproveFull ? L("Full") : L("Filtered")
     }
 
     init(
@@ -242,9 +242,9 @@ struct AccountProxySettings: Codable, Equatable {
     /// Never includes the username or password.
     var badgeText: String {
         if enabled {
-            return "Dedicated proxy · \(type.label) \(host):\(port)"
+            return "\(L("Dedicated proxy")) · \(type.label) \(host):\(port)"
         }
-        return "Proxy off · \(type.label) \(host):\(port)"
+        return "\(L("Proxy off")) · \(type.label) \(host):\(port)"
     }
 
     /// Field validation shared by the settings form and the paste
@@ -254,16 +254,16 @@ struct AccountProxySettings: Codable, Equatable {
     static func validate(host: String, port: Int, username: String?) -> String? {
         let trimmedHost = host.trimmingCharacters(in: .whitespaces)
         if trimmedHost.isEmpty {
-            return "Enter the proxy host — the address your provider gave you, like gate.example.com or 203.0.113.10."
+            return L("Enter the proxy host — the address your provider gave you, like gate.example.com or 203.0.113.10.")
         }
         if !isValidHost(trimmedHost) {
-            return "\"\(trimmedHost)\" does not look like a host. Use only the address, without http://, a port, or a path — for example gate.example.com."
+            return String(format: L("\"%@\" does not look like a host. Use only the address, without http://, a port, or a path — for example gate.example.com."), trimmedHost)
         }
         if !(1...65535).contains(port) {
-            return "The port must be a number between 1 and 65535, like 8080 or 1080."
+            return L("The port must be a number between 1 and 65535, like 8080 or 1080.")
         }
         if let username, username.contains(where: { $0.isWhitespace }) {
-            return "The username cannot contain spaces. Copy it exactly as your provider gave it."
+            return L("The username cannot contain spaces. Copy it exactly as your provider gave it.")
         }
         return nil
     }

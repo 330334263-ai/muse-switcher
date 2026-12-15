@@ -13,6 +13,7 @@ import UIKit
 /// and .json only in the file picker (a plain Muse Switcher backup or a
 /// cookie JSON array). If that parser ever changes, change this text too.
 struct CookieTutorialView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -31,11 +32,11 @@ struct CookieTutorialView: View {
                 .padding(16)
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("How to get cookies")
+            .navigationTitle(L("How to get cookies"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button(L("Done")) { dismiss() }
                 }
             }
         }
@@ -52,9 +53,9 @@ struct CookieTutorialView: View {
                 .background(RoundedRectangle(cornerRadius: 17, style: .continuous).fill(AppTheme.heroGradient))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text("What are cookies?")
+                Text(L("What are cookies?"))
                     .font(.title3.weight(.bold))
-                Text("A small piece of text that proves you are already logged in. Copy it from your computer, paste it here, and this app opens the account — no password typing. Pick the one way below that fits you.")
+                Text(L("A small piece of text that proves you are already logged in. Copy it from your computer, paste it here, and this app opens the account — no password typing. Pick the one way below that fits you."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -70,9 +71,9 @@ struct CookieTutorialView: View {
                 .foregroundStyle(Color.red)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Cookies are your login")
+                Text(L("Cookies are your login"))
                     .font(.subheadline.weight(.bold))
-                Text("Anyone who has them can open your account without your password. Never send them to anyone, and never paste them into a website, a chat, or an AI — only move them between your own devices.")
+                Text(L("Anyone who has them can open your account without your password. Never send them to anyone, and never paste them into a website, a chat, or an AI — only move them between your own devices."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -94,7 +95,7 @@ struct CookieTutorialView: View {
 
     private var desktopOneAccount: some View {
         card(
-            title: "Easiest: one account from Muse Switcher on your Mac",
+            title: L("Easiest: one account from Muse Switcher on your Mac"),
             icon: "laptopcomputer",
             tint: .indigo
         ) {
@@ -109,7 +110,7 @@ struct CookieTutorialView: View {
 
     private var desktopAllAccounts: some View {
         card(
-            title: "All accounts at once: a backup file",
+            title: L("All accounts at once: a backup file"),
             icon: "tray.and.arrow.down.fill",
             tint: .blue
         ) {
@@ -123,7 +124,7 @@ struct CookieTutorialView: View {
 
     private var browserMethod: some View {
         card(
-            title: "No desktop app? Copy from your browser",
+            title: L("No desktop app? Copy from your browser"),
             icon: "globe",
             tint: .teal
         ) {
@@ -140,16 +141,16 @@ struct CookieTutorialView: View {
 
     private var acceptedFormats: some View {
         card(
-            title: "What this app accepts",
+            title: L("What this app accepts"),
             icon: "checkmark.seal.fill",
             tint: .green
         ) {
-            Text("In the paste box:")
+            Text(L("In the paste box:"))
                 .font(.subheadline.weight(.semibold))
             bullet("A JSON array — text that starts with [ — like a browser extension export.")
             bullet("Netscape cookies.txt — lines separated by tabs. This is what the Mac app's cookie icon copies.")
             bullet("A raw cookie header, like name=value; name2=value2. This works, but it leaves out details, so JSON or Netscape is better.")
-            Text("With “Choose a file…” (only .json files can be picked):")
+            Text(L("With “Choose a file…” (only .json files can be picked):"))
                 .font(.subheadline.weight(.semibold))
                 .padding(.top, 4)
             bullet("A Muse Switcher plain backup file — all its accounts are added, duplicates skipped.")
@@ -159,7 +160,7 @@ struct CookieTutorialView: View {
 
     private var troubleshooting: some View {
         card(
-            title: "If something goes wrong",
+            title: L("If something goes wrong"),
             icon: "wrench.and.screwdriver.fill",
             tint: .orange
         ) {
@@ -218,7 +219,7 @@ struct CookieTutorialView: View {
                     .frame(width: 32, height: 32)
                     .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint))
                     .accessibilityHidden(true)
-                Text(title)
+                Text(L(title))
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -237,7 +238,7 @@ struct CookieTutorialView: View {
                 .foregroundStyle(.white)
                 .frame(width: 24, height: 24)
                 .background(Circle().fill(AppTheme.heroGradient))
-            Text(text)
+            Text(L(text))
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -253,7 +254,7 @@ struct CookieTutorialView: View {
                 .frame(width: 5, height: 5)
                 .padding(.top, 7)
                 .accessibilityHidden(true)
-            Text(text)
+            Text(L(text))
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -264,7 +265,7 @@ struct CookieTutorialView: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.subheadline.weight(.semibold))
-            Text(text)
+            Text(L(text))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -279,7 +280,7 @@ struct CookieTutorialView: View {
                 .font(.subheadline)
                 .foregroundStyle(Color.orange)
                 .accessibilityHidden(true)
-            Text(text)
+            Text(L(text))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -298,6 +299,7 @@ struct CookieTutorialView: View {
 /// bought a proxy: what it is, where to get one, what to paste, and
 /// why free proxies are a bad idea for a logged-in account.
 struct ProxyTutorialView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -314,11 +316,11 @@ struct ProxyTutorialView: View {
                 .padding(16)
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("How to get a proxy")
+            .navigationTitle(L("How to get a proxy"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button(L("Done")) { dismiss() }
                 }
             }
         }
@@ -333,9 +335,9 @@ struct ProxyTutorialView: View {
                 .background(RoundedRectangle(cornerRadius: 17, style: .continuous).fill(AppTheme.heroGradient))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text("What is a dedicated proxy?")
+                Text(L("What is a dedicated proxy?"))
                     .font(.title3.weight(.bold))
-                Text("A go-between server for one account. That account's traffic leaves through the proxy's address (its IP) instead of your phone's, like the account is sitting in another city or country. Give each account its own proxy and they no longer share one IP. Accounts without a proxy keep using your normal connection.")
+                Text(L("A go-between server for one account. That account's traffic leaves through the proxy's address (its IP) instead of your phone's, like the account is sitting in another city or country. Give each account its own proxy and they no longer share one IP. Accounts without a proxy keep using your normal connection."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -351,9 +353,9 @@ struct ProxyTutorialView: View {
                 .foregroundStyle(Color.red)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Never use a free proxy for a logged-in account")
+                Text(L("Never use a free proxy for a logged-in account"))
                     .font(.subheadline.weight(.bold))
-                Text("Whoever runs the proxy can see which sites the account connects to and when, and a dishonest one can tamper with unencrypted traffic or harvest sessions. Free proxies are also shared by thousands of strangers, so their IP is usually already flagged, slow, or banned. A proxy you pay a known provider for is the only kind worth putting a login behind.")
+                Text(L("Whoever runs the proxy can see which sites the account connects to and when, and a dishonest one can tamper with unencrypted traffic or harvest sessions. Free proxies are also shared by thousands of strangers, so their IP is usually already flagged, slow, or banned. A proxy you pay a known provider for is the only kind worth putting a login behind."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -372,7 +374,7 @@ struct ProxyTutorialView: View {
     }
 
     private var buying: some View {
-        card(title: "Buying one (residential is the usual choice)", icon: "cart.fill", tint: .indigo) {
+        card(title: L("Buying one (residential is the usual choice)"), icon: "cart.fill", tint: .indigo) {
             step(1, "Pick a proxy provider and a plan. For Muse accounts most people buy residential proxies — addresses that look like normal home internet — ideally static (the same IP every day) rather than rotating, so the account's location does not jump around.")
             step(2, "Choose the country or city you want the account to appear from, and how many proxies you need — one per account you want to separate.")
             step(3, "The provider gives you a host, a port, and usually a username and password, often as one line like this:")
@@ -385,7 +387,7 @@ struct ProxyTutorialView: View {
     }
 
     private var fillingIn: some View {
-        card(title: "Putting it on an account", icon: "person.crop.circle.badge.checkmark", tint: .blue) {
+        card(title: L("Putting it on an account"), icon: "person.crop.circle.badge.checkmark", tint: .blue) {
             step(1, "On the dashboard, long-press the account's card and tap “Dedicated proxy…”. Or tap Manage, then the … menu on the account's row. You can also paste a proxy address while adding a new account, so even the first sign-in uses it.")
             step(2, "Paste the whole line from your provider into “Paste what your provider gave you” and tap “Fill the fields from this”. Check the filled host, port, type and username look right.")
             step(3, "Tap “Test connection”. “Proxy reachable” with a time in ms means the address and password work. Anything else, fix the fields before saving — the troubleshooting below covers the usual causes.")
@@ -396,7 +398,7 @@ struct ProxyTutorialView: View {
     }
 
     private var troubleshooting: some View {
-        card(title: "If something goes wrong", icon: "wrench.and.screwdriver.fill", tint: .orange) {
+        card(title: L("If something goes wrong"), icon: "wrench.and.screwdriver.fill", tint: .orange) {
             problem(
                 "Test says “Proxy unavailable”",
                 "The host, port, username or password is wrong, the proxy plan expired, or the provider only allows whitelisted IPs. Copy the line from the provider again exactly, check the type (HTTP vs SOCKS5) matches the port, and confirm the plan is still active."
@@ -445,7 +447,7 @@ struct ProxyTutorialView: View {
                     .frame(width: 32, height: 32)
                     .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint))
                     .accessibilityHidden(true)
-                Text(title)
+                Text(L(title))
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -464,7 +466,7 @@ struct ProxyTutorialView: View {
                 .foregroundStyle(.white)
                 .frame(width: 24, height: 24)
                 .background(Circle().fill(AppTheme.heroGradient))
-            Text(text)
+            Text(L(text))
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -480,7 +482,7 @@ struct ProxyTutorialView: View {
                 .frame(width: 5, height: 5)
                 .padding(.top, 7)
                 .accessibilityHidden(true)
-            Text(text)
+            Text(L(text))
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -491,7 +493,7 @@ struct ProxyTutorialView: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.subheadline.weight(.semibold))
-            Text(text)
+            Text(L(text))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -506,7 +508,7 @@ struct ProxyTutorialView: View {
                 .font(.subheadline)
                 .foregroundStyle(Color.orange)
                 .accessibilityHidden(true)
-            Text(text)
+            Text(L(text))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -427,6 +427,61 @@ pub fn decrypt_backup_envelope(raw: &[u8], passphrase: &str) -> Result<BackupPay
   serde_json::from_slice::<BackupPayload>(&plain).map_err(|_| "解密后内容解析失败".to_string())
 }
 
+/// Proxy label safe to show anywhere: scheme://host:port, never
+/// credentials (macOS maskedProxyLabel parity).
+pub fn masked_proxy_label(proxy_url: Option<&str>) -> String {
+  let Some(raw) = proxy_url.filter(|s| !s.trim().is_empty()) else {
+    return "Dedicated proxy".into();
+  };
+  match url::Url::parse(raw) {
+    Ok(u) => match (u.host_str(), u.port()) {
+      (Some(host), Some(port)) => format!("{}://{}:{}", u.scheme(), host, port),
+      (Some(host), None) => format!("{}://{}", u.scheme(), host),
+      _ => "Dedicated proxy".into(),
+    },
+    Err(_) => "Dedicated proxy".into(),
+  }
+}
+
+/// True when the proxy URL carries a username. WebView2 receives the
+/// proxy as a Chromium `--proxy-server` argument, which cannot send
+/// proxy credentials — an authenticated proxy can pass the native
+/// test below yet fail inside the account view on Windows.
+pub fn proxy_has_credentials(proxy_url: &str) -> bool {
+  url::Url::parse(proxy_url)
+    .map(|u| !u.username().is_empty())
+    .unwrap_or(false)
+}
+
+/// Exit IP through the given proxy (None = direct), measured
+/// natively. The "expected" side of the in-account exit-IP check;
+/// contacts api.ipify.org only on a proxy Save / explicit Check IP.
+pub async fn fetch_exit_ip(proxy_url: Option<&str>) -> Option<String> {
+  let mut builder = reqwest::Client::builder()
+    .timeout(Duration::from_secs(8))
+    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+  if let Some(p) = proxy_url.filter(|s| !s.trim().is_empty()) {
+    builder = builder.proxy(reqwest::Proxy::all(p).ok()?);
+  } else {
+    // Direct means direct: ignore any system/env proxy for the check.
+    builder = builder.no_proxy();
+  }
+  let client = builder.build().ok()?;
+  let value: Value = client
+    .get("https://api.ipify.org?format=json")
+    .send()
+    .await
+    .ok()?
+    .json()
+    .await
+    .ok()?;
+  value
+    .get("ip")
+    .and_then(|v| v.as_str())
+    .filter(|s| !s.is_empty())
+    .map(|s| s.to_string())
+}
+
 pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
   let start = Instant::now();
   let norm = match normalize_account_proxy(Some(raw_proxy)) {
@@ -469,14 +524,19 @@ pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
       let code = resp.status().as_u16() as i32;
       let ms = start.elapsed().as_millis() as i64;
       let ok = code < 500;
+      let auth_warning = norm
+        .as_deref()
+        .filter(|p| proxy_has_credentials(p))
+        .map(|_| " — warning: this test uses your proxy username/password, but Windows WebView2 cannot send proxy credentials, so the account view will fail through this proxy. Use an IP-whitelisted or no-auth proxy on Windows.")
+        .unwrap_or("");
       ProxyTestResult {
         ok,
         status_code: Some(code),
         latency_ms: ms,
         message: if ok {
-          format!("连接正常（HTTP {code} · {ms} ms）")
+          format!("Proxy reachable · {ms} ms (HTTP {code}){auth_warning}")
         } else {
-          format!("服务端返回 HTTP {code}（{ms} ms）")
+          format!("服务端返回 HTTP {code}（{ms} ms）{auth_warning}")
         },
       }
     }

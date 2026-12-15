@@ -48,6 +48,16 @@ struct MuseAccountRecord: Codable, Equatable {
   /// existed decode as "filtered".
   var autoApprove: Bool = false
   var autoApproveMode: String = "off"
+  /// Identifier of this account's WKWebsiteDataStore, when it differs
+  /// from the account id. Rotated on every proxy change: WebKit keeps
+  /// the old route for an already-contacted host (muse.ai) when only
+  /// `proxyConfigurations` changes on the same store, even in a brand
+  /// new WKWebView, so a proxy Save moves the login cookies to a fresh
+  /// store whose first muse.ai load already uses the new route.
+  /// Nil (every pre-existing account) means "the account id".
+  var dataStoreId: String? = nil
+
+  var effectiveDataStoreId: String { dataStoreId ?? id }
 
   var autoApproveOn: Bool { autoApproveMode != "off" }
 
@@ -59,7 +69,7 @@ struct MuseAccountRecord: Codable, Equatable {
   enum CodingKeys: String, CodingKey {
     case id, alias, email, displayName, note, createdAtMs, autoAlias, proxyUrl, timezone
     case avatarUrl, quotaText, quotaPercent, quotaDetail, authState, cookieExpiresAtMs
-    case cookieSessionOnly, lastSyncedAtMs, pinned, tags, emailLocked, autoApprove, autoApproveMode
+    case cookieSessionOnly, lastSyncedAtMs, pinned, tags, emailLocked, autoApprove, autoApproveMode, dataStoreId
   }
 
   init(
@@ -67,7 +77,7 @@ struct MuseAccountRecord: Codable, Equatable {
     createdAtMs: Int64, autoAlias: Bool, proxyUrl: String?, timezone: String?,
     avatarUrl: String?, quotaText: String?, quotaPercent: Int?, quotaDetail: QuotaDetail?,
     authState: String, cookieExpiresAtMs: Int64?, cookieSessionOnly: Bool, lastSyncedAtMs: Int64?,
-    pinned: Bool = false, tags: [String] = [], emailLocked: Bool = false, autoApprove: Bool = false, autoApproveMode: String? = nil
+    pinned: Bool = false, tags: [String] = [], emailLocked: Bool = false, autoApprove: Bool = false, autoApproveMode: String? = nil, dataStoreId: String? = nil
   ) {
     self.id = id; self.alias = alias; self.email = email; self.displayName = displayName
     self.note = note; self.createdAtMs = createdAtMs; self.autoAlias = autoAlias
@@ -79,6 +89,7 @@ struct MuseAccountRecord: Codable, Equatable {
     let mode = autoApproveMode ?? (autoApprove ? "filtered" : "off")
     self.autoApproveMode = (mode == "filtered" || mode == "full") ? mode : "off"
     self.autoApprove = self.autoApproveMode != "off"
+    self.dataStoreId = dataStoreId
   }
 
   init(from decoder: Decoder) throws {
@@ -108,6 +119,7 @@ struct MuseAccountRecord: Codable, Equatable {
     autoApproveMode = (storedMode == "filtered" || storedMode == "full") ? storedMode!
       : (storedMode == "off" ? "off" : (legacyOn ? "filtered" : "off"))
     autoApprove = autoApproveMode != "off"
+    dataStoreId = try c.decodeIfPresent(String.self, forKey: .dataStoreId)
   }
 }
 
@@ -125,6 +137,35 @@ struct AccountPageError: Codable, Equatable {
 struct AccountBotState: Codable, Equatable {
   var accountId: String
   var status: String // "idle" | "working" | "needs_auth"
+}
+
+/// Live proxy state for one account, shown on its card and sub-bar so
+/// "saved" is never confused with "actually in effect" (iOS badge
+/// parity, plus proof). `label` is scheme://host:port — never
+/// credentials. state: "saved" (set, account not open yet) |
+/// "applying" (Save in flight, view reloading) | "on" (view open on
+/// the proxy, exit IP not checked yet) | "active" (exit IP inside the
+/// account container matches the proxy's exit IP) | "mismatch" (exit
+/// IP inside the container is NOT the proxy's — route not in effect)
+/// | "error" (proxy unreachable / page failed through it; the account
+/// does NOT fall back to the real IP).
+struct AccountProxyState: Codable, Equatable {
+  var accountId: String
+  var state: String
+  var label: String
+  var exitIp: String?
+  var message: String?
+}
+
+/// Result of the in-account exit-IP check ("Check IP" / auto-check
+/// after a proxy Save).
+struct ProxyExitResult: Codable {
+  var ok: Bool
+  var state: String // "active" | "mismatch" | "error" | "off"
+  var label: String
+  var exitIp: String?
+  var expectedIp: String?
+  var message: String
 }
 
 /// One auto-approved click, for the audit log. Time + account + the
@@ -676,6 +717,7 @@ struct ManagerSnapshot: Codable {
   var warmAccountIds: [String]
   var accountErrors: [AccountPageError]
   var accountBotStates: [AccountBotState]
+  var proxyStates: [AccountProxyState]
   var syncingAccountIds: [String]
   var groupChats: [GroupChatRecord]
   var activeGroupId: String?
