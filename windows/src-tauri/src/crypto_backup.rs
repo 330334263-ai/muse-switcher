@@ -26,22 +26,53 @@ pub fn is_muse_allowed_cookie_domain(domain: &str) -> bool {
     || d.ends_with(".facebook.com")
 }
 
+/// Parses and canonicalises a per-account proxy setting, mirroring the
+/// macOS parser. Accepted: socks5://user:pass@host:port, socks5h://
+/// (stored as socks5), http(s)://user:pass@host:port, plain host:port
+/// (HTTP proxy) and host:port:user:pass shorthand. Credentials are
+/// preserved; the port is required.
 pub fn normalize_account_proxy(raw: Option<&str>) -> Result<Option<String>, String> {
   let Some(s) = raw else { return Ok(None) };
   let trimmed = s.trim();
   if trimmed.is_empty() {
     return Ok(None);
   }
-  let parsed = url::Url::parse(trimmed)
-    .map_err(|_| "代理地址格式无效，请使用 http://、https:// 或 socks5://".to_string())?;
+  let err = || {
+    "Invalid proxy format, e.g. socks5://user:pass@host:1080 or http://127.0.0.1:7890".to_string()
+  };
+  let candidate: String = if trimmed.contains("://") {
+    trimmed.to_string()
+  } else {
+    let parts: Vec<&str> = trimmed.splitn(4, ':').collect();
+    if parts.len() == 4 && parts[1].parse::<u16>().is_ok() {
+      // host:port:user:pass — percent-encode credentials via the URL parser.
+      let mut u = url::Url::parse(&format!("http://{}:{}", parts[0], parts[1])).map_err(|_| err())?;
+      u.set_username(parts[2]).map_err(|_| err())?;
+      u.set_password(Some(parts[3])).map_err(|_| err())?;
+      u.to_string()
+    } else {
+      format!("http://{trimmed}")
+    }
+  };
+  let mut parsed = url::Url::parse(&candidate).map_err(|_| err())?;
   let scheme = parsed.scheme().to_lowercase();
   if !matches!(scheme.as_str(), "http" | "https" | "socks5" | "socks5h") {
-    return Err("不支持的代理协议，仅支持 http / https / socks5".to_string());
+    return Err("Unsupported proxy protocol; use http, https or socks5".to_string());
   }
   if parsed.host_str().unwrap_or("").is_empty() {
-    return Err("代理地址缺少主机名".to_string());
+    return Err("Proxy address is missing a host".to_string());
   }
-  Ok(Some(trimmed.to_string()))
+  match parsed.port() {
+    Some(p) if p >= 1 => {}
+    _ => return Err("Proxy address is missing a port, e.g. socks5://user:pass@host:1080".to_string()),
+  }
+  if scheme == "socks5h" {
+    let _ = parsed.set_scheme("socks5");
+  }
+  parsed.set_path("");
+  parsed.set_query(None);
+  parsed.set_fragment(None);
+  Ok(Some(parsed.to_string().trim_end_matches('/').to_string()))
 }
 
 pub fn parse_cookie_input(raw: &str) -> Result<Vec<CookieSpec>, String> {
@@ -420,7 +451,7 @@ pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
           ok: false,
           status_code: None,
           latency_ms: 0,
-          message: format!("代理配置无效: {e}"),
+          message: "Invalid proxy configuration".to_string(),
         };
       }
     }
@@ -453,7 +484,7 @@ pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
       ok: false,
       status_code: None,
       latency_ms: start.elapsed().as_millis() as i64,
-      message: format!("连接失败：{e}"),
+      message: "Proxy unavailable (connection failed)".to_string(),
     },
   }
 }

@@ -508,6 +508,16 @@ function maybeAutoPromptUpdate(snap: ManagerSnapshot | null): void {
   void openModal({ kind: "update" });
 }
 
+/** Proxy label safe to show anywhere: scheme://host:port, never credentials. */
+function maskedProxyLabel(proxyUrl: string): string {
+  try {
+    const u = new URL(proxyUrl.includes("://") ? proxyUrl : `http://${proxyUrl}`);
+    return `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ""}`;
+  } catch {
+    return "Dedicated proxy";
+  }
+}
+
 function esc(s: unknown): string {
   return String(s ?? "")
     .replace(/&/g, "&amp;")
@@ -978,7 +988,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
 
       <div class="acc-meta-row">
         ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">Not signed in</span>`}
-        ${acc.proxyUrl ? `<span class="badge muted" title="${esc(acc.proxyUrl)}">Dedicated proxy</span>` : ""}
+        ${acc.proxyUrl ? `<span class="badge muted" title="${esc(maskedProxyLabel(acc.proxyUrl))}">Dedicated proxy</span>` : ""}
         ${autoApproveModeOf(acc) !== "off" ? `<span class="badge warn" title="Auto-approve ${autoApproveModeOf(acc) === "full" ? "FULL: every standard one-time Allow card is clicked automatically" : "Filtered: ordinary tool Allow buttons are clicked automatically; payment, pure deletes, passwords and sending to people stay manual"}">Auto-approve: ${autoApproveModeOf(acc) === "full" ? "FULL" : "Filtered"}</span>` : ""}
         ${botState === "working" ? `<span class="badge">Working</span>` : botState === "needs_auth" ? `<span class="badge warn">Awaiting authorization</span>` : isWarm ? `<span class="badge ok">Online</span>` : ""}
         ${isSyncing ? `<span class="badge muted">Syncing…</span>` : ""}
@@ -1319,7 +1329,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} Migrate a legacy extension backup</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>Current version v${esc(snapshot?.appVersion || "1.8.1")}</span>
+                <span>Current version v${esc(snapshot?.appVersion || "1.7.9")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">Check for updates</button>
                 <span>·</span>
@@ -1387,7 +1397,7 @@ function renderAccountsStage(): string {
           ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
         </div>
         <span class="subbar-title">${esc(acc.alias)}</span>
-        ${acc.proxyUrl ? `<span class="badge muted">${esc(acc.proxyUrl)}</span>` : ""}
+        ${acc.proxyUrl ? `<span class="badge muted">${esc(maskedProxyLabel(acc.proxyUrl))}</span>` : ""}
         <div class="spacer"></div>
         ${
           hasMultipleAccounts

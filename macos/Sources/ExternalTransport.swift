@@ -1,31 +1,86 @@
 import Foundation
 import Network
 
+/// Parses and canonicalises a per-account proxy setting.
+///
+/// Accepted forms:
+///   socks5://user:pass@host:port   (auth preserved!)
+///   socks5h://host:port             (stored as socks5)
+///   http://user:pass@host:port
+///   host:port                       (plain, treated as HTTP proxy)
+///   host:port:user:pass             (provider shorthand, HTTP proxy)
+///
+/// The previous version rebuilt the URL as "scheme://host:port" and
+/// silently dropped the username/password, so authenticated proxies
+/// (e.g. a Dante SOCKS5 with username auth) always failed both the
+/// connection test and the account web view.
 func normalizeAccountProxy(_ raw: String?) throws -> String? {
   let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
   guard !trimmed.isEmpty else { return nil }
-  guard let u = URL(string: trimmed),
-        let scheme = u.scheme?.lowercased(),
-        ["http", "https", "socks5"].contains(scheme),
-        let host = u.host, !host.isEmpty,
-        let port = u.port, (1...65535).contains(port) else {
-    throw AppError("Invalid proxy format, e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:7890")
+
+  var candidate = trimmed
+  if !candidate.contains("://") {
+    // Provider shorthand host:port:user:pass (password may contain ':').
+    let parts = candidate.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
+    if parts.count == 4, Int(parts[1]) != nil {
+      var comps = URLComponents()
+      comps.scheme = "http"
+      comps.host = String(parts[0])
+      comps.port = Int(parts[1])
+      comps.user = String(parts[2])
+      comps.password = String(parts[3])
+      guard let url = comps.url else {
+        throw AppError("Invalid proxy format, e.g. socks5://user:pass@host:1080 or http://127.0.0.1:7890")
+      }
+      candidate = url.absoluteString
+    } else {
+      candidate = "http://" + candidate
+    }
   }
-  return "\(scheme)://\(host):\(port)"
+
+  guard var comps = URLComponents(string: candidate),
+        var scheme = comps.scheme?.lowercased(),
+        ["http", "https", "socks5", "socks5h"].contains(scheme),
+        let host = comps.host, !host.isEmpty,
+        let port = comps.port, (1...65535).contains(port) else {
+    throw AppError("Invalid proxy format, e.g. socks5://user:pass@host:1080 or http://127.0.0.1:7890")
+  }
+  if scheme == "socks5h" { scheme = "socks5" }
+  comps.scheme = scheme
+  comps.path = ""
+  comps.query = nil
+  comps.fragment = nil
+  // URLComponents re-encodes user/password, so credentials with
+  // special characters survive the round trip.
+  guard let url = comps.url else {
+    throw AppError("Invalid proxy format, e.g. socks5://user:pass@host:1080 or http://127.0.0.1:7890")
+  }
+  return url.absoluteString
 }
 
 func makeProxyConfiguration(from proxyUrl: String) -> ProxyConfiguration? {
-  guard let u = URL(string: proxyUrl),
-        let host = u.host,
-        let portNum = u.port,
+  guard let comps = URLComponents(string: proxyUrl),
+        let host = comps.host, !host.isEmpty,
+        let portNum = comps.port,
         let port = NWEndpoint.Port(rawValue: UInt16(portNum)) else {
     return nil
   }
   let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: port)
-  if u.scheme?.lowercased() == "socks5" {
-    return ProxyConfiguration(socksv5Proxy: endpoint)
+  var configuration: ProxyConfiguration
+  if comps.scheme?.lowercased() == "socks5" || comps.scheme?.lowercased() == "socks5h" {
+    configuration = ProxyConfiguration(socksv5Proxy: endpoint)
+  } else if comps.scheme?.lowercased() == "https" {
+    configuration = ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: NWProtocolTLS.Options())
+  } else {
+    configuration = ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: nil)
   }
-  return ProxyConfiguration(httpCONNECTProxy: endpoint)
+  // URLComponents.user/password are percent-decoded. Without this the
+  // web view connects to the proxy anonymously and an auth-requiring
+  // proxy (Dante username auth) rejects it.
+  if let user = comps.user, !user.isEmpty {
+    configuration.applyCredential(username: user, password: comps.password ?? "")
+  }
+  return configuration
 }
 
 func testAccountProxy(_ rawProxy: String?) async throws -> ProxyTestResult {
@@ -33,41 +88,17 @@ func testAccountProxy(_ rawProxy: String?) async throws -> ProxyTestResult {
   let targetHost = "muse.ai"
   let start = Date()
 
-  if proxyUrl == nil {
-    var req = URLRequest(url: URL(string: "https://muse.ai/")!)
-    req.httpMethod = "HEAD"
-    req.timeoutInterval = 8
-    do {
-      let (_, resp) = try await URLSession.shared.data(for: req)
-      let ms = Int(Date().timeIntervalSince(start) * 1000)
-      let code = (resp as? HTTPURLResponse)?.statusCode
-      return ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: false, message: "Direct connection OK · \(ms) ms (HTTP \(code ?? 200))")
-    } catch {
-      let ms = Int(Date().timeIntervalSince(start) * 1000)
-      return ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: false, message: "Connection failed (\(error.localizedDescription), took \(ms) ms)")
-    }
-  }
-
   let cfg = URLSessionConfiguration.ephemeral
   cfg.timeoutIntervalForRequest = 8
   cfg.timeoutIntervalForResource = 10
-  if let p = proxyUrl, let u = URL(string: p), let host = u.host, let port = u.port {
-    if u.scheme?.lowercased() == "socks5" {
-      cfg.connectionProxyDictionary = [
-        kCFNetworkProxiesSOCKSEnable as String: 1,
-        kCFNetworkProxiesSOCKSProxy as String: host,
-        kCFNetworkProxiesSOCKSPort as String: port,
-      ]
-    } else {
-      cfg.connectionProxyDictionary = [
-        kCFNetworkProxiesHTTPEnable as String: 1,
-        kCFNetworkProxiesHTTPProxy as String: host,
-        kCFNetworkProxiesHTTPPort as String: port,
-        kCFNetworkProxiesHTTPSEnable as String: 1,
-        kCFNetworkProxiesHTTPSProxy as String: host,
-        kCFNetworkProxiesHTTPSPort as String: port,
-      ]
+  if let p = proxyUrl {
+    // Test through the exact ProxyConfiguration (including credentials)
+    // the account web view will use. The old connectionProxyDictionary
+    // path carried no username/password at all.
+    guard let proxyCfg = makeProxyConfiguration(from: p) else {
+      return ProxyTestResult(ok: false, latencyMs: 0, statusCode: nil, targetHost: targetHost, usedProxy: true, message: "Proxy unavailable (the host or port is not usable)")
     }
+    cfg.proxyConfigurations = [proxyCfg]
   }
 
   let session = URLSession(configuration: cfg)
@@ -78,9 +109,15 @@ func testAccountProxy(_ rawProxy: String?) async throws -> ProxyTestResult {
     let (_, resp) = try await session.data(for: req)
     let ms = Int(Date().timeIntervalSince(start) * 1000)
     let code = (resp as? HTTPURLResponse)?.statusCode
+    if proxyUrl == nil {
+      return ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: false, message: "Direct connection OK · \(ms) ms (HTTP \(code ?? 200))")
+    }
     return ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: true, message: "Proxy reachable · \(ms) ms (HTTP \(code ?? 200))")
   } catch {
     let ms = Int(Date().timeIntervalSince(start) * 1000)
+    if proxyUrl == nil {
+      return ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: false, message: "Connection failed (\(error.localizedDescription), took \(ms) ms)")
+    }
     return ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: true, message: "Proxy unavailable (\(error.localizedDescription), took \(ms) ms)")
   }
 }
