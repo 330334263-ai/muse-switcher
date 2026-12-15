@@ -26,7 +26,7 @@ import {
   wrapGroupMemoryIsolationPrompt,
 } from "./capability-sync";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
-import { applyEnglishDomPass, translateZhToEn } from "./i18n-dom";
+import { applyEnglishDomPass, pickLocalizedReleaseNotes, translateZhToEn } from "./i18n-dom";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -143,6 +143,8 @@ let privacyPin = (() => {
 let appLocked = Boolean(privacyPin);
 let lockError = "";
 let lastAccentAvatarKey = "";
+let lastRenderedShellHtml = "";
+let lastRenderedShellLang = "";
 
 function applyDynamicAvatarAccent(): void {
   const root = document.documentElement;
@@ -689,7 +691,7 @@ function renderTopBar(): string {
           <div class="mini-acc-rail" data-no-drag="1">${chips}</div>
         </div>
         <div class="topbar-right" style="gap:4px">
-          <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniExpand", languagePref)} (⌘M)">${ICO.layout}</button>
+          <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniExpand", languagePref)} (${modKeyLabel()}M)">${ICO.layout}</button>
         </div>
       </header>
     `;
@@ -731,7 +733,7 @@ function renderTopBar(): string {
       <div class="topbar-left">
         ${
           hasSidebar
-            ? `<button class="top-icon-btn ${sidebarCollapsed ? "" : "active"} ${sidebarCollapsed && pendingAuthCount > 0 ? "has-alert-dot" : ""}" id="btn-toggle-sidebar" data-no-drag="1" title="${pendingAuthCount > 0 ? `${pendingAuthCount} accounts awaiting confirmation — expand the sidebar to review` : "Expand / collapse sidebar (⌘\\)"}">${ICO.sidebar}</button>`
+            ? `<button class="top-icon-btn ${sidebarCollapsed ? "" : "active"} ${sidebarCollapsed && pendingAuthCount > 0 ? "has-alert-dot" : ""}" id="btn-toggle-sidebar" data-no-drag="1" title="${pendingAuthCount > 0 ? `${pendingAuthCount} accounts awaiting confirmation — expand the sidebar to review` : "Expand / collapse sidebar (" + modKeyLabel() + String.fromCharCode(92) + ")"}">${ICO.sidebar}</button>`
             : ""
         }
         <div class="brand-pill">
@@ -776,6 +778,7 @@ function renderTopBar(): string {
         <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? bi("手机互联运行中 · 点击查看扫码配对", "Phone Link running · Click to view QR pairing") : bi("手机互联（Muse Relay）· 手机扫码连接多个 Muse 账号", "Phone Link (Muse Relay) · Scan with your phone to connect multiple Muse accounts")}">${ICO.phone}</button>
         <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="${bi("加密备份与 WebDAV 同步", "Encrypted backup & WebDAV sync")}">${ICO.sync}</button>
         <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="${bi("偏好设置与检查更新", "Preferences & check for updates")}">${ICO.settings}</button>
+        <button class="top-icon-btn top-lang-btn" id="btn-toggle-lang" data-no-drag="1" data-no-i18n="1" title="${resolveLang(languagePref) === "zh-CN" ? "Switch to English" : "切换为简体中文"}">${resolveLang(languagePref) === "zh-CN" ? "EN" : "中"}</button>
         <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="${bi("切换深浅色主题", "Switch light/dark theme")}">${isDark ? ICO.sun : ICO.moon}</button>
         <div class="top-divider"></div>
         ${primaryCta}
@@ -828,8 +831,8 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
     quotaHtml = `
       <div class="quota-box">
         <div class="quota-row">
-          <span>${esc(d.planLabel)}</span>
-          <strong>${esc(d.planValue)}</strong>
+          <span class="quota-label">${esc(d.planLabel)}</span>
+          <strong class="quota-val">${esc(d.planValue)}</strong>
         </div>
         ${
           typeof d.planUsedPercent === "number"
@@ -839,9 +842,9 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         ${d.planSubtext ? `<div class="quota-row"><span style="color:var(--text-muted)">${esc(d.planSubtext)}</span></div>` : ""}
         ${
           d.extraLabel
-            ? `<div class="quota-row" style="margin-top:2px;padding-top:4px;border-top:1px dashed var(--border)">
-                <span>${esc(d.extraLabel)}</span>
-                <strong>${esc(d.extraValue || "")}</strong>
+            ? `<div class="quota-row quota-row-extra">
+                <span class="quota-label">${esc(d.extraLabel)}</span>
+                <strong class="quota-val">${esc(d.extraValue || "")}</strong>
               </div>
               ${extraPct !== null ? `<div class="quota-bar"><div class="quota-fill ${extraFillCls}" style="width:${extraPct}%"></div></div>` : ""}`
             : ""
@@ -935,7 +938,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
               ${autoApprovePill}
               ${warmPill}
               <span class="compact-expiry ${expiry.tone}">${esc(compactExpiry)}</span>
-              ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
+              ${idx < 9 ? `<span class="kbd">${modKeyLabel()}${idx + 1}</span>` : ""}
             </div>
             ${
               needsAuth
@@ -977,7 +980,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
           <div class="acc-name-row">
             ${acc.pinned ? `<span class="acc-pin-badge" title="Pinned">${ICO.pin}</span>` : ""}
             <span class="acc-name">${esc(acc.alias)}</span>
-            ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
+            ${idx < 9 ? `<span class="kbd">${modKeyLabel()}${idx + 1}</span>` : ""}
           </div>
           <div class="acc-sub">${esc(subText)}</div>
         </div>
@@ -1363,9 +1366,9 @@ function renderAccountsStage(): string {
               </div>
               <div class="atelier-shortcuts">
                 <span>Shortcuts:</span>
-                <span class="kbd" style="margin-left:0">⌘1–9 switch accounts</span>
-                <span class="kbd" style="margin-left:0">⌘[ / ] prev / next account</span>
-                <span class="kbd" style="margin-left:0">⌘\\ sidebar</span>
+                <span class="kbd" style="margin-left:0">${modKeyLabel()}1–9 switch accounts</span>
+                <span class="kbd" style="margin-left:0">${modKeyLabel()}[ / ] prev / next account</span>
+                <span class="kbd" style="margin-left:0">${modKeyLabel()}\\ sidebar</span>
               </div>
             </div>
           </div>
@@ -2184,6 +2187,7 @@ function renderSettingsStage(): string {
 function renderModal(): string {
   if (!modal || !snapshot) return "";
 
+  const modalBackdropCls = modalNeedsAnim ? "modal-backdrop animate-in" : "modal-backdrop";
   const modalBoxCls = modalNeedsAnim ? "modal-box animate-in" : "modal-box";
 
   if (modal.kind === "relay") {
@@ -2215,7 +2219,7 @@ function renderModal(): string {
           : `<span class="relay-status-pill">Starting LAN service…</span>`;
 
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="${modalBoxCls}" style="max-width:560px">
           <div class="modal-head">
             <span>${ICO.phone} Phone Link · Muse Relay</span>
@@ -2439,7 +2443,7 @@ function renderModal(): string {
             .join("");
 
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="${modalBoxCls}">
           <div class="modal-head">
             <span>Download manager · Saved to the “Downloads” folder</span>
@@ -2463,7 +2467,7 @@ function renderModal(): string {
     const isBusy = upd?.status === "downloading" || upd?.status === "installing" || upd?.status === "checking";
     const pct = Math.round((upd?.progress || 0) * 100);
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="${modalBoxCls}">
           <div class="modal-head">
             <span>Software update · Muse Switcher</span>
@@ -2496,7 +2500,7 @@ function renderModal(): string {
             }
             ${
               upd?.releaseNotes
-                ? `<div class="release-notes-box">${esc(upd.releaseNotes)}</div>`
+                ? `<div class="release-notes-box" data-no-i18n="1">${esc(pickLocalizedReleaseNotes(upd.releaseNotes, resolveLang(languagePref)))}</div>`
                 : ""
             }
           </div>
@@ -2521,7 +2525,7 @@ function renderModal(): string {
 
   if (modal.kind === "account") {
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>${modal.editingId ? "Account settings & Cookie import" : "Add Muse account"}</span>
@@ -2603,7 +2607,7 @@ function renderModal(): string {
   if (modal.kind === "quick_prompts") {
     const prompts = snapshot.quickPrompts || [];
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>Manage quick Prompt shortcuts</span>
@@ -2664,7 +2668,7 @@ function renderModal(): string {
     ];
 
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>${modal.editingId ? "Edit group chat" : "New group chat"}</span>
@@ -2725,7 +2729,7 @@ function renderModal(): string {
             .join("");
 
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>External API / local CLI agent management</span>
@@ -2862,7 +2866,7 @@ function renderModal(): string {
           `;
 
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>Group chat knowledge base, skills & roles</span>
@@ -2887,7 +2891,7 @@ function renderModal(): string {
 
   if (modal.kind === "skill_editor") {
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>${modal.editingId ? "Edit Skill" : "New custom Skill"}</span>
@@ -2938,7 +2942,7 @@ function renderModal(): string {
 
   if (modal.kind === "plugin_install") {
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>Install a custom Muse plugin (JSON manifest)</span>
@@ -2964,7 +2968,7 @@ function renderModal(): string {
     const pcModal = modal;
     const pl = snapshot.plugins.find((p) => p.id === pcModal.pluginId);
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>Configure plugin:${esc(pl?.name || pcModal.pluginId)}</span>
@@ -3027,7 +3031,7 @@ function renderModal(): string {
       )
       .join("");
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box" style="max-width:560px">
           <div class="modal-head">
             <span>${ICO.calendar} ${t("tasksTitle", languagePref)}</span>
@@ -3055,14 +3059,14 @@ function renderModal(): string {
       (a) => !q || a.alias.toLowerCase().includes(q) || (a.email || "").toLowerCase().includes(q)
     );
     const actions: Array<{ id: string; label: string; hint: string }> = [
-      { id: "mini", label: t("cmdMiniToggle", languagePref), hint: "⌘M" },
+      { id: "mini", label: t("cmdMiniToggle", languagePref), hint: `${modKeyLabel()}M` },
       { id: "tasks", label: t("cmdTasksOpen", languagePref), hint: "" },
       { id: "best", label: t("cmdBestQuota", languagePref), hint: "" },
       { id: "handoff", label: t("cmdHandoff", languagePref), hint: "" },
       { id: "relay", label: t("cmdRelay", languagePref), hint: "" },
-      { id: "zoom_in", label: t("cmdZoomIn", languagePref), hint: "⌘+" },
-      { id: "zoom_out", label: t("cmdZoomOut", languagePref), hint: "⌘-" },
-      { id: "zoom_reset", label: t("cmdZoomReset", languagePref), hint: "⌘0" },
+      { id: "zoom_in", label: t("cmdZoomIn", languagePref), hint: `${modKeyLabel()}+` },
+      { id: "zoom_out", label: t("cmdZoomOut", languagePref), hint: `${modKeyLabel()}-` },
+      { id: "zoom_reset", label: t("cmdZoomReset", languagePref), hint: `${modKeyLabel()}0` },
       { id: "theme", label: t("cmdTheme", languagePref), hint: "" },
       { id: "lang", label: t("cmdLang", languagePref), hint: "" },
       ...(privacyPin ? [{ id: "lock", label: t("cmdLock", languagePref), hint: "" }] : []),
@@ -3072,7 +3076,7 @@ function renderModal(): string {
     );
     const hasAny = accHits.length > 0 || actions.length > 0 || promptHits.length > 0;
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box" style="max-width:520px">
           <div class="modal-head">
             <span>${ICO.search} ${t("cmdTitle", languagePref)}</span>
@@ -3141,7 +3145,7 @@ function renderModal(): string {
 
   if (modal.kind === "pin_setup") {
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box" style="max-width:380px">
           <div class="modal-head">
             <span>${ICO.lock} ${t("settingsPinTitle", languagePref)}</span>
@@ -3193,6 +3197,7 @@ function render(): void {
   if (!root || !snapshot) return;
 
   if (appLocked && privacyPin) {
+    lastRenderedShellHtml = "";
     void api.setModalOpen(true);
     root.innerHTML = renderLockScreen();
     const inp = document.getElementById("lock-pin-input") as HTMLInputElement | null;
@@ -3217,6 +3222,7 @@ function render(): void {
 
   const prevSidebarScroll = document.querySelector(".sidebar-body")?.scrollTop ?? 0;
   const prevStageScroll = document.querySelector(".stage-body")?.scrollTop ?? 0;
+  const prevModalScroll = document.querySelector(".modal-body")?.scrollTop ?? 0;
 
   let stageHtml = "";
   if (miniMode) stageHtml = `<main class="stage"></main>`;
@@ -3227,7 +3233,7 @@ function render(): void {
   else if (snapshot.activeSection === "sync") stageHtml = renderSyncStage();
   else stageHtml = renderSettingsStage();
 
-  root.innerHTML = `
+  const nextHtml = `
     <div class="app-frame">
       ${renderTopBar()}
       <div class="workspace">
@@ -3237,9 +3243,15 @@ function render(): void {
     </div>
     ${renderModal()}
   `;
-  modalNeedsAnim = false;
   const resolvedLang = resolveLang(languagePref);
   document.documentElement.lang = resolvedLang;
+  if (nextHtml === lastRenderedShellHtml && resolvedLang === lastRenderedShellLang) {
+    return;
+  }
+  lastRenderedShellHtml = nextHtml;
+  lastRenderedShellLang = resolvedLang;
+  root.innerHTML = nextHtml;
+  modalNeedsAnim = false;
   if (resolvedLang === "en-US") {
     applyEnglishDomPass(root);
   }
@@ -3250,6 +3262,8 @@ function render(): void {
   if (nextSidebar && prevSidebarScroll > 0) nextSidebar.scrollTop = prevSidebarScroll;
   const nextStage = document.querySelector(".stage-body");
   if (nextStage && prevStageScroll > 0) nextStage.scrollTop = prevStageScroll;
+  const nextModal = document.querySelector(".modal-body");
+  if (nextModal && prevModalScroll > 0) nextModal.scrollTop = prevModalScroll;
   const feed = document.getElementById("chat-feed");
   if (feed) feed.scrollTop = feed.scrollHeight;
 }
@@ -3332,6 +3346,13 @@ function bindEvents(): void {
 
   document.getElementById("btn-toggle-sidebar")?.addEventListener("click", () => {
     void toggleSidebar();
+  });
+
+  document.getElementById("btn-toggle-lang")?.addEventListener("click", () => {
+    const next: LanguageMode = resolveLang(languagePref) === "zh-CN" ? "en-US" : "zh-CN";
+    languagePref = next;
+    saveLanguagePref(next);
+    render();
   });
 
   document.getElementById("btn-toggle-theme")?.addEventListener("click", () => {
@@ -5001,9 +5022,58 @@ function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
   return Boolean(metaEl || modal?.kind === "downloads");
 }
 
+let lastPendingAuthIds = new Set<string>();
+let lastPendingChimeAt = 0;
+
+function playPendingAuthChime(): void {
+  const now = Date.now();
+  if (now - lastPendingChimeAt < 8000) return;
+  lastPendingChimeAt = now;
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const playTone = (freq: number, startOffset: number, dur: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + startOffset);
+      gain.gain.setValueAtTime(0.001, ctx.currentTime + startOffset);
+      gain.gain.exponentialRampToValueAtTime(0.11, ctx.currentTime + startOffset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + startOffset + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + startOffset);
+      osc.stop(ctx.currentTime + startOffset + dur + 0.02);
+    };
+    playTone(659.25, 0, 0.14);
+    playTone(880, 0.13, 0.18);
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 500);
+  } catch {
+    // Ignore audio autoplay restrictions
+  }
+}
+
 async function init(): Promise<void> {
   setupNativeWindowInteractions();
   api.onSnapshot((next) => {
+    const nextPendingIds = new Set(
+      (next.accountBotStates || []).filter((b) => b.status === "needs_auth").map((b) => b.accountId)
+    );
+    let hasNewlyPending = false;
+    for (const id of nextPendingIds) {
+      if (!lastPendingAuthIds.has(id)) {
+        hasNewlyPending = true;
+        break;
+      }
+    }
+    lastPendingAuthIds = nextPendingIds;
+    if (hasNewlyPending) {
+      playPendingAuthChime();
+    }
+
     const prevActiveId = snapshot?.activeAccountId ?? null;
     if (splitSecondaryAccountId) {
       if (!next.accounts.some((a) => a.id === splitSecondaryAccountId)) {
@@ -5018,7 +5088,19 @@ async function init(): Promise<void> {
       snapshot = next;
       return;
     }
+    const prevSnap = snapshot;
     snapshot = next;
+    // Never interrupt an active modal with unrelated background account/quota snapshots
+    if (modal && modal.kind !== "update" && modal.kind !== "downloads") {
+      if (modal.kind === "relay") {
+        const relaySame =
+          JSON.stringify(prevSnap?.relayState ?? null) === JSON.stringify(next.relayState ?? null) &&
+          JSON.stringify(prevSnap?.settings?.relay ?? null) === JSON.stringify(next.settings?.relay ?? null);
+        if (relaySame) return;
+      } else {
+        return;
+      }
+    }
     render();
     maybeAutoPromptUpdate(next);
   });

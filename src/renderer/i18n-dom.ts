@@ -61,6 +61,9 @@ const EXACT_PHRASES: Record<string, string> = {
   "基础已满": "Base Full",
   "未登录": "Signed Out",
   "待登录": "Not Signed In",
+  "会话 Cookie": "Session",
+  "有效期未知": "Unknown",
+  "Cookie 已过期": "Expired",
 
   // Settings page
   "软件更新与自动升级": "Software Updates",
@@ -117,6 +120,18 @@ const EXACT_PHRASES: Record<string, string> = {
   "添加成员": "Add Member",
   "更新中": "Updating",
   "已删除 Muse 账号": "Muse account deleted",
+  "已删除常用指令": "Quick prompt deleted",
+  "已打开 Meta 账户中心（将自动同步真实登录邮箱）": "Opened Meta Account Center (email will sync automatically)",
+  "已重置配对密钥，旧设备需重新扫码配对": "Pairing secret reset — re-scan QR on previously paired devices",
+  "已沉淀到共享上下文": "Pinned to shared context",
+  "Webhook 结果已复制": "Webhook result copied",
+  "Webhook 结果已填入 Muse 输入框": "Webhook result inserted into composer",
+  "已更新站点适配规则": "Site adapter overrides updated",
+  "已恢复默认 Muse 站点适配规则": "Restored default Muse site adapter rules",
+  "已同步当前账号额度、头像与状态": "Synced current account quota, avatar & status",
+  "正在逐个同步所有账号的额度、邮箱与状态…": "Syncing quota, email & status across all accounts…",
+  "已复制当前 Muse 页面链接": "Copied current Muse page URL",
+  "已删除账号及其隔离数据目录": "Deleted account and its isolated data directory",
   "准备中…": "Preparing…",
   "正在同步额度…": "Syncing quota…",
   "已登录 · 正在同步邮箱与额度…": "Signed in · Syncing email & quota…",
@@ -216,6 +231,10 @@ const EXACT_PHRASES: Record<string, string> = {
   "⌘[ / ] 上下号": "⌘[ / ] Prev/Next",
   "⌘\\ 侧栏": "⌘\\ Sidebar",
   "⌘\\\\ 侧栏": "⌘\\ Sidebar",
+  "Ctrl+1–9 切号": "Ctrl+1–9 Switch",
+  "Ctrl+[ / ] 上下号": "Ctrl+[ / ] Prev/Next",
+  "Ctrl+\\ 侧栏": "Ctrl+\\ Sidebar",
+  "Ctrl+\\\\ 侧栏": "Ctrl+\\ Sidebar",
 
   // Group chat & skills & plugins
   "将多个独立隔离的 Muse 账号与 OpenAI 兼容 API / 本地 CLI Agent 拉入群聊，支持并行讨论、评审流水线、A2A 接力与按额度自动选号。":
@@ -517,13 +536,44 @@ const REGEX_RULES: Array<[RegExp, string]> = [
   [/^(\d+)\s*成员$/, "$1 members"],
   [/^(\d+)\s*群聊\s*·\s*(\d+)\s*外部成员$/, "$1 groups · $2 external"],
   [/^自动选号:\s*(.+)$/, "Auto-route: $1"],
-  [/^当前已是最新版本[（(]\s*v?([\d.]+)\s*[）)]$/, "You're up to date (v$1)"],
+  [/^当前已是最新版本\s*[（(]?\s*v?([\d.]+)\s*[）)]?$/, "You're up to date (v$1)"],
   [/^发现新版本\s*v?([\d.]+).*$/, "New version v$1 available"],
+  [/^正在更新至\s*v?([\d.]+).*$/, "Updating to v$1, app will restart automatically…"],
+  [/^已完成全部\s*(\d+)\s*个账号的额度与状态同步$/, "Synced quota & status for all $1 account(s)"],
+  [/^已清空旧会话并为「(.+)」导入\s*(\d+)\s*条 Cookie$/, 'Cleared session and imported $2 cookies for "$1"'],
+  [/^已删除账号「(.+)」$/, 'Deleted account "$1"'],
+  [/^已清理「(.+)」会话数据，请重新登录$/, 'Cleared session for "$1" — please sign in again'],
+  [/^已复制\s*(\d+)\s*条 Cookie[（(]([^）)]+)[）)]$/, "Copied $1 cookies ($2)"],
+  [/^已切换至额度最充裕的「(.+)」$/, 'Switched to best-quota account "$1"'],
+  [/^已切至「(.+)」并将最近对话上下文填入输入框.*$/, 'Switched to "$1" and inserted recent context into composer'],
+  [/^已保存常用指令「(.+)」$/, 'Saved quick prompt "$1"'],
+  [/^已导出\s*(\d+)\s*段对话至\s*(.+)$/, "Exported $1 messages to $2"],
+  [/^已导入\s*(\d+)\s*个 SKILL\.md$/, "Imported $1 SKILL.md file(s)"],
+  [/^已导出\s*(.+)$/, "Exported $1"],
+  [/^已将「(.+)」挂载到群聊「(.+)」$/, 'Attached "$1" to group "$2"'],
+  [/^已保存插件「(.+)」配置$/, 'Saved plugin "$1" configuration'],
+  [/^已安装插件「(.+)」$/, 'Installed plugin "$1"'],
+  [/^已导出插件「(.+)」$/, 'Exported plugin "$1"'],
+  [/^已卸载插件「(.+)」$/, 'Uninstalled plugin "$1"'],
+  [/^Webhook「(.+)」执行成功$/, 'Webhook "$1" succeeded'],
+  [/^已加密导出\s*(\d+)\s*个账号$/, "Encrypted & exported $1 account(s)"],
+  [/^增量导入完成[：:]新增\s*(\d+)\s*个账号、(\d+)\s*个技能$/, "Import complete: +$1 account(s), +$2 skill(s)"],
+  [/^已从旧版 Chrome 扩展迁移\s*(\d+)\s*个 Muse 账号$/, "Migrated $1 Muse account(s) from legacy Chrome extension"],
+  [/^已加密上传\s*(\d+)\s*个账号至 WebDAV$/, "Encrypted & uploaded $1 account(s) to WebDAV"],
+  [/^WebDAV 拉取合并完成[：:]新增\s*(\d+)\s*账号$/, "WebDAV pull complete: +$1 account(s)"],
   [/^正在检查更新.*$/, "Checking for updates…"],
   [/^检查更新失败[：:]\s*(.+)$/, "Update check failed: $1"],
   [/^新版本\s*v([\d.]+)$/, "New v$1"],
   [/^更新中\s*(\d+)%$/, "Updating $1%"],
   [/^剩余\s*(\d+)\s*天$/, "$1d left"],
+  [/^剩余\s*(\d+)\s*小时$/, "$1h left"],
+  [/^(\d+)\s*天$/, "$1d"],
+  [/^(\d+)\s*小时$/, "$1h"],
+  [/^免费版\s*[·•]?\s*(\d+)%$/, "Free $1%"],
+  [/^专业版\s*[·•]?\s*(\d+)%$/, "Pro $1%"],
+  [/^基础版\s*[·•]?\s*(\d+)%$/, "Basic $1%"],
+  [/^团队版\s*[·•]?\s*(\d+)%$/, "Team $1%"],
+  [/^额外\s*(\d+)%$/, "Extra $1%"],
   [/^已使用\s*(\d+)%$/, "$1% used"],
   [/^已使用\s*(\d+)%\s*（剩余\s*([^）]+)）$/, "$1% used ($2 left)"],
   [/^周限额重置时间[：:]\s*(.+)$/, "Weekly reset: $1"],
@@ -545,6 +595,34 @@ const REGEX_RULES: Array<[RegExp, string]> = [
   [/^(\d+)\s*个账号等待确认\/批准$/, "$1 account(s) awaiting approval"],
 ];
 
+const EN_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function localizeEmbeddedUnits(text: string): string {
+  if (!/[\u4e00-\u9fff]/.test(text)) return text;
+  let out = text;
+  // Dates like "12月16日" -> "Dec 16"
+  out = out.replace(/(\d{1,2})\s*月\s*(\d{1,2})\s*日/g, (_m, mo, day) => {
+    const idx = Number(mo) - 1;
+    const mon = idx >= 0 && idx < 12 ? EN_MONTHS[idx] : `${mo}/`;
+    return mon.endsWith("/") ? `${mon}${day}` : `${mon} ${day}`;
+  });
+  // Token counts like "265 亿个词元" -> "26.5B tokens", "120 万个词元" -> "1.2M tokens", "500 个词元" -> "500 tokens"
+  out = out.replace(/([\d.]+)\s*亿\s*个?\s*词元/g, (_m, num) => {
+    const b = Number(num) / 10;
+    const fmt = Number.isFinite(b) ? (Number.isInteger(b) ? String(b) : b.toFixed(1).replace(/\.0$/, "")) : num;
+    return `${fmt}B tokens`;
+  });
+  out = out.replace(/([\d.]+)\s*万\s*个?\s*词元/g, (_m, num) => {
+    const n = Number(num);
+    if (!Number.isFinite(n)) return `${num}0K tokens`;
+    if (n >= 100) return `${(n / 100).toFixed(1).replace(/\.0$/, "")}M tokens`;
+    return `${(n * 10).toFixed(0)}K tokens`;
+  });
+  out = out.replace(/([\d.,]+)\s*个?\s*词元/g, "$1 tokens");
+  out = out.replace(/明天/g, "Tomorrow").replace(/今天/g, "Today");
+  return out;
+}
+
 export function translateZhToEn(raw: string): string {
   if (!raw || !/[\u4e00-\u9fff]/.test(raw)) return raw;
   const trimmed = raw.trim();
@@ -556,13 +634,28 @@ export function translateZhToEn(raw: string): string {
   }
   for (const [pattern, replacement] of REGEX_RULES) {
     if (pattern.test(trimmed)) {
-      return raw.replace(trimmed, trimmed.replace(pattern, replacement));
+      const replaced = localizeEmbeddedUnits(trimmed.replace(pattern, replacement));
+      return raw.replace(trimmed, replaced);
     }
+  }
+  const unitPass = localizeEmbeddedUnits(trimmed);
+  if (unitPass !== trimmed) {
+    return raw.replace(trimmed, unitPass);
   }
   return raw;
 }
 
 const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "TEXTAREA", "CODE", "PRE"]);
+
+export function pickLocalizedReleaseNotes(raw: string, lang: "zh-CN" | "en-US"): string {
+  const text = (raw || "").trim();
+  if (!text) return "";
+  const enMatch = text.match(/(?:^|\n)#{1,3}\s*English\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
+  const zhMatch = text.match(/(?:^|\n)#{1,3}\s*中文\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/);
+  if (lang === "en-US" && enMatch?.[1]?.trim()) return enMatch[1].trim();
+  if (lang === "zh-CN" && zhMatch?.[1]?.trim()) return zhMatch[1].trim();
+  return text;
+}
 
 export function applyEnglishDomPass(root: HTMLElement): void {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);

@@ -1312,7 +1312,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let isSecondary = splitActive && accId == splitSecondaryAccountId
       let shouldShow = isPrimary || isSecondary
       let targetFrame = isSecondary ? rightFrame : leftFrame
-      if entry.webView.frame != targetFrame {
+      if (shouldShow || !entry.hasPaintedOnce) && entry.webView.frame != targetFrame {
         entry.webView.frame = targetFrame
       }
       let becameForeground = shouldShow && !entry.isForeground
@@ -1718,7 +1718,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         changed = true
       }
       let exp = summarizeCookieExpiry(cookies)
-      if store.accounts[idx].cookieExpiresAtMs != exp.expiresAtMs || store.accounts[idx].cookieSessionOnly != exp.sessionOnly {
+      let expChanged: Bool = {
+        switch (store.accounts[idx].cookieExpiresAtMs, exp.expiresAtMs) {
+        case (nil, nil): return false
+        case let (a?, b?): return abs(a - b) >= 3_600_000
+        default: return true
+        }
+      }()
+      if expChanged || store.accounts[idx].cookieSessionOnly != exp.sessionOnly {
         store.accounts[idx].cookieExpiresAtMs = exp.expiresAtMs
         store.accounts[idx].cookieSessionOnly = exp.sessionOnly
         changed = true
@@ -1868,7 +1875,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     if store.accounts[idx].authState != "logged_out" {
       let exp = summarizeCookieExpiry(cookies)
-      if store.accounts[idx].cookieExpiresAtMs != exp.expiresAtMs || store.accounts[idx].cookieSessionOnly != exp.sessionOnly {
+      let expChanged: Bool = {
+        switch (store.accounts[idx].cookieExpiresAtMs, exp.expiresAtMs) {
+        case (nil, nil): return false
+        case let (a?, b?): return abs(a - b) >= 3_600_000
+        default: return true
+        }
+      }()
+      if expChanged || store.accounts[idx].cookieSessionOnly != exp.sessionOnly {
         store.accounts[idx].cookieExpiresAtMs = exp.expiresAtMs
         store.accounts[idx].cookieSessionOnly = exp.sessionOnly
         changed = true
@@ -2679,9 +2693,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       guard let best = bestQuotaAccount(excluding: curId) else {
         throw AppError("No other signed-in account is available to continue the chat")
       }
-      let raw = (try? await curEntry.webView.evaluateJavaScript(MuseScripts.exportConversationJs)) as? String ?? "{}"
-      let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
-      let msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      var raw = (try? await curEntry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
+      var obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+      var msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      if msgs.isEmpty {
+        raw = (try? await curEntry.webView.evaluateJavaScript(MuseScripts.exportConversationJs)) as? String ?? "{}"
+        obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+        msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      }
       guard !msgs.isEmpty else {
         throw AppError("No conversation found on the current page. Use Continue chat on a conversation page first")
       }
@@ -2710,8 +2729,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         for _ in 0..<24 where !targetEntry.ready {
           try? await Task.sleep(nanoseconds: 250_000_000)
         }
-        try? await Task.sleep(nanoseconds: 450_000_000)
-        _ = try? await targetEntry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: handoff, autoSubmit: false))
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        let injectJs = MuseScripts.buildInjectComposerJs(text: handoff, autoSubmit: false)
+        for _ in 0..<8 {
+          if let resRaw = (try? await targetEntry.webView.evaluateJavaScript(injectJs)) as? String,
+             let resObj = (try? JSONSerialization.jsonObject(with: Data(resRaw.utf8)) as? [String: Any]),
+             (resObj["ok"] as? Bool) == true {
+            break
+          }
+          try? await Task.sleep(nanoseconds: 350_000_000)
+        }
       }
       notice = "Switched to \"\(best.alias)\" and pasted the recent conversation context into the input box (also copied to the clipboard)"
       return try toJsonObj(persistAndEmit())
@@ -2862,10 +2889,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         throw AppError("Enable the \"Export Muse Chat to Markdown\" plugin under Skills & Plugins first")
       }
       guard let id = activeAccountId, let entry = warmPool[id] else { throw AppError("Open a Muse account first") }
-      guard let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.exportConversationJs)) as? String,
-            let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
-            (obj["ok"] as? Bool) == true,
-            let msgs = obj["messages"] as? [[String: Any]], !msgs.isEmpty else {
+      var raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
+      var obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+      var msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      if msgs.isEmpty {
+        raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.exportConversationJs)) as? String ?? "{}"
+        obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+        msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      }
+      guard !msgs.isEmpty else {
         throw AppError("No exportable conversation on the current page")
       }
       let accName = store.accounts.first(where: { $0.id == id })?.alias ?? "Muse"
@@ -4758,6 +4790,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let href = (params["href"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = (params["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let entry = try await prepareAccountViewForRelay(accId)
+        let prevUrl = entry.webView.url?.absoluteString ?? ""
         let clickJs = MuseScripts.buildRelayClickItemJs(href: href, label: label)
         var raw = (try? await entry.webView.evaluateJavaScript(clickJs)) as? String ?? "{}"
         var res = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
@@ -4765,7 +4798,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           let openRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayOpenSideChatsJs)) as? String ?? "{}"
           let openObj = (try? JSONSerialization.jsonObject(with: Data(openRaw.utf8)) as? [String: Any]) ?? [:]
           if (openObj["clicked"] as? Bool) == true {
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            try? await Task.sleep(nanoseconds: 220_000_000)
             raw = (try? await entry.webView.evaluateJavaScript(clickJs)) as? String ?? "{}"
             res = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
           }
@@ -4774,7 +4807,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
            let host = u.host?.lowercased(), host == "muse.ai" || host.hasSuffix(".muse.ai") {
           entry.webView.load(URLRequest(url: u))
         }
-        try? await Task.sleep(nanoseconds: 850_000_000)
+        // Adaptive fast settle: return as soon as SPA route changes (~180-300ms instead of fixed 850ms)
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        for _ in 0..<5 {
+          let curUrl = entry.webView.url?.absoluteString ?? ""
+          if !curUrl.isEmpty && curUrl != prevUrl { break }
+          try? await Task.sleep(nanoseconds: 120_000_000)
+        }
         let chatObj = await readChatWithHydrationRetry(entry)
         return (true, [
           "accountId": accId,

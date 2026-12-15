@@ -99,6 +99,23 @@ to its authors.
 - **Release safety** — CI builds for every platform, and a release check
   that refuses to ship stale or wrong-version assets.
 
+### New in v1.8.2
+
+- **Merged from upstream v1.7.10–v1.7.12** (desktop, credited to the
+  upstream authors): one-click **EN/中 language toggle** in the top bar,
+  Windows shortcut labels (Ctrl instead of ⌘), localized scraped dates /
+  token counts / quota badges, bilingual release notes, inline
+  approval-card support with an audio alert fallback, conversation
+  export and best-quota handoff fixes on Windows, Windows updater
+  through the system proxy, and WebView performance work (less flicker,
+  fewer reflows). Fork behaviour is kept: English-first UI,
+  auto-approve Filtered/Full with the Review sheet, per-account proxy,
+  and "Always allow" is never auto-clicked.
+- **Desktop proxy authentication fix** — macOS/Windows now keep the
+  username/password of per-account SOCKS5/HTTP proxies, so
+  authenticated proxies (e.g. Dante) connect from the desktop app.
+  Re-paste the full proxy address once if it was saved before this fix.
+
 ### New in v1.8.1
 
 - **Auto-approve opens the Review sheet** — tasks waiting behind an
