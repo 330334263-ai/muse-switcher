@@ -653,75 +653,127 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /** iOS inline navigation bar: 44 tall, centred headline
+     *  semibold title, plain accent back button on the left. */
     private fun header(title: String, back: (() -> Unit)? = null): View {
         val row = ui.row()
+        row.minimumHeight = ui.dp(44)
         if (back != null) {
-            row.addView(ui.button("‹ Back") { back() }, ui.lp(ui.wrap, end = 10))
+            val backBtn = ui.textButton("\u2039 Back") { back() }
+            backBtn.contentDescription = L10n.tr("Back")
+            row.addView(backBtn, ui.lp(ui.wrap))
+            // Balance the back button so the title stays centred.
+            val titleView = ui.label(title, 17f, ui.text, semibold = true)
+            titleView.gravity = Gravity.CENTER
+            titleView.maxLines = 1
+            titleView.ellipsize = android.text.TextUtils.TruncateAt.END
+            row.addView(titleView, ui.lp(0, weight = 1f))
+            row.addView(ui.spacer(0), ui.lp(ui.dp(64), 0))
+        } else {
+            val titleView = ui.label(title, 17f, ui.text, semibold = true)
+            titleView.gravity = Gravity.CENTER
+            row.addView(titleView, ui.lp(0, weight = 1f))
         }
-        row.addView(ui.title(title, 21f), ui.lp(0, weight = 1f))
+        return row
+    }
+
+    /** Inline nav title for the four tab roots (Accounts / Monitor /
+     *  Sessions / Settings on iOS), with an optional trailing plain
+     *  icon button like the iOS toolbar refresh. */
+    private fun tabHeader(title: String, trailing: View? = null): View {
+        val row = ui.row()
+        row.minimumHeight = ui.dp(44)
+        row.addView(ui.spacer(0), ui.lp(ui.dp(40), 0))
+        val titleView = ui.label(title, 17f, ui.text, semibold = true)
+        titleView.gravity = Gravity.CENTER
+        row.addView(titleView, ui.lp(0, weight = 1f))
+        if (trailing != null) row.addView(trailing)
+        else row.addView(ui.spacer(0), ui.lp(ui.dp(40), 0))
+        return row
+    }
+
+    /** AUTO-APPROVE / PROXY capsules, iOS AccountBadgesView order
+     *  and wording; proxy only badges while actually enabled. */
+    private fun accountBadges(acc: MuseAccount, onDark: Boolean = false): View {
+        val row = ui.row()
+        var first = true
+        if (acc.autoApprove) {
+            row.addView(ui.accountBadge(
+                "✓ AUTO-APPROVE · ${acc.autoApproveModeLabel}",
+                ui.warn, onDark))
+            first = false
+        }
+        if (acc.proxy?.isActive == true) {
+            row.addView(ui.accountBadge("◎ PROXY", ui.indigo, onDark),
+                ui.lp(ui.wrap, start = if (first) 0 else 6))
+        }
         return row
     }
 
     // ---- Dashboard ----
 
+    /** The two quota lines, iOS QuotaTwoLinesView + QuotaMeter:
+     *  label + "% left" (subheadline semibold/bold), bar, detail
+     *  caption; bar and detail are always present (empty track /
+     *  blank caption when unknown) so the height never changes
+     *  when quota loads. Never merged into one number. */
     private fun quotaRows(acc: MuseAccount): View {
         val snap = store.quota[acc.id]
         val col = ui.column()
-        if (snap == null) {
-            // Unchecked: still two rows (Free plan + Additional
-            // tokens), honestly marked not checked yet.
-            for (label in listOf("Free plan", "Additional tokens")) {
-                val r = ui.row()
-                r.addView(ui.label(label, 15f, ui.text, true), ui.lp(0, weight = 1f))
-                r.addView(ui.label("—", 15f, ui.muted, true, translate = false))
-                col.addView(r)
-                col.addView(ui.spacer(6))
-                col.addView(ui.quotaBar(0))
-                col.addView(ui.spacer(12))
-            }
-            val text = if (webViews.quota.isRefreshing(acc.id)) "Checking quota…"
-            else "Open to check quota" + (acc.lastOpenedAt?.let { " · last opened " + ui.relativeTime(it) } ?: "")
-            col.addView(ui.mutedLabel(text, 13f))
-            return col
-        }
-        // One QuotaMeter per row, like iOS Theme.QuotaMeter: label + "% left"
-        // on top, the bar under it, then value + subtext as a caption.
-        fun addRow(label: String?, value: String?, sub: String?, remaining: Int?) {
-            if (label == null && value == null) return
+        fun addRow(label: String, labelIsUserText: Boolean, value: String?,
+                   sub: String?, remaining: Int?, first: Boolean) {
+            if (!first) col.addView(ui.spacer(12))
             val r = ui.row()
-            r.addView(ui.label(label ?: "Quota", 15f, ui.text, true, translate = label == null),
-                ui.lp(0, weight = 1f))
-            if (remaining != null) {
-                r.addView(ui.label("$remaining% left", 15f, ui.quotaColor(remaining), true))
-            } else if (!value.isNullOrEmpty()) {
-                r.addView(ui.label(value, 15f, ui.text, true, translate = false))
+            r.addView(ui.label(label, 15f, ui.text, semibold = true,
+                translate = !labelIsUserText).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, ui.lp(0, weight = 1f))
+            when {
+                remaining != null -> r.addView(
+                    ui.label("$remaining% left", 15f, ui.quotaColor(remaining), true),
+                    ui.lp(ui.wrap, start = 8))
+                !value.isNullOrEmpty() -> r.addView(
+                    ui.label(value, 15f, ui.text, semibold = true, translate = false),
+                    ui.lp(ui.wrap, start = 8))
             }
             col.addView(r)
-            if (remaining != null) {
-                col.addView(ui.spacer(6)); col.addView(ui.quotaBar(remaining))
-            }
+            col.addView(ui.spacer(6))
+            col.addView(ui.quotaBar(remaining ?: 0))
             val detail = listOfNotNull(
                 if (remaining != null) value?.takeIf { it.isNotBlank() } else null,
                 sub?.takeIf { it.isNotBlank() }
-            ).joinToString(" · ")
-            if (detail.isNotEmpty()) {
-                col.addView(ui.spacer(6)); col.addView(ui.mutedLabel(detail, 12f, translate = false))
-            }
-            col.addView(ui.spacer(12))
+            ).joinToString(" \u00b7 ")
+            col.addView(ui.spacer(6))
+            col.addView(ui.mutedLabel(detail.ifEmpty { " " }, 12f, translate = false).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
         }
-        addRow(snap.planLabel, snap.planValue, snap.planSubtext, snap.planRemainingPercent)
-        // Second row always present, even when the page gave no
-        // additional-token reading for this account.
+        if (snap == null) {
+            val lastOpened = acc.lastOpenedAt?.let {
+                " \u00b7 last opened " + ui.relativeTime(it)
+            } ?: ""
+            addRow("Free plan", false, "\u2014",
+                L10n.tr("Open to check quota" + lastOpened), null, first = true)
+            addRow("Additional tokens", false, "\u2014", null, null, first = false)
+            return col
+        }
+        addRow(snap.planLabel, true, snap.planValue, snap.planSubtext,
+            snap.planRemainingPercent, first = true)
         if (snap.extraLabel == null && snap.extraValue == null &&
             snap.extraRemainingPercent == null
         ) {
-            addRow("Additional tokens", "—", L10n.tr("Not checked yet"), null)
+            // Placeholder meter, exactly as tall as a loaded one.
+            addRow("Additional tokens", false, "\u2014", null, null, first = false)
         } else {
-            addRow(snap.extraLabel ?: "Additional tokens", snap.extraValue,
-                snap.extraSubtext, snap.extraRemainingPercent)
+            addRow(snap.extraLabel ?: "Additional tokens", snap.extraLabel != null,
+                snap.extraValue, snap.extraSubtext, snap.extraRemainingPercent,
+                first = false)
         }
+        col.addView(ui.spacer(12))
         col.addView(ui.mutedLabel(
-            "◷ " + (if (webViews.quota.isRefreshing(acc.id)) "Refreshing… · " else "") +
+            "\u25f7 " + (if (webViews.quota.isRefreshing(acc.id)) "Refreshing\u2026 \u00b7 " else "") +
                 "Checked " + ui.relativeTime(snap.checkedAt), 12f
         ))
         return col
@@ -729,51 +781,60 @@ class MainActivity : Activity() {
 
     // ---- Bottom tab bar: Akun · Monitor · + · Sesi · Pengaturan ----
 
+    /** iOS tab bar: five equal items, SF-symbol-sized glyph over a
+     *  10pt label, selected item in accent on a soft accent pill
+     *  (the iOS glass selection), the rest secondary. The centre
+     *  item is plus.circle.fill + "Add account" like iOS, never a
+     *  selected state — it opens the add-account screen. Glyphs
+     *  stand in for SF Symbols (person.2 / gauge / plus.circle /
+     *  person.3 / gearshape); the glass material cannot match. */
     private fun bottomTabBar(current: Screen): View {
         val wrap = ui.column()
         wrap.addView(ui.hairline(ui.line))
         val bar = ui.row()
         bar.setBackgroundColor(ui.card)
-        bar.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(8))
-        fun tab(glyph: String, label: String, target: Screen) {
-            val selected = current == target
+        bar.setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(6))
+        fun tab(glyph: String, label: String, target: Screen?, glyphSize: Float = 22f) {
+            val selected = target != null && current == target
             val item = ui.column()
             item.gravity = Gravity.CENTER_HORIZONTAL
-            val icon = ui.label(glyph, 20f, if (selected) ui.accent else ui.muted, true)
+            item.setPadding(ui.dp(2), ui.dp(5), ui.dp(2), ui.dp(5))
+            if (selected) {
+                item.background = ui.rounded(
+                    Color.argb(31, Color.red(ui.accent), Color.green(ui.accent),
+                        Color.blue(ui.accent)), 100)
+            }
+            val color = if (selected) ui.accent else ui.muted
+            val icon = ui.label(glyph, glyphSize, color, translate = false)
             icon.gravity = Gravity.CENTER
-            val text = ui.label(label, 11f, if (selected) ui.accent else ui.muted, selected)
+            if (glyph == "+") {
+                // plus.circle: ring drawn, not a glyph that may
+                // be missing from the device font.
+                icon.textSize = 20f
+                icon.layoutParams = LinearLayout.LayoutParams(ui.dp(26), ui.dp(26))
+                icon.background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(Color.TRANSPARENT)
+                    setStroke(ui.dp(2), color)
+                }
+            }
+            val text = ui.label(label, 10f, color, semibold = selected)
             text.gravity = Gravity.CENTER
+            text.maxLines = 1
+            text.ellipsize = android.text.TextUtils.TruncateAt.END
             item.addView(icon)
-            item.addView(text)
+            item.addView(text, ui.lp(ui.match, top = 2))
             item.isClickable = true
             item.contentDescription = L10n.tr(label)
-            item.setOnClickListener { if (current != target) show(target) }
-            bar.addView(item, ui.lp(0, weight = 1f))
+            item.setOnClickListener {
+                if (target == null) show(Screen.AddAccount)
+                else if (current != target) show(target)
+            }
+            bar.addView(item, ui.lp(0, weight = 1f, start = 2, end = 2))
         }
         tab("⌂", "Accounts", Screen.Dashboard)
         tab("≋", "Monitor", Screen.Monitor)
-        // Centre + : add account (login / import cookies / import
-        // backup / optional proxy / tutorial — the existing screen).
-        val plusWrap = ui.column()
-        plusWrap.gravity = Gravity.CENTER_HORIZONTAL
-        val plus = TextView(this).apply {
-            text = "+"
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            textSize = 26f
-            typeface = android.graphics.Typeface.create(
-                android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-            background = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.OVAL
-                setColor(ui.accent)
-            }
-            layoutParams = LinearLayout.LayoutParams(ui.dp(52), ui.dp(52))
-            isClickable = true
-            contentDescription = L10n.tr("Add account")
-            setOnClickListener { show(Screen.AddAccount) }
-        }
-        plusWrap.addView(plus)
-        bar.addView(plusWrap, ui.lp(0, weight = 1f))
+        tab("+", "Add account", null, glyphSize = 26f)
         tab("▦", "Sessions", Screen.Groups)
         tab("⚙", "Settings", Screen.Settings)
         wrap.addView(bar)
@@ -804,24 +865,33 @@ class MainActivity : Activity() {
     // ---- Quota two-row renderers (Free plan + Additional tokens,
     // always separate, never merged into one number) ----
 
-    /** White/dark-on-account-colour quota rows for the big card. */
+    /** White-on-account-colour quota rows for the big card: the
+     *  same two QuotaMeters as quotaRows, onDark. Placeholder
+     *  wording matches iOS exactly (plan detail is "Open to check
+     *  quota", additional detail blank), and every row keeps its
+     *  bar + detail line so the card height never changes. */
     private fun quotaRowsOnColor(acc: MuseAccount, darkText: Boolean): View {
         val snap = store.quota[acc.id]
         val col = ui.column()
-        val main = if (darkText) Color.parseColor("#16181F") else Color.WHITE
-        val sub = if (darkText) Color.parseColor("#454A5E")
+        val main = if (darkText) Color.BLACK else Color.WHITE
+        val sub = if (darkText) Color.argb(153, 60, 60, 67)
             else Color.argb(217, 255, 255, 255)
         fun addRow(label: String, labelIsUserText: Boolean, value: String?,
-                   subtext: String?, remaining: Int?) {
+                   subtext: String?, remaining: Int?, first: Boolean) {
+            if (!first) col.addView(ui.spacer(12))
             val r = ui.row()
-            r.addView(ui.label(label, 15f, main, true, translate = !labelIsUserText),
-                ui.lp(0, weight = 1f))
+            r.addView(ui.label(label, 15f, main, semibold = true,
+                translate = !labelIsUserText).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, ui.lp(0, weight = 1f))
             val right = when {
                 remaining != null -> "$remaining% left"
                 !value.isNullOrEmpty() -> value
-                else -> "—"
+                else -> "\u2014"
             }
-            r.addView(ui.label(right, 15f, main, true, translate = remaining == null))
+            r.addView(ui.label(right, 15f, main, true,
+                translate = remaining != null), ui.lp(ui.wrap, start = 8))
             col.addView(r)
             col.addView(ui.spacer(6))
             col.addView(if (darkText) ui.quotaBar(remaining ?: 0)
@@ -829,54 +899,116 @@ class MainActivity : Activity() {
             val detail = listOfNotNull(
                 if (remaining != null) value?.takeIf { it.isNotBlank() } else null,
                 subtext?.takeIf { it.isNotBlank() }
-            ).joinToString(" · ")
-            // Detail line always present (blank placeholder) so
-            // the row is exactly as tall before quota loads.
-            col.addView(ui.spacer(5))
+            ).joinToString(" \u00b7 ")
+            col.addView(ui.spacer(6))
             col.addView(ui.label(detail.ifEmpty { " " }, 12f, sub,
                 translate = false).apply {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
             })
-            col.addView(ui.spacer(12))
         }
-        addRow(snap?.planLabel ?: "Free plan", snap != null, snap?.planValue,
-            snap?.planSubtext ?: if (snap == null) L10n.tr("Not checked yet") else null,
-            snap?.planRemainingPercent)
-        addRow(snap?.extraLabel ?: "Additional tokens", snap?.extraLabel != null,
-            snap?.extraValue,
-            snap?.extraSubtext ?: if (snap?.extraLabel == null) L10n.tr("Not checked yet") else null,
-            snap?.extraRemainingPercent)
+        if (snap == null) {
+            val lastOpened = acc.lastOpenedAt?.let {
+                " \u00b7 last opened " + ui.relativeTime(it)
+            } ?: ""
+            addRow("Free plan", false, "\u2014",
+                L10n.tr("Open to check quota" + lastOpened), null, first = true)
+            addRow("Additional tokens", false, "\u2014", null, null, first = false)
+            return col
+        }
+        addRow(snap.planLabel, true, snap.planValue, snap.planSubtext,
+            snap.planRemainingPercent, first = true)
+        if (snap.extraLabel == null && snap.extraValue == null &&
+            snap.extraRemainingPercent == null
+        ) {
+            addRow("Additional tokens", false, "\u2014", null, null, first = false)
+        } else {
+            addRow(snap.extraLabel ?: "Additional tokens", snap.extraLabel != null,
+                snap.extraValue, snap.extraSubtext, snap.extraRemainingPercent,
+                first = false)
+        }
         return col
     }
 
-    /** Compact two-quota text for the Semua Kartu grid cell. */
-    private fun quotaCompact(acc: MuseAccount): View {
+    /** Compact two quota lines for the grid card, iOS
+     *  gridQuotaLines: left-aligned, plan label + coloured
+     *  "% left" over a 5dp bar, then Additional tokens with
+     *  coloured "% left \u00b7 amount" over its own bar. Still two
+     *  lines, never combined, never centre-aligned text. */
+    private fun gridQuotaLines(acc: MuseAccount): View {
         val snap = store.quota[acc.id]
         val col = ui.column()
-        col.gravity = Gravity.CENTER_HORIZONTAL
-        fun line(s: String, bold: Boolean = false, userText: Boolean = true) {
-            val t = ui.label(s, 11f, if (bold) ui.text else ui.muted, bold,
-                translate = !userText)
-            t.gravity = Gravity.CENTER
-            t.maxLines = 1
-            t.ellipsize = android.text.TextUtils.TruncateAt.END
-            col.addView(t)
+        if (snap == null) {
+            col.addView(ui.mutedLabel("Open to check quota", 12f))
+            return col
         }
-        val planLabel = snap?.planLabel ?: "Free plan"
-        val planRem = snap?.planRemainingPercent
-        line(if (planRem != null) "$planLabel $planRem% left" else "$planLabel —",
-            userText = snap != null)
-        val extraLabel = snap?.extraLabel ?: "Additional tokens"
-        line(extraLabel, userText = snap?.extraLabel != null)
-        val extraRem = snap?.extraRemainingPercent
-        val extraValue = snap?.extraValue?.takeIf { it.isNotBlank() }
-        line(when {
-            extraRem != null && extraValue != null -> "$extraRem% left · $extraValue"
-            extraRem != null -> "$extraRem% left"
-            extraValue != null -> extraValue
-            else -> "—"
-        }, bold = true)
+        // Plan line.
+        val planRow = ui.row()
+        planRow.addView(ui.label(snap.planLabel, 12f, ui.text, semibold = true,
+            translate = false).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, ui.lp(0, weight = 1f))
+        val planRem = snap.planRemainingPercent
+        if (planRem != null) {
+            planRow.addView(ui.label("$planRem% left", 12f,
+                ui.quotaColor(planRem), true), ui.lp(ui.wrap, start = 4))
+        } else if (snap.planValue.isNotEmpty()) {
+            planRow.addView(ui.label(snap.planValue, 12f, ui.text,
+                semibold = true, translate = false).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, ui.lp(ui.wrap, start = 4))
+        }
+        col.addView(planRow)
+        if (planRem != null) {
+            col.addView(ui.spacer(3))
+            col.addView(ui.quotaBar(planRem, heightDp = 5))
+        }
+        snap.planSubtext?.takeIf { it.isNotBlank() }?.let { sub ->
+            col.addView(ui.spacer(3))
+            col.addView(ui.mutedLabel(sub, 11f, translate = false).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+        }
+        col.addView(ui.spacer(8))
+        // Additional tokens line.
+        col.addView(ui.label(snap.extraLabel ?: "Additional tokens", 12f,
+            ui.text, semibold = true,
+            translate = snap.extraLabel == null).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        val extraRem = snap.extraRemainingPercent
+        val extraValue = snap.extraValue?.takeIf { it.isNotBlank() }
+        when {
+            extraRem != null -> {
+                col.addView(ui.spacer(3))
+                col.addView(ui.label(
+                    if (extraValue != null) "$extraRem% left \u00b7 $extraValue"
+                    else "$extraRem% left",
+                    12f, ui.quotaColor(extraRem), true,
+                    translate = true).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                col.addView(ui.spacer(3))
+                col.addView(ui.quotaBar(extraRem, heightDp = 5))
+            }
+            extraValue != null -> {
+                col.addView(ui.spacer(3))
+                col.addView(ui.label(extraValue, 12f, ui.text,
+                    semibold = true, translate = false).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+            }
+            else -> {
+                col.addView(ui.spacer(3))
+                col.addView(ui.mutedLabel("\u2014", 12f, translate = false))
+            }
+        }
         return col
     }
 
@@ -887,7 +1019,13 @@ class MainActivity : Activity() {
         val n = store.accounts.size
         val loggedIn = store.accounts.count { it.cookies.isNotEmpty() }
 
-        // Header: logo, Online · n akun, refresh. (Add account is the centre + tab.)
+        // Inline nav title, like iOS DashboardView.
+        col.addView(tabHeader("Accounts"))
+
+        // Header: 48 logo (radius 12), title3 bold name, green dot +
+        // subheadline "Online \u00b7 n accounts" (logged-in count, as
+        // iOS), plain refresh icon button. Add account is the
+        // centre + tab.
         val head = ui.row()
         // Same brand mark as the Mac/Windows app icon
         // (icons/icon512.png in the repo), not a generic tile.
@@ -897,27 +1035,50 @@ class MainActivity : Activity() {
                 "brand_logo", "drawable", packageName)
             if (resId != 0) setImageResource(resId)
             scaleType = ImageView.ScaleType.FIT_CENTER
+            background = ui.rounded(Color.TRANSPARENT, 12)
+            clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(ui.dp(48), ui.dp(48))
             contentDescription = "Muse Switcher"
         }
         head.addView(brandLogo)
         val headCol = ui.column()
-        headCol.addView(ui.title("Muse Switcher", 22f))
-        headCol.addView(ui.mutedLabel("Online · $n account(s)", 13f))
+        headCol.addView(ui.title("Muse Switcher", 20f).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        val onlineRow = ui.row()
+        val onlineDot = View(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(ui.green)
+            }
+            layoutParams = LinearLayout.LayoutParams(ui.dp(8), ui.dp(8))
+        }
+        onlineRow.addView(onlineDot)
+        onlineRow.addView(ui.mutedLabel(
+            if (loggedIn == 1) "Online \u00b7 1 account"
+            else "Online \u00b7 $loggedIn accounts", 15f).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, ui.lp(ui.wrap, start = 5))
+        headCol.addView(onlineRow, ui.lp(ui.match, top = 1))
         head.addView(headCol, ui.lp(0, weight = 1f, start = 12))
         val refreshing = store.accounts.any { webViews.quota.isRefreshing(it.id) }
-        val refreshBtn = ui.button(if (refreshing) "…" else "↻") { refreshLiveQuota() }
+        val refreshBtn = ui.iconButton(
+            if (refreshing) "\u2026" else "\u21bb", glyphSize = 20f
+        ) { refreshLiveQuota() }
+        refreshBtn.contentDescription = L10n.tr("Refresh quota")
         if (refreshing) { refreshBtn.isEnabled = false; refreshBtn.alpha = 0.6f }
-        head.addView(refreshBtn, ui.lp(ui.wrap, end = 8))
+        head.addView(refreshBtn)
         col.addView(head)
         col.addView(ui.spacer(16))
 
         if (store.accounts.isEmpty()) {
             val empty = ui.column()
             empty.gravity = Gravity.CENTER_HORIZONTAL
-            empty.addView(ui.gradientTile("👥", 84, 34f, 42))
+            empty.addView(ui.gradientTile("\ud83d\udc65", 84, 34f, 42))
             empty.addView(ui.spacer(16))
-            empty.addView(ui.label("No accounts yet", 20f, ui.text, true))
+            empty.addView(ui.label("No accounts yet", 22f, ui.text, true))
             empty.addView(ui.spacer(6))
             val desc = ui.mutedLabel(
                 "Add your first Muse account and switch between accounts without logging in again. " +
@@ -930,31 +1091,54 @@ class MainActivity : Activity() {
             }, ui.lp(ui.match))
             empty.addView(ui.spacer(8))
             empty.addView(ui.textButton("Import a backup instead") { pickImportFile() })
-            col.addView(ui.cardView(empty))
+            val emptyCard = ui.cardView(empty)
+            emptyCard.setPadding(ui.dp(24), ui.dp(24), ui.dp(24), ui.dp(24))
+            col.addView(ui.spacer(8))
+            col.addView(emptyCard)
             val page = ui.column(col)
-            page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(24))
+            page.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(32))
             return ui.scroll(page)
         }
 
-        // Chips: Semua / Aktif + update chip when a release is known.
+        // Chips: All / Active (no counts, iOS) + Manage on the right.
         val chipRow = ui.row()
-        chipRow.addView(ui.chip("All ($n)", !accountFilterActiveOnly) {
+        chipRow.addView(ui.chip("All", !accountFilterActiveOnly) {
             if (accountFilterActiveOnly) {
                 accountFilterActiveOnly = false; show(Screen.Dashboard)
             }
         }, ui.lp(ui.wrap, end = 8))
-        chipRow.addView(ui.chip("Active ($loggedIn)", accountFilterActiveOnly) {
+        chipRow.addView(ui.chip("Active", accountFilterActiveOnly) {
             if (!accountFilterActiveOnly) {
                 accountFilterActiveOnly = true; show(Screen.Dashboard)
             }
-        }, ui.lp(ui.wrap, end = 8))
-        updateInfo?.let { info ->
-            chipRow.addView(ui.chip("Update v${info.version} available", false) {
-                show(Screen.Settings)
-            }, ui.lp(ui.wrap))
-        }
+        }, ui.lp(ui.wrap))
+        chipRow.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
+        chipRow.addView(ui.textButton("Manage") {
+            manageReturn = Screen.Dashboard
+            manageSelected.clear()
+            show(Screen.Manage)
+        })
         col.addView(chipRow)
-        col.addView(ui.spacer(14))
+        // Update chip on its own row, iOS green capsule + Later.
+        // Tapping still goes to Settings, where Android downloads
+        // and installs the .apk (iOS opens the release page).
+        updateInfo?.let { info ->
+            col.addView(ui.spacer(16))
+            val updateRow = ui.row()
+            val updateChip = ui.label(
+                "⬇ Update v${info.version} available", 15f, Color.WHITE,
+                semibold = true)
+            updateChip.background = ui.rounded(ui.green, 100)
+            updateChip.setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9))
+            updateChip.maxLines = 1
+            updateChip.ellipsize = android.text.TextUtils.TruncateAt.END
+            updateChip.isClickable = true
+            updateChip.setOnClickListener { show(Screen.Settings) }
+            updateRow.addView(updateChip, ui.lp(ui.wrap, end = 10))
+            updateRow.addView(ui.textButton("Later") { dismissUpdate(info) })
+            col.addView(updateRow)
+        }
+        col.addView(ui.spacer(16))
 
         val visible = store.accounts.filter {
             !accountFilterActiveOnly || it.cookies.isNotEmpty()
@@ -976,7 +1160,7 @@ class MainActivity : Activity() {
         var deckAnimating = false
         val gridCardViews = mutableListOf<Pair<View, String>>()
         val dotsRow = ui.row()
-        val indicator = ui.mutedLabel("1 / ${visible.size}", 12f, translate = false)
+        val indicator = ui.label("1/${visible.size}", 12f, ui.muted, true, translate = false)
         var deckOffset = 0f
         var indicatorShown = -1
         var indicatorCount = -1
@@ -993,23 +1177,24 @@ class MainActivity : Activity() {
                 deckAccounts.size == indicatorCount) return
             indicatorShown = shown
             indicatorCount = deckAccounts.size
-            indicator.text = if (deckAccounts.isEmpty()) "0 / 0"
-                else "${shown + 1} / ${deckAccounts.size}"
+            indicator.text = if (deckAccounts.isEmpty()) "0/0"
+                else "${shown + 1}/${deckAccounts.size}"
             if (dotsRow.childCount != deckAccounts.size) {
                 dotsRow.removeAllViews()
                 deckAccounts.forEach { _ ->
                     val dot = View(this)
                     dot.layoutParams = LinearLayout.LayoutParams(
-                        ui.dp(8), ui.dp(8)).apply { marginEnd = ui.dp(6) }
+                        ui.dp(7), ui.dp(7)).apply { marginEnd = ui.dp(5) }
                     dotsRow.addView(dot)
                 }
             }
             for (i in 0 until dotsRow.childCount) {
                 val dot = dotsRow.getChildAt(i)
-                dot.background = ui.rounded(
-                    if (i == shown) ui.accent else ui.line, 4)
-                dot.layoutParams = dot.layoutParams.apply {
-                    width = ui.dp(if (i == shown) 18 else 8)
+                dot.background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(if (i == shown) ui.accent
+                        else Color.argb(89, Color.red(ui.muted),
+                            Color.green(ui.muted), Color.blue(ui.muted)))
                 }
             }
         }
@@ -1017,61 +1202,62 @@ class MainActivity : Activity() {
         fun buildDeckCard(acc: MuseAccount, deckIdx: Int): View {
             val darkText = ui.isLightColor(acc.colorHex)
             val inner = ui.column()
+            // Header row: 52 gradient avatar with white ring, name
+            // headline semibold, email subheadline white 85%.
             val top = ui.row()
-            top.gravity = Gravity.TOP
-            val initial = TextView(this).apply {
-                text = acc.name.trim().take(1).uppercase().ifEmpty { "?" }
-                gravity = Gravity.CENTER
-                setTextColor(try { Color.parseColor(acc.colorHex) }
-                    catch (e: Exception) { ui.accent })
-                textSize = 24f
-                typeface = android.graphics.Typeface.create(
-                    android.graphics.Typeface.DEFAULT,
-                    android.graphics.Typeface.BOLD)
+            val avatarFrame = FrameLayout(this)
+            avatarFrame.layoutParams =
+                LinearLayout.LayoutParams(ui.dp(52), ui.dp(52))
+            avatarFrame.addView(ui.avatar(acc.name, acc.colorHex, 52),
+                FrameLayout.LayoutParams(ui.dp(52), ui.dp(52)))
+            avatarFrame.addView(View(this).apply {
                 background = android.graphics.drawable.GradientDrawable().apply {
                     shape = android.graphics.drawable.GradientDrawable.OVAL
-                    setColor(Color.WHITE)
+                    setColor(Color.TRANSPARENT)
+                    setStroke(ui.dp(2), Color.argb(128, 255, 255, 255))
                 }
-                layoutParams = LinearLayout.LayoutParams(ui.dp(56), ui.dp(56))
-            }
-            top.addView(initial)
+            }, FrameLayout.LayoutParams(ui.dp(52), ui.dp(52)))
+            top.addView(avatarFrame)
             val names = ui.column()
-            val nameColor = if (darkText) Color.parseColor("#16181F") else Color.WHITE
-            val subColor = if (darkText) Color.parseColor("#454A5E")
+            val nameColor = if (darkText) Color.BLACK else Color.WHITE
+            val subColor = if (darkText) Color.argb(153, 60, 60, 67)
                 else Color.argb(217, 255, 255, 255)
-            names.addView(ui.label(acc.name, 20f, nameColor, true,
+            names.addView(ui.label(acc.name, 17f, nameColor, semibold = true,
                 translate = false).apply {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
             })
             names.addView(ui.label(
                 acc.email ?: if (acc.cookies.isNotEmpty()) "Logged in" else "Not logged in",
-                13f, subColor, translate = acc.email == null).apply {
+                15f, subColor, translate = acc.email == null).apply {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-            })
+            }, ui.lp(ui.match, top = 2))
             top.addView(names, ui.lp(0, weight = 1f, start = 12))
-            val badges = ui.column()
-            badges.gravity = Gravity.END
-            if (acc.autoApprove) {
-                badges.addView(ui.onColorBadge(
-                    if (acc.autoApproveFull) "AUTO-APPROVE FULL" else "AUTO-APPROVE",
-                    Color.parseColor("#16A34A")))
+            if (webViews.quota.isRefreshing(acc.id)) {
+                top.addView(ui.label("\u2026", 17f, nameColor, true,
+                    translate = false), ui.lp(ui.wrap, start = 8))
             }
-            if (acc.proxy?.isActive == true) {
-                if (acc.autoApprove) badges.addView(ui.spacer(6))
-                badges.addView(ui.onColorBadge("PROXY",
-                    Color.argb(102, 0, 0, 0)))
-            }
-            top.addView(badges)
             inner.addView(top)
-            inner.addView(ui.spacer(16))
-            inner.addView(quotaRowsOnColor(acc, darkText))
+            inner.addView(ui.spacer(14))
+            // Reserved badge row: same height with or without badges.
+            val badgeRow = ui.row()
+            badgeRow.minimumHeight = ui.dp(24)
+            badgeRow.addView(accountBadges(acc, onDark = !darkText))
+            inner.addView(badgeRow, ui.lp(ui.match, ui.dp(24)))
+            inner.addView(ui.spacer(14))
+            // Reserved quota height (iOS 124) so every deck card is
+            // exactly as tall before its quota loads as after.
+            inner.addView(quotaRowsOnColor(acc, darkText),
+                ui.lp(ui.match, ui.dp(124)))
+            inner.addView(ui.spacer(14))
             val openRow = ui.row()
-            openRow.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
-            openRow.addView(ui.whitePillButton("↗ Open") {
-                show(Screen.Account(acc.id))
-            }.apply { tag = "deck-open" })
+            openRow.addView(ui.whitePillButton(
+                "Open", textColor = ui.scaledColor(acc.colorHex, 0.75)
+            ) { show(Screen.Account(acc.id)) }.apply { tag = "deck-open" })
+            openRow.addView(ui.ghostPillButton("Details", darkText = darkText) {
+                show(Screen.AccountDetail(acc.id))
+            }.apply { tag = "deck-details" }, ui.lp(ui.wrap, start = 10))
             inner.addView(openRow)
             val card = ui.colorCard(inner, acc.colorHex) { show(Screen.Account(acc.id)) }
             card.contentDescription = acc.name
@@ -1189,7 +1375,7 @@ class MainActivity : Activity() {
             fun enableTree(v: View, root: Boolean = true) {
                 // Only the card itself and its Open button take
                 // taps; other children must not swallow them.
-                v.isClickable = root || v.tag == "deck-open"
+                v.isClickable = root || v.tag == "deck-open" || v.tag == "deck-details"
                 v.isLongClickable = root
                 if (v is ViewGroup) {
                     for (i in 0 until v.childCount) enableTree(v.getChildAt(i), false)
@@ -1336,23 +1522,36 @@ class MainActivity : Activity() {
                 "No active accounts yet. Open an account and sign in, or switch to All.", 14f)))
             col.addView(ui.spacer(8))
         }
-        col.addView(ui.spacer(8))
+        col.addView(ui.spacer(16))
         val indRow = ui.row()
-        indRow.addView(dotsRow, ui.lp(0, weight = 1f))
-        indRow.addView(indicator)
+        indRow.addView(dotsRow)
+        indRow.addView(indicator, ui.lp(ui.wrap, start = 3))
+        indRow.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
         // Same navigation as the swipe: down = previous, up = next.
-        indRow.addView(ui.textButton("⌄") { advanceDeck(-1) },
-            ui.lp(ui.wrap, start = 8))
-        indRow.addView(ui.textButton("⌃") { advanceDeck(1) },
-            ui.lp(ui.wrap))
+        // iOS chevron capsules, 32x28 on the card surface.
+        fun chevron(glyph: String, step: Int): TextView =
+            ui.label(glyph, 12f, ui.accent, true, translate = false).apply {
+                gravity = Gravity.CENTER
+                background = ui.rounded(ui.card, 100, ui.line)
+                layoutParams = LinearLayout.LayoutParams(ui.dp(32), ui.dp(28))
+                isClickable = true
+                setOnClickListener { advanceDeck(step) }
+            }
+        indRow.addView(chevron("\u2304", -1))
+        indRow.addView(chevron("\u2303", 1), ui.lp(ui.wrap, start = 8))
         col.addView(indRow)
-        col.addView(ui.spacer(14))
+        col.addView(ui.spacer(16))
 
         // Search filters big cards + grid in place (focus/keyboard
         // untouched, same as the old dashboard).
-        val noSearchResults = ui.mutedLabel("", 14f)
+        val noSearchLabel = ui.mutedLabel("", 13f)
+        noSearchLabel.gravity = Gravity.CENTER
+        val noSearchResults = ui.cardView(noSearchLabel)
         noSearchResults.visibility = View.GONE
-        val allCardsTitle = ui.label("All cards (${visible.size})", 15f, ui.text, true)
+        val noSearchSpacer = ui.spacer(16)
+        noSearchSpacer.visibility = View.GONE
+        val allCardsTitle = ui.title("All cards", 20f)
+        val allCardsCount = ui.countPill("${visible.size}")
         fun applyAccountSearch() {
             val query = accountSearchQuery.trim().lowercase()
             deckAccounts = visible.filter { acc ->
@@ -1366,9 +1565,9 @@ class MainActivity : Activity() {
                 val match = query.isEmpty() || haystack.contains(query)
                 card.visibility = if (match) View.VISIBLE else View.GONE
             }
-            allCardsTitle.text = L10n.tr("All cards ($shown)")
+            allCardsCount.text = if (shown == n) "$n" else L10n.tr("$shown of $n")
             if (shown == 0 && query.isNotEmpty()) {
-                noSearchResults.text = L10n.tr(
+                noSearchLabel.text = L10n.tr(
                     "No accounts match \"${accountSearchQuery.trim()}\". " +
                         "Try a different name or email, or clear the search " +
                         "to see all $n accounts.")
@@ -1376,9 +1575,20 @@ class MainActivity : Activity() {
             } else {
                 noSearchResults.visibility = View.GONE
             }
+            noSearchSpacer.visibility = noSearchResults.visibility
         }
+        // iOS searchBar: card surface radius 20, padding 12x10,
+        // magnifier, placeholder, clear circle only with text.
         val searchRow = ui.row()
-        val searchInput = ui.input("Search accounts…", accountSearchQuery)
+        searchRow.background = ui.rounded(ui.card, 20, ui.line)
+        searchRow.elevation = ui.dp(1).toFloat()
+        searchRow.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4))
+        searchRow.addView(ui.searchIcon())
+        val searchInput = ui.input(
+            "Search accounts by name or email", accountSearchQuery)
+        searchInput.background = null
+        searchInput.textSize = 17f
+        searchInput.setPadding(ui.dp(8), ui.dp(6), ui.dp(4), ui.dp(6))
         searchInput.imeOptions = EditorInfo.IME_ACTION_SEARCH
         searchInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEARCH) {
@@ -1389,9 +1599,18 @@ class MainActivity : Activity() {
                 true
             } else false
         }
-        // Clear (✕) only while there is text to clear (iOS parity:
-        // its xmark shows only when the query is non-empty).
-        val clearSearchBtn = ui.button("✕") { searchInput.setText("") }
+        val clearSearchBtn = ui.label("\u2715", 10f, Color.WHITE, true,
+            translate = false).apply {
+            gravity = Gravity.CENTER
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(ui.muted)
+            }
+            layoutParams = LinearLayout.LayoutParams(ui.dp(18), ui.dp(18))
+            isClickable = true
+            contentDescription = L10n.tr("Clear search")
+            setOnClickListener { searchInput.setText("") }
+        }
         clearSearchBtn.visibility =
             if (accountSearchQuery.isEmpty()) View.GONE else View.VISIBLE
         searchInput.addTextChangedListener(object : TextWatcher {
@@ -1406,48 +1625,60 @@ class MainActivity : Activity() {
             }
         })
         searchRow.addView(searchInput, ui.lp(0, weight = 1f))
-        searchRow.addView(clearSearchBtn, ui.lp(ui.wrap, start = 8))
+        searchRow.addView(clearSearchBtn)
         col.addView(searchRow)
-        col.addView(ui.spacer(10))
+        col.addView(ui.spacer(16))
         col.addView(noSearchResults)
-        col.addView(ui.spacer(6))
+        col.addView(noSearchSpacer)
 
-        // Grid Semua Kartu: tap opens, long-press = detail.
+        // All cards grid: two columns like iOS, tap opens,
+        // long-press = detail.
         val gridHead = ui.row()
-        gridHead.addView(allCardsTitle, ui.lp(0, weight = 1f))
-        gridHead.addView(ui.mutedLabel("Tap to open · long-press for details", 11f))
+        gridHead.addView(allCardsTitle)
+        gridHead.addView(allCardsCount, ui.lp(ui.wrap, start = 8))
         col.addView(gridHead)
-        col.addView(ui.spacer(10))
+        col.addView(ui.spacer(12))
         var gridRow: LinearLayout? = null
         visible.forEachIndexed { index, acc ->
-            if (index % 3 == 0) {
+            if (index % 2 == 0) {
                 gridRow = ui.row()
                 gridRow!!.gravity = Gravity.TOP
                 col.addView(gridRow)
-                col.addView(ui.spacer(10))
+                col.addView(ui.spacer(12))
             }
             val cellInner = ui.column()
-            cellInner.gravity = Gravity.CENTER_HORIZONTAL
-            val avatar = ui.avatar(acc.name, acc.colorHex, 36)
-            avatar.layoutParams = LinearLayout.LayoutParams(ui.dp(36), ui.dp(36))
-                .apply { gravity = Gravity.CENTER_HORIZONTAL }
-            cellInner.addView(avatar)
-            val dot = ui.label("●", 8f,
-                if (acc.cookies.isNotEmpty()) Color.parseColor("#22C55E") else ui.muted,
-                translate = false)
-            dot.gravity = Gravity.CENTER
-            cellInner.addView(dot)
-            val name = ui.label(acc.name, 14f, ui.text, true, translate = false)
-            name.gravity = Gravity.CENTER
-            name.maxLines = 1
-            name.ellipsize = android.text.TextUtils.TruncateAt.END
-            cellInner.addView(name)
-            cellInner.addView(ui.spacer(4))
-            cellInner.addView(quotaCompact(acc))
+            val headRow = ui.row()
+            headRow.addView(ui.avatarWithStatus(
+                acc.name, acc.colorHex, 36, acc.cookies.isNotEmpty()))
+            val names = ui.column()
+            names.addView(ui.label(acc.name, 15f, ui.text, semibold = true,
+                translate = false).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            names.addView(ui.mutedLabel(
+                acc.email ?: if (acc.cookies.isNotEmpty()) "Logged in"
+                else "Not logged in",
+                11f, translate = acc.email == null).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, ui.lp(ui.match, top = 1))
+            headRow.addView(names, ui.lp(0, weight = 1f, start = 8))
+            if (webViews.quota.isRefreshing(acc.id)) {
+                headRow.addView(ui.label("\u2026", 15f, ui.muted, true,
+                    translate = false), ui.lp(ui.wrap, start = 4))
+            }
+            cellInner.addView(headRow)
+            if (acc.autoApprove || acc.proxy?.isActive == true) {
+                cellInner.addView(ui.spacer(10))
+                cellInner.addView(accountBadges(acc))
+            }
+            cellInner.addView(ui.spacer(10))
+            cellInner.addView(gridQuotaLines(acc))
             val cell = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = ui.rounded(ui.card, 18, ui.line)
-                setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(12))
+                background = ui.rounded(ui.card, 20, ui.line)
+                setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
                 elevation = ui.dp(1).toFloat()
                 addView(cellInner)
                 isClickable = true
@@ -1458,32 +1689,27 @@ class MainActivity : Activity() {
             // Height must be WRAP_CONTENT, never MATCH_PARENT: in a
             // wrap-height horizontal LinearLayout, Android defers
             // MATCH_PARENT-height children and sizes them to the
-            // tallest non-MATCH_PARENT sibling — here only the 0dp
-            // padding spacer — so every grid cell measured 0 tall
-            // and "All cards" rendered as empty space (emulator
-            // screenshot 2026-12-17). Content is fixed-shape
-            // (avatar + 1-line name + 3 quota lines), so wrap
-            // heights match across the row.
+            // tallest non-MATCH_PARENT sibling, so grid cells
+            // measured 0 tall and "All cards" rendered as empty
+            // space (emulator screenshot 2026-12-17).
             cell.layoutParams = LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (index % 3 != 2) marginEnd = ui.dp(10)
+                if (index % 2 == 0) marginEnd = ui.dp(12)
             }
             gridRow!!.addView(cell)
             gridCardViews.add(Pair(cell,
                 (acc.name + " " + (acc.email ?: "")).lowercase()))
-            if (index == visible.size - 1 && index % 3 != 2) {
-                // Pad the last row so cells keep their third width.
-                repeat(2 - index % 3) {
-                    gridRow!!.addView(ui.spacer(0),
-                        LinearLayout.LayoutParams(0, 0, 1f))
-                }
+            if (index == visible.size - 1 && index % 2 == 0) {
+                // Pad the last row so the cell keeps its half width.
+                gridRow!!.addView(ui.spacer(0),
+                    LinearLayout.LayoutParams(0, 0, 1f))
             }
         }
         applyAccountSearch()
         refreshIndicator()
 
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(24))
+        page.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
     }
 
@@ -1491,81 +1717,105 @@ class MainActivity : Activity() {
 
     private fun monitorScreen(): View {
         val col = ui.column()
-        val head = ui.row()
-        head.addView(ui.title("Monitor", 24f), ui.lp(0, weight = 1f))
         val refreshing = store.accounts.any { webViews.quota.isRefreshing(it.id) }
-        val refreshBtn = ui.button(if (refreshing) "…" else "↻") { refreshLiveQuota() }
+        val refreshBtn = ui.iconButton(
+            if (refreshing) "\u2026" else "\u21bb", glyphSize = 20f
+        ) { refreshLiveQuota() }
+        refreshBtn.contentDescription = L10n.tr("Refresh quota")
         if (refreshing) { refreshBtn.isEnabled = false; refreshBtn.alpha = 0.6f }
-        head.addView(refreshBtn, ui.lp(ui.wrap))
-        col.addView(head)
-        col.addView(ui.spacer(6))
-        col.addView(ui.mutedLabel(
-            "Sorted by Free plan remaining. Additional tokens are shown separately per account, never merged into one number.", 13f))
+        col.addView(tabHeader("Monitor", refreshBtn))
         col.addView(ui.spacer(16))
 
-        // Most quota left (old dashboard hero, now Monitor summary).
-        val best = store.accounts.mapNotNull { acc ->
-            store.quota[acc.id]?.planRemainingPercent?.let { acc to it }
-        }.maxByOrNull { it.second }
-        if (best != null) {
+        if (store.accounts.isEmpty()) {
+            col.addView(ui.cardView(
+                ui.label("No accounts yet", 17f, ui.text, semibold = true)))
+            col.addView(ui.spacer(16))
+        } else {
+            // Most quota left hero (iOS mostQuotaCard): bolt circle,
+            // caption + name, Open pill, then the two quota lines.
+            val best = store.accounts.mapNotNull { acc ->
+                store.quota[acc.id]?.planRemainingPercent?.let { acc to it }
+            }.maxByOrNull { it.second }
             val heroInner = ui.column()
             val r = ui.row()
-            r.addView(ui.ghostCircle("⚡", 36, 16f))
+            r.addView(ui.ghostCircle("\u26a1", 36, 15f))
             val bestCol = ui.column()
             bestCol.addView(ui.whiteLabel("Most quota left", 12f, alpha = 217, bold = true))
-            bestCol.addView(ui.spacer(1))
-            bestCol.addView(ui.whiteLabel(
-                "${best.first.name} — ${best.second}% left", 17f, bold = true))
+            bestCol.addView(ui.label(best?.first?.name ?: "\u2014", 17f,
+                Color.WHITE, semibold = true, translate = false).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, ui.lp(ui.match, top = 1))
             r.addView(bestCol, ui.lp(0, weight = 1f, start = 12))
-            r.addView(ui.whitePillButton("Open") { show(Screen.Account(best.first.id)) })
+            if (best != null) {
+                r.addView(ui.whitePillButton("Open", padH = 14, padV = 7) {
+                    show(Screen.Account(best.first.id))
+                })
+            }
             heroInner.addView(r)
+            heroInner.addView(ui.spacer(12))
+            if (best != null) {
+                heroInner.addView(quotaRowsOnColor(best.first, darkText = false))
+            } else {
+                heroInner.addView(ui.whiteLabel(
+                    "Open an account and its quota will show up here.",
+                    15f, alpha = 230))
+            }
             col.addView(ui.heroCard(heroInner))
-            col.addView(ui.spacer(20))
-        } else if (store.accounts.isNotEmpty()) {
-            col.addView(ui.cardView(ui.mutedLabel(
-                "No quota checked yet. Open an account once and its quota fills in here.", 14f)))
-            col.addView(ui.spacer(20))
-        }
+            col.addView(ui.spacer(16))
+            col.addView(ui.mutedLabel(
+                "Sorted by Free plan remaining. Additional tokens are shown separately per account, never merged into one number.", 12f))
+            col.addView(ui.spacer(16))
 
-        // Per account: two quota rows, Free plan order.
-        val sorted = store.accounts.sortedByDescending {
-            store.quota[it.id]?.planRemainingPercent ?: -1
-        }
-        for (acc in sorted) {
-            val inner = ui.column()
-            val r = ui.row()
-            r.addView(ui.avatar(acc.name, acc.colorHex, 40))
-            val names = ui.column()
-            names.addView(ui.label(acc.name, 16f, ui.text, true, translate = false))
-            names.addView(ui.mutedLabel(
-                acc.email ?: if (acc.cookies.isNotEmpty()) "Logged in" else "Not logged in",
-                13f, translate = acc.email == null))
-            r.addView(names, ui.lp(0, weight = 1f, start = 12))
-            if (acc.autoApprove) {
-                r.addView(ui.badge("AUTO-APPROVE ${acc.autoApproveModeLabel.uppercase()}",
-                    true), ui.lp(ui.wrap, end = 6))
+            // Per account: two quota rows, Free plan order.
+            val sorted = store.accounts.sortedByDescending {
+                store.quota[it.id]?.planRemainingPercent ?: -1
             }
-            if (acc.proxy?.isActive == true) {
-                r.addView(ui.badge("PROXY", true), ui.lp(ui.wrap))
+            for (acc in sorted) {
+                val inner = ui.column()
+                val row = ui.row()
+                row.addView(ui.avatarWithStatus(
+                    acc.name, acc.colorHex, 44, acc.cookies.isNotEmpty()))
+                val names = ui.column()
+                names.addView(ui.label(acc.name, 17f, ui.text, semibold = true,
+                    translate = false).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                names.addView(ui.mutedLabel(
+                    acc.email ?: if (acc.cookies.isNotEmpty()) "Logged in"
+                    else "Not logged in",
+                    15f, translate = acc.email == null).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }, ui.lp(ui.match, top = 2))
+                row.addView(names, ui.lp(0, weight = 1f, start = 12))
+                row.addView(ui.label(
+                    if (webViews.quota.isRefreshing(acc.id)) "\u2026" else "\u203a",
+                    15f, ui.muted, true, translate = false),
+                    ui.lp(ui.wrap, start = 8))
+                inner.addView(row)
+                if (acc.autoApprove || acc.proxy?.isActive == true) {
+                    inner.addView(ui.spacer(12))
+                    inner.addView(accountBadges(acc))
+                }
+                inner.addView(ui.spacer(12))
+                inner.addView(quotaRows(acc))
+                val card = ui.cardView(inner) { show(Screen.Account(acc.id)) }
+                card.setOnLongClickListener { show(Screen.AccountDetail(acc.id)); true }
+                col.addView(card)
+                col.addView(ui.spacer(16))
             }
-            inner.addView(r)
-            inner.addView(ui.spacer(12))
-            inner.addView(quotaRows(acc))
-            val card = ui.cardView(inner) { show(Screen.Account(acc.id)) }
-            card.setOnLongClickListener { show(Screen.AccountDetail(acc.id)); true }
-            col.addView(card)
-            col.addView(ui.spacer(12))
-        }
-        if (store.accounts.isEmpty()) {
-            col.addView(ui.mutedLabel("No accounts yet."))
-            col.addView(ui.spacer(12))
         }
 
         // Auto-approve status + background service + log (moved
         // verbatim from the old dashboard card).
         val aaInner = ui.column()
-        aaInner.addView(ui.label("Auto-approve", 17f, ui.text, true))
-        aaInner.addView(ui.spacer(12))
+        aaInner.addView(ui.title("Auto-approve status", 20f))
+        aaInner.addView(ui.spacer(10))
+        aaInner.addView(ui.mutedLabel(
+            "${store.accounts.count { it.autoApprove }} of ${store.accounts.size} accounts have auto-approve on", 15f))
+        aaInner.addView(ui.spacer(10))
         aaInner.addView(ui.mutedLabel(
             "Off by default, per account (Manage accounts): Filtered clicks one-time “Allow” " +
                 "buttons but keeps payment, sending email/messages to people, delete-purpose, " +
@@ -1622,7 +1872,7 @@ class MainActivity : Activity() {
         col.addView(ui.cardView(aaInner))
 
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(24))
+        page.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
     }
 
@@ -1631,31 +1881,43 @@ class MainActivity : Activity() {
     private fun accountDetailScreen(id: String): View {
         val acc = store.account(id) ?: return dashboardScreen()
         val col = ui.column()
-        col.addView(header("Account details") { show(Screen.Dashboard) })
+        col.addView(header("Account detail") { show(Screen.Dashboard) })
         col.addView(ui.spacer(16))
+        val detailHead = ui.column()
         val r = ui.row()
-        r.addView(ui.avatar(acc.name, acc.colorHex, 56))
+        r.addView(ui.avatarWithStatus(
+            acc.name, acc.colorHex, 60, acc.cookies.isNotEmpty()))
         val names = ui.column()
-        names.addView(ui.label(acc.name, 20f, ui.text, true, translate = false))
+        names.addView(ui.label(acc.name, 20f, ui.text, true, translate = false).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
         names.addView(ui.mutedLabel(
             acc.email ?: if (acc.cookies.isNotEmpty()) "Logged in" else "Not logged in",
-            14f, translate = acc.email == null))
-        acc.proxy?.let { proxy ->
-            names.addView(ui.spacer(4))
-            names.addView(ui.badge(proxy.badgeText, proxy.enabled), ui.lp(ui.wrap))
-        }
-        if (acc.autoApprove) {
-            names.addView(ui.spacer(6))
-            names.addView(ui.label(
-                "🛡 Auto-approve ${acc.autoApproveModeLabel} — tool Allow buttons are clicked automatically",
-                13f, ui.warn, true))
-        }
+            15f, translate = acc.email == null).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, ui.lp(ui.match, top = 2))
+        names.addView(ui.mutedLabel(
+            acc.lastOpenedAt?.let { "Last opened " + ui.relativeTime(it) }
+                ?: "Never opened on this phone", 12f),
+            ui.lp(ui.match, top = 2))
         r.addView(names, ui.lp(0, weight = 1f, start = 14))
-        col.addView(r)
-        col.addView(ui.spacer(18))
+        detailHead.addView(r)
+        if (acc.autoApprove || acc.proxy?.isActive == true) {
+            detailHead.addView(ui.spacer(12))
+            detailHead.addView(accountBadges(acc))
+        }
+        acc.proxy?.let { proxy ->
+            detailHead.addView(ui.spacer(10))
+            detailHead.addView(ui.badge(proxy.badgeText, proxy.enabled),
+                ui.lp(ui.wrap))
+        }
+        col.addView(ui.cardView(detailHead))
+        col.addView(ui.spacer(16))
         col.addView(ui.cardView(quotaRows(acc)))
         col.addView(ui.spacer(16))
-        col.addView(ui.button("↗ Open", primary = true) {
+        col.addView(ui.button("Open account", primary = true) {
             show(Screen.Account(acc.id))
         }, ui.lp(ui.match))
         col.addView(ui.spacer(10))
@@ -1675,7 +1937,7 @@ class MainActivity : Activity() {
             show(Screen.Manage)
         }, ui.lp(ui.match))
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(24))
+        page.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
     }
 
@@ -1683,10 +1945,10 @@ class MainActivity : Activity() {
 
     private fun settingsScreen(): View {
         val col = ui.column()
-        col.addView(ui.title("Settings", 24f))
-        col.addView(ui.spacer(4))
-        col.addView(ui.mutedLabel("Muse Switcher v${currentVersion ?: ""} · Android", 13f))
-        col.addView(ui.spacer(18))
+        col.addView(tabHeader("Settings"))
+        col.addView(ui.spacer(16))
+        col.addView(ui.mutedLabel("Muse Switcher v${currentVersion ?: ""} · Android", 12f))
+        col.addView(ui.spacer(16))
 
         updateInfo?.let { info ->
             col.addView(updateBanner(info))
@@ -1698,14 +1960,14 @@ class MainActivity : Activity() {
         col.addView(appearanceCard())
         col.addView(ui.spacer(16))
 
-        col.addView(ui.label("Updates", 17f, ui.text, true))
+        col.addView(ui.label("Updates", 17f, ui.text, semibold = true))
         col.addView(ui.spacer(8))
         col.addView(updateCheckCard())
         col.addView(ui.spacer(16))
 
         // Encrypted backup (.musebackup, desktop format).
         val encInner = ui.column()
-        encInner.addView(ui.label("Encrypted backup", 17f, ui.text, true))
+        encInner.addView(ui.label("Encrypted backup", 17f, ui.text, semibold = true))
         encInner.addView(ui.spacer(4))
         encInner.addView(ui.mutedLabel(
             "Password-protected backup, same format as Mac/Windows. Auto-approve and proxy settings stay on this phone and are not included.", 13f))
@@ -1722,7 +1984,7 @@ class MainActivity : Activity() {
 
         // Plain JSON backup (existing format, kept as its own choice).
         val plainInner = ui.column()
-        plainInner.addView(ui.label("Backup cookies (JSON)", 17f, ui.text, true))
+        plainInner.addView(ui.label("Backup cookies (JSON)", 17f, ui.text, semibold = true))
         plainInner.addView(ui.spacer(4))
         plainInner.addView(ui.mutedLabel(
             "Plain, unprotected backup. Treat the file like a password.", 13f))
@@ -1740,7 +2002,7 @@ class MainActivity : Activity() {
         val manageInner = ui.column()
         val manageRow = ui.row()
         val manageCol = ui.column()
-        manageCol.addView(ui.label("Manage accounts", 17f, ui.text, true))
+        manageCol.addView(ui.label("Manage accounts", 17f, ui.text, semibold = true))
         manageCol.addView(ui.mutedLabel("Sort, select, delete accounts", 13f))
         manageRow.addView(manageCol, ui.lp(0, weight = 1f))
         manageRow.addView(ui.label("›", 22f, ui.muted))
@@ -1754,7 +2016,7 @@ class MainActivity : Activity() {
 
         // Tentang & lisensi.
         val aboutInner = ui.column()
-        aboutInner.addView(ui.label("About & licence", 17f, ui.text, true))
+        aboutInner.addView(ui.label("About & licence", 17f, ui.text, semibold = true))
         aboutInner.addView(ui.spacer(4))
         aboutInner.addView(ui.mutedLabel(
             "Open-source fork · MIT · upstream credited", 13f))
@@ -1771,13 +2033,13 @@ class MainActivity : Activity() {
         col.addView(ui.cardView(aboutInner))
 
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(24))
+        page.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
     }
 
     private fun appearanceCard(): View {
         val inner = ui.column()
-        inner.addView(ui.label("Appearance", 17f, ui.text, true))
+        inner.addView(ui.label("Appearance", 17f, ui.text, semibold = true))
         inner.addView(ui.spacer(4))
         inner.addView(ui.mutedLabel(
             "Follow the phone's light/dark setting, or force one. Applies immediately and is saved on this phone.", 13f))
@@ -1793,22 +2055,23 @@ class MainActivity : Activity() {
             setAppearance("system")
         }, ui.lp(0, weight = 1f))
         inner.addView(row)
-        // Preview: first account's colour + its two quota rows.
+        // Preview like iOS appearanceSection: 36 avatar + name,
+        // then the two quota lines on the neutral surface.
         val previewAcc = store.accounts.firstOrNull()
-        inner.addView(ui.spacer(14))
-        inner.addView(ui.mutedLabel("Preview", 12f))
-        inner.addView(ui.spacer(6))
         if (previewAcc != null) {
-            val previewInner = ui.column()
-            val darkText = ui.isLightColor(previewAcc.colorHex)
-            previewInner.addView(ui.label(previewAcc.name, 16f,
-                if (darkText) Color.parseColor("#16181F") else Color.WHITE,
-                true, translate = false))
-            previewInner.addView(ui.spacer(10))
-            previewInner.addView(quotaRowsOnColor(previewAcc, darkText))
-            inner.addView(ui.colorCard(previewInner, previewAcc.colorHex))
-        } else {
-            inner.addView(ui.cardView(ui.mutedLabel("No accounts yet.", 13f)))
+            inner.addView(ui.spacer(14))
+            val previewHead = ui.row()
+            previewHead.addView(ui.avatarWithStatus(
+                previewAcc.name, previewAcc.colorHex, 36,
+                previewAcc.cookies.isNotEmpty()))
+            previewHead.addView(ui.label(previewAcc.name, 15f, ui.text,
+                semibold = true, translate = false).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, ui.lp(0, weight = 1f, start = 10))
+            inner.addView(previewHead)
+            inner.addView(ui.spacer(10))
+            inner.addView(quotaRows(previewAcc))
         }
         return ui.cardView(inner)
     }
@@ -1913,7 +2176,7 @@ class MainActivity : Activity() {
 
     private fun languageCard(): View {
         val inner = ui.column()
-        inner.addView(ui.label("Language", 17f, ui.text, true))
+        inner.addView(ui.label("Language", 17f, ui.text, semibold = true))
         inner.addView(ui.spacer(4))
         inner.addView(ui.mutedLabel(
             "App language. Applies immediately, no restart needed.", 13f))
@@ -1945,7 +2208,7 @@ class MainActivity : Activity() {
 
     private fun updateBanner(info: UpdateInfo): View {
         val inner = ui.column()
-        inner.addView(ui.label("Update v${info.version} available", 17f, ui.text, true))
+        inner.addView(ui.label("Update v${info.version} available", 17f, ui.text, semibold = true))
         inner.addView(ui.spacer(4))
         inner.addView(ui.mutedLabel(
             "You have v${currentVersion ?: "?"}." +
@@ -2666,7 +2929,7 @@ class MainActivity : Activity() {
         col.addView(ui.spacer(10))
         col.addView(ui.mutedLabel("A file can be an encrypted .musebackup (Mac/Windows/Android), a plain Muse Switcher backup (all accounts, duplicates skipped), or one account's cookies."))
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        page.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
     }
 
@@ -2765,7 +3028,7 @@ class MainActivity : Activity() {
         }
         if (store.accounts.isEmpty()) col.addView(ui.mutedLabel("No accounts yet."))
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        page.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
     }
 
@@ -3104,7 +3367,7 @@ class MainActivity : Activity() {
                 "applies to everything. The login itself is kept.", 12f))
 
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        page.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
     }
 
@@ -3298,7 +3561,7 @@ class MainActivity : Activity() {
         }
 
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        page.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
     }
 
@@ -3374,7 +3637,7 @@ class MainActivity : Activity() {
         }
 
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        page.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
     }
 
@@ -3382,9 +3645,9 @@ class MainActivity : Activity() {
 
     private fun groupsScreen(): View {
         val col = ui.column()
-        col.addView(ui.title("Sessions", 24f))
-        col.addView(ui.spacer(4))
-        col.addView(ui.label("Group chats", 17f, ui.text, true))
+        col.addView(tabHeader("Sessions"))
+        col.addView(ui.spacer(16))
+        col.addView(ui.label("Group chats", 17f, ui.text, semibold = true))
         col.addView(ui.spacer(8))
         col.addView(ui.mutedLabel("One prompt to several accounts, answers side by side. Prompts go into each account's chat that is already open, like the Mac app — a group does not start new muse.ai chats. At most ${GroupEngine.MAX_CONCURRENT} accounts run at once; the rest queue."))
         col.addView(ui.spacer(8))
@@ -3413,7 +3676,7 @@ class MainActivity : Activity() {
             col.addView(ui.spacer(12))
         }
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        page.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
     }
 
@@ -3764,7 +4027,7 @@ class MainActivity : Activity() {
             })
         }
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        page.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
     }
 

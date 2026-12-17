@@ -476,29 +476,32 @@ check("tabs: bottom bar Akun/Monitor/+/Sesi/Pengaturan, tab roots only",
           "shell.addView(bottomTabBar(s)")))
 check("akun: header Online + refresh, Semua/Aktif chips, update chip",
       all(x in main_kt for x in (
-          '"Online · $n account(s)"', '"All ($n)"', '"Active ($loggedIn)"',
-          "accountFilterActiveOnly", '"Update v${info.version} available"')))
+          '"Online \\u00b7 $loggedIn accounts"', 'ui.chip("All"',
+          'ui.chip("Active"', "accountFilterActiveOnly",
+          '"⬇ Update v${info.version} available"',
+          'ui.textButton("Manage")')))
 check("akun: big colour swipe card, badges, two quota rows, indicator",
       all(x in main_kt for x in (
           "ui.colorCard(inner, acc.colorHex)",
-          '"AUTO-APPROVE"', '"PROXY"', "quotaRowsOnColor(acc, darkText)",
-          "refreshIndicator()", "advanceDeck(1)", "advanceDeck(-1)",
+          '"✓ AUTO-APPROVE · ${acc.autoApproveModeLabel}"', '"◎ PROXY"',
+          "quotaRowsOnColor(acc, darkText)",
+          "refreshIndicator()", "advanceDeck(step)",
           "setOnLongClickListener { show(Screen.AccountDetail(acc.id)); true }")))
 check("akun: search in place + Semua Kartu grid two quota, tap/long-press",
       all(x in main_kt for x in (
-          '"Search accounts…"', "applyAccountSearch()",
+          '"Search accounts by name or email"', "applyAccountSearch()",
           "card.visibility = if (match) View.VISIBLE else View.GONE",
-          '"All cards (${visible.size})"', "quotaCompact(acc)",
-          "index % 3 == 0", '"No accounts match')))
+          'ui.title("All cards", 20f)', "gridQuotaLines(acc)",
+          "index % 2 == 0", '"No accounts match')))
 check("akun: grid cell height WRAP (MATCH_PARENT collapses to 0), X only with text",
       "ViewGroup.LayoutParams.WRAP_CONTENT, 1f" in main_kt
       and "ViewGroup.LayoutParams.MATCH_PARENT, 1f" not in main_kt
       and "clearSearchBtn.visibility" in main_kt)
 check("quota: two rows everywhere, never merged",
       all(x in main_kt for x in (
-          'listOf("Free plan", "Additional tokens")',
-          'addRow("Additional tokens", "—"',
-          "snap?.extraLabel ?: \"Additional tokens\""))
+          '"Free plan", false',
+          'addRow("Additional tokens", false',
+          'snap.extraLabel ?: "Additional tokens"'))
       and "Weekly" not in main_kt)
 check("monitor: sorted by Free plan, two rows, auto-approve + bg + log",
       all(x in main_kt for x in (
@@ -530,7 +533,7 @@ check("appearance: light/dark/system stored, applies immediately",
           "Appearance.setMode(this, mode)", "applyAppearanceToWindow()")))
 check("sesi: group chats existing + mention how-to",
       all(x in main_kt for x in (
-          'ui.title("Sessions", 24f)', '"Group chats"',
+          'tabHeader("Sessions")', '"Group chats"',
           "Mention @all for everyone", 'show(Screen.Thread(group.id))',
           '"+ New group"')))
 check("detail akun: quota, auto-approve, proxy, manage",
@@ -543,9 +546,9 @@ check("dashboard: card width from window width, rebuilt on change",
       and "override fun onConfigurationChanged" in main_kt)
 check("akun: vertical deck swipe, page scroll claimed, no h-carousel",
       all(x in main_kt for x in (
-          "fun advanceDeck(step: Int)", "fun showDeck(direction: Int = 0)",
+          "fun advanceDeck(step: Int)", "fun showDeck()",
           "requestDisallowInterceptTouchEvent(true)",
-          "abs(dy) > ui.dp(16)", "dy < -ui.dp(56)", "dy > ui.dp(56)"))
+          "abs(dy) > ui.dp(8)", "dy < -ui.dp(70)", "dy > ui.dp(70)"))
       and "bigCarousel" not in main_kt)
 check("brand: desktop logo in header, no R.* drawable",
       '"brand_logo", "drawable", packageName' in main_kt
@@ -667,7 +670,7 @@ check("l10n: tr() in Ui text funnels (title/label/button/badge/pill/...)",
 check("l10n: user text bypasses translation (translate=false sites)",
       main_kt.count("translate = false") >= 8
       and "translate = acc.email == null" in main_kt
-      and "translate = label == null" in main_kt)
+      and "translate = !labelIsUserText" in main_kt)
 check("l10n: settings language picker, stored + rebuilt in place",
       all(x in main_kt for x in ("languageCard()", 'ui.chip("English"',
           'ui.chip("Bahasa Indonesia"', "L10n.setLanguage(this, lang)",

@@ -21,6 +21,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -86,6 +87,8 @@ object L10n {
         Regex("""(.+) — (\d+)% left""") to
             { m -> "${m.groupValues[1]} — sisa ${m.groupValues[2]}%" },
         Regex("""(\d+)% left""") to { m -> "Sisa ${m.groupValues[1]}%" },
+        Regex("""(\d+)% left · (.+)""") to
+            { m -> "sisa ${m.groupValues[1]}% · ${m.groupValues[2]}" },
         Regex("""(.+) · (\d+)% left""") to
             { m -> "${m.groupValues[1]} · sisa ${m.groupValues[2]}%" },
         Regex("""Open to check quota · last opened (.+)""") to
@@ -111,6 +114,8 @@ object L10n {
             { m -> "Auto-approve mati untuk ${m.groupValues[1]}. Persetujuan menunggu kamu lagi." },
         Regex("""Keeps the pages of auto-approve accounts alive in a foreground service \(persistent notification, Stop button included\), so approvals are clicked while you are away — even after closing the app from recents\. It loads the muse\.ai home page and opens the Approvals panel itself\. Accounts with an active proxy are skipped in background mode \(Android proxy is app-wide; their page is never fetched direct\)\. Max (\d+) accounts\. Uses some battery while on\.""") to
             { m -> "Menjaga halaman akun auto-approve tetap hidup di foreground service (notifikasi permanen, termasuk tombol Berhenti), jadi persetujuan tetap diklik saat kamu pergi — bahkan setelah aplikasi ditutup dari recents. Halaman utama muse.ai dimuat dan panel Approvals dibuka sendiri. Akun dengan proxy aktif dilewati di mode latar belakang (proxy Android berlaku untuk seluruh aplikasi; halamannya tidak pernah dimuat langsung). Maks ${m.groupValues[1]} akun. Memakai sedikit baterai saat aktif." },
+        Regex("""⬇ Update v(.+) available""") to
+            { m -> "⬇ Pembaruan v${m.groupValues[1]} tersedia" },
         Regex("""Update v(.+) available""") to
             { m -> "Pembaruan v${m.groupValues[1]} tersedia" },
         Regex("""Update v(.+) available — see the banner above\.""") to
@@ -210,6 +215,12 @@ object L10n {
             { m -> "Unduhan gagal: ${m.groupValues[1]}" },
         Regex("""Online · (\d+) account\(s\)""") to
             { m -> "Online · ${m.groupValues[1]} akun" },
+        Regex("""(\d+) of (\d+) accounts have auto-approve on""") to
+            { m -> "${m.groupValues[1]} dari ${m.groupValues[2]} akun auto-approve-nya menyala" },
+        Regex("""Last opened (.+)""") to
+            { m -> "Terakhir dibuka ${m.groupValues[1]}" },
+        Regex("""Online · (\d+) accounts""") to
+            { m -> "Online · ${m.groupValues[1]} akun" },
         Regex("""All \((\d+)\)""") to { m -> "Semua (${m.groupValues[1]})" },
         Regex("""Active \((\d+)\)""") to { m -> "Aktif (${m.groupValues[1]})" },
         Regex("""All cards \((\d+)\)""") to { m -> "SEMUA KARTU (${m.groupValues[1]})" },
@@ -219,6 +230,8 @@ object L10n {
             { m -> "${m.groupValues[1]} akun ditambahkan, ${m.groupValues[2]} diperbarui, ${m.groupValues[3]} duplikat dilewati, ${m.groupValues[4]} grup ditambahkan. ${m.groupValues[5]} cookies diterima, ${m.groupValues[6]} sudah kedaluwarsa, ${m.groupValues[7]} ditolak WebView." },
         Regex("""Muse Switcher v(.+) · Android""") to
             { m -> "Muse Switcher v${m.groupValues[1]} · Android" },
+        Regex("""✓ AUTO-APPROVE · (Filtered|Full)""") to
+            { m -> "✓ AUTO-APPROVE · ${mode(m)}" },
         Regex("""🛡 Auto-approve (Filtered|Full) — (.+)""") to
             { m -> "🛡 Auto-approve ${mode(m)} — ${m.groupValues[2]}" }
     )
@@ -726,6 +739,13 @@ object L10n {
         "All" to "Semua",
         "Active" to "Aktif",
         "All cards" to "Semua Kartu",
+        "Details" to "Detail",
+        "Never opened on this phone" to "Belum pernah dibuka di HP ini",
+        "Clear search" to "Hapus pencarian",
+        "Auto-approve status" to "Status auto-approve",
+        "Back" to "Kembali",
+        "Account detail" to "Detail akun",
+        "Online · 1 account" to "Online · 1 akun",
         "Tap to open · long-press for details" to "Ketuk untuk membuka · tahan lama untuk detail",
         "Search accounts…" to "Cari akun…",
         "Account details" to "Detail akun",
@@ -758,7 +778,7 @@ object L10n {
             "Diurutkan dari sisa Free plan terbanyak. Additional tokens ditampilkan terpisah per akun, tidak pernah digabung jadi satu angka.",
         "No quota checked yet. Open an account once and its quota fills in here." to
             "Belum ada quota yang dicek. Buka akun sekali dan quotanya terisi di sini.",
-        "Refresh quota" to "Refresh quota",
+        "Refresh quota" to "Perbarui kuota",
         "Include group chats" to "Sertakan group chats",
         "Backup password" to "Password backup",
         "Repeat password" to "Ulangi password",
@@ -836,35 +856,55 @@ object Appearance {
 
 /**
  * Programmatic Views UI — no XML layouts, so there are no resource
- * references to get wrong, and dark mode is one palette switch. Visual
- * language follows the iOS redesign: cards, coloured initial avatars,
- * green/orange/red quota bars.
+ * references to get wrong, and dark mode is one palette switch.
+ *
+ * Visual parity with iOS (Theme.swift / DashboardView.swift): the
+ * palette is the iOS semantic system colors (systemGroupedBackground,
+ * secondarySystemGroupedBackground, label / secondaryLabel, separator,
+ * systemBlue/indigo/orange/green/red), sizes are the SwiftUI point
+ * sizes read as dp (card radius 20, headline 17, subheadline 15,
+ * caption 12, caption2 11), and semibold is sans-serif-medium where
+ * iOS uses SF semibold. What cannot match: the SF typeface itself,
+ * SF Symbols (glyphs stand in), and the iOS glass tab bar material.
  */
 class Ui(val activity: Activity) {
     init { L10n.init(activity); Appearance.init(activity) }
 
     val dark: Boolean = Appearance.isDark(activity)
 
-    val bg = if (dark) Color.parseColor("#101218") else Color.parseColor("#F4F5F8")
-    val card = if (dark) Color.parseColor("#1B1E29") else Color.WHITE
-    val text = if (dark) Color.parseColor("#F2F3F7") else Color.parseColor("#16181F")
-    val muted = if (dark) Color.parseColor("#9AA0B4") else Color.parseColor("#6B7186")
-    val line = if (dark) Color.parseColor("#2A2E3E") else Color.parseColor("#E3E6EE")
-    val accent = Color.parseColor("#2462EA")
-    val danger = Color.parseColor("#DC2626")
-    val warn = Color.parseColor("#F59E0B")
+    // iOS semantic colors, light / dark.
+    val bg = if (dark) Color.parseColor("#000000") else Color.parseColor("#F2F2F7")
+    val card = if (dark) Color.parseColor("#1C1C1E") else Color.WHITE
+    val text = if (dark) Color.WHITE else Color.BLACK
+    /** secondaryLabel: rgba(60,60,67,.6) light, rgba(235,235,245,.6) dark. */
+    val muted = if (dark) Color.argb(153, 235, 235, 245)
+        else Color.argb(153, 60, 60, 67)
+    /** separator: rgba(60,60,67,.29) light, rgba(84,84,88,.65) dark. */
+    val line = if (dark) Color.argb(166, 84, 84, 88)
+        else Color.argb(74, 60, 60, 67)
+    /** secondarySystemFill, for count pills and filled buttons. */
+    val fill = if (dark) Color.argb(82, 120, 120, 128)
+        else Color.argb(41, 120, 120, 128)
+    /** Quota track: Color.primary at 8% (iOS QuotaBar). */
+    val track = if (dark) Color.argb(20, 255, 255, 255)
+        else Color.argb(20, 0, 0, 0)
+    val accent = if (dark) Color.parseColor("#0A84FF") else Color.parseColor("#007AFF")
+    val danger = if (dark) Color.parseColor("#FF453A") else Color.parseColor("#FF3B30")
+    val warn = if (dark) Color.parseColor("#FF9F0A") else Color.parseColor("#FF9500")
+    val green = if (dark) Color.parseColor("#30D158") else Color.parseColor("#34C759")
 
     // iOS AppTheme.heroGradient: SwiftUI .indigo -> .blue, top-leading to
-    // bottom-trailing. Used for the dashboard summary card and icon tiles.
-    val heroStart = Color.parseColor("#5856D6")
-    val heroEnd = Color.parseColor("#007AFF")
+    // bottom-trailing. Used for the selected chip and the Monitor hero.
+    val heroStart = if (dark) Color.parseColor("#5E5CE6") else Color.parseColor("#5856D6")
+    val heroEnd = accent
     val indigo = heroStart
 
-    /** Quota color by how much is LEFT (iOS AppTheme.quotaColor): red <= 10, orange <= 30, else green. */
+    /** Quota color by how much is LEFT (iOS AppTheme.quotaColor):
+     *  systemRed <= 10, systemOrange <= 30, else systemGreen. */
     fun quotaColor(remainingPercent: Int): Int = when {
-        remainingPercent <= 10 -> Color.parseColor("#EF4444")
-        remainingPercent <= 30 -> Color.parseColor("#F59E0B")
-        else -> Color.parseColor("#22C55E")
+        remainingPercent <= 10 -> danger
+        remainingPercent <= 30 -> warn
+        else -> green
     }
 
     /** "5 min ago", "2 hr ago", "yesterday" — Android mirror of iOS
@@ -883,12 +923,38 @@ class Ui(val activity: Activity) {
 
     fun dp(v: Int): Int = (v * activity.resources.displayMetrics.density).toInt()
 
-    fun rounded(fill: Int, radiusDp: Int = 16, stroke: Int? = null): GradientDrawable =
+    /** SF semibold stand-in; bold stays the platform bold. */
+    val semibold: Typeface get() = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    val boldFace: Typeface get() = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+
+    fun parseColorOr(colorHex: String, fallback: Int = accent): Int =
+        try { Color.parseColor(colorHex) } catch (e: Exception) { fallback }
+
+    /** iOS Color(hex:brightness:) — each channel scaled by [factor]. */
+    fun scaledColor(colorHex: String, factor: Double): Int {
+        val c = parseColorOr(colorHex)
+        return Color.rgb(
+            (Color.red(c) * factor).toInt().coerceIn(0, 255),
+            (Color.green(c) * factor).toInt().coerceIn(0, 255),
+            (Color.blue(c) * factor).toInt().coerceIn(0, 255)
+        )
+    }
+
+    fun rounded(fill: Int, radiusDp: Int = 20, stroke: Int? = null): GradientDrawable =
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(fill)
             cornerRadius = dp(radiusDp).toFloat()
-            if (stroke != null) setStroke(dp(1), stroke)
+            if (stroke != null) setStroke(maxOf(1, dp(1) / 2), stroke)
+        }
+
+    /** Diagonal two-color gradient, top-leading to bottom-trailing. */
+    fun gradient(start: Int, end: Int, radiusDp: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            colors = intArrayOf(start, end)
+            orientation = GradientDrawable.Orientation.TL_BR
+            cornerRadius = dp(radiusDp).toFloat()
         }
 
     fun column(vararg children: View): LinearLayout = LinearLayout(activity).apply {
@@ -916,65 +982,82 @@ class Ui(val activity: Activity) {
 
     fun title(s: String, size: Float = 24f): TextView = TextView(activity).apply {
         text = L10n.tr(s); textSize = size; setTextColor(this@Ui.text)
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        typeface = boldFace
+        includeFontPadding = false
     }
 
     /** [translate] false = user text (names, emails, message content,
-     *  page quota labels): shown exactly as given, never via L10n. */
+     *  page quota labels): shown exactly as given, never via L10n.
+     *  [semibold] is the SF semibold weight (sans-serif-medium). */
     fun label(
         s: String, size: Float = 15f, color: Int = text, bold: Boolean = false,
-        translate: Boolean = true
+        translate: Boolean = true, semibold: Boolean = false
     ): TextView =
         TextView(activity).apply {
             text = if (translate) L10n.tr(s) else s; textSize = size; setTextColor(color)
-            if (bold) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            if (bold) typeface = boldFace else if (semibold) typeface = this@Ui.semibold
             setLineSpacing(0f, 1.15f)
+            includeFontPadding = false
         }
 
     fun mutedLabel(s: String, size: Float = 13f, translate: Boolean = true): TextView =
         label(s, size, muted, translate = translate)
 
+    /** iOS appCard(): secondarySystemGroupedBackground, radius 20,
+     *  hairline separator stroke, soft shadow (elevation 1). */
     fun cardView(content: View, onClick: (() -> Unit)? = null): LinearLayout =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(card, 20, line)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setPadding(dp(16), dp(16), dp(16), dp(16))
             elevation = dp(1).toFloat()
             addView(content)
             if (onClick != null) { isClickable = true; setOnClickListener { onClick() } }
         }
 
+    /** iOS bordered / borderedProminent button: radius 14, body
+     *  semibold, filled secondarySystemFill with accent text when
+     *  not primary. */
     fun button(s: String, primary: Boolean = false, dangerBtn: Boolean = false, onClick: () -> Unit): Button =
         Button(activity).apply {
-            text = L10n.tr(s); isAllCaps = false; textSize = 14f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            text = L10n.tr(s); isAllCaps = false; textSize = 15f
+            typeface = semibold
+            includeFontPadding = false
+            minWidth = 0; minimumWidth = 0
             when {
-                primary -> { background = rounded(accent, 12); setTextColor(Color.WHITE) }
-                dangerBtn -> { background = rounded(card, 12, line); setTextColor(danger) }
-                else -> { background = rounded(card, 12, line); setTextColor(this@Ui.text) }
+                primary -> { background = rounded(accent, 14); setTextColor(Color.WHITE) }
+                dangerBtn -> { background = rounded(fill, 14); setTextColor(danger) }
+                else -> { background = rounded(fill, 14); setTextColor(accent) }
             }
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            minHeight = dp(42); minimumHeight = dp(42)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            minHeight = dp(44); minimumHeight = dp(44)
             setOnClickListener { onClick() }
         }
 
+    /** iOS filter chip: capsule, subheadline semibold, padding
+     *  16x8; selected is the hero gradient, unselected the card
+     *  surface with a hairline so it also reads inside a card. */
     fun chip(
         s: String, selected: Boolean, translate: Boolean = true, onClick: () -> Unit
     ): Button = Button(activity).apply {
-        text = if (translate) L10n.tr(s) else s; isAllCaps = false; textSize = 13f
-        background = if (selected) rounded(accent, 20) else rounded(card, 20, line)
+        text = if (translate) L10n.tr(s) else s; isAllCaps = false; textSize = 15f
+        typeface = semibold
+        includeFontPadding = false
+        minWidth = 0; minimumWidth = 0
+        background = if (selected) gradient(heroStart, heroEnd, 100)
+            else rounded(card, 100, line)
         setTextColor(if (selected) Color.WHITE else this@Ui.text)
-        setPadding(dp(12), dp(4), dp(12), dp(4))
-        minHeight = dp(36); minimumHeight = dp(36)
+        setPadding(dp(16), dp(8), dp(16), dp(8))
+        minHeight = 0; minimumHeight = 0
         setOnClickListener { onClick() }
     }
 
     fun input(hintText: String, value: String = "", multiline: Boolean = false, minLines: Int = 1): EditText =
         EditText(activity).apply {
             hint = L10n.tr(hintText); setText(value) // value is user text: never translated
-            textSize = 15f; setTextColor(this@Ui.text); setHintTextColor(muted)
+            textSize = 17f; setTextColor(this@Ui.text); setHintTextColor(muted)
             background = rounded(card, 12, line)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             if (multiline) {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 gravity = Gravity.TOP or Gravity.START
@@ -990,17 +1073,27 @@ class Ui(val activity: Activity) {
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
     }
 
-    /** Small capsule badge, like the iOS proxy badge on account cards. */
-    fun badge(s: String, active: Boolean): TextView = TextView(activity).apply {
-        text = L10n.tr(s); textSize = 12f
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        setTextColor(if (active) indigo else muted)
-        background = rounded(
-            if (active) Color.argb(31, 88, 86, 214) else line, 12)
-        setPadding(dp(8), dp(3), dp(8), dp(3))
-        maxLines = 1
-        ellipsize = android.text.TextUtils.TruncateAt.END
-    }
+    /** iOS AccountBadgesView capsule: caption2 bold, padding 8x4,
+     *  tint at 14% with tint text; on the coloured big card it is
+     *  white at 25% with white text. */
+    fun accountBadge(s: String, tint: Int, onDark: Boolean = false): TextView =
+        TextView(activity).apply {
+            text = L10n.tr(s); textSize = 11f
+            typeface = boldFace
+            includeFontPadding = false
+            setTextColor(if (onDark) Color.WHITE else tint)
+            background = rounded(
+                if (onDark) Color.argb(64, 255, 255, 255)
+                else Color.argb(36, Color.red(tint), Color.green(tint), Color.blue(tint)),
+                100)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+
+    /** Small capsule badge (proxy state on detail/manage rows). */
+    fun badge(s: String, active: Boolean): TextView =
+        accountBadge(s, if (active) indigo else muted)
 
     fun check(s: String, checked: Boolean, translate: Boolean = true): CheckBox =
         CheckBox(activity).apply {
@@ -1008,17 +1101,49 @@ class Ui(val activity: Activity) {
             isChecked = checked; textSize = 15f; setTextColor(this@Ui.text)
         }
 
-    fun avatar(name: String, colorHex: String, sizeDp: Int = 44): TextView = TextView(activity).apply {
-        text = name.trim().take(1).uppercase().ifEmpty { "?" }
-        gravity = Gravity.CENTER
-        setTextColor(Color.WHITE)
-        textSize = sizeDp * 0.42f
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(try { Color.parseColor(colorHex) } catch (e: Exception) { accent })
+    /** iOS AccountAvatar: initial over a diagonal gradient of the
+     *  account colour to its 0.68-brightness deep end, semibold at
+     *  42% of the size. */
+    fun avatar(name: String, colorHex: String, sizeDp: Int = 44): TextView =
+        TextView(activity).apply {
+            text = name.trim().take(1).uppercase().ifEmpty { "?" }
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = sizeDp * 0.42f
+            typeface = semibold
+            includeFontPadding = false
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                colors = intArrayOf(parseColorOr(colorHex), scaledColor(colorHex, 0.68))
+                orientation = GradientDrawable.Orientation.TL_BR
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
         }
-        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+
+    /** Avatar plus the iOS status dot (green = session saved, gray
+     *  = none) ringed in the surface colour, bottom-trailing. */
+    fun avatarWithStatus(
+        name: String, colorHex: String, sizeDp: Int, loggedIn: Boolean,
+        ringColor: Int = card
+    ): FrameLayout {
+        val frame = FrameLayout(activity)
+        frame.layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        frame.addView(avatar(name, colorHex, sizeDp),
+            FrameLayout.LayoutParams(dp(sizeDp), dp(sizeDp)))
+        val dotSize = maxOf((sizeDp * 0.28f).toInt(), 9)
+        val dot = View(activity).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (loggedIn) green
+                    else if (dark) Color.parseColor("#48484A")
+                    else Color.parseColor("#C7C7CC"))
+                setStroke(dp(2), ringColor)
+            }
+        }
+        frame.addView(dot, FrameLayout.LayoutParams(dp(dotSize), dp(dotSize)).apply {
+            gravity = Gravity.BOTTOM or Gravity.END
+        })
+        return frame
     }
 
     fun spacer(h: Int): View = View(activity).apply {
@@ -1033,199 +1158,202 @@ class Ui(val activity: Activity) {
 
     fun page(vararg children: View): ScrollView {
         val col = column(*children)
-        col.setPadding(dp(18), dp(18), dp(18), dp(32))
+        col.setPadding(dp(16), dp(16), dp(16), dp(32))
         return scroll(col)
     }
 
-    /** Quota bar: remaining percent, filled with what is LEFT, colored
-     *  like iOS (green > 30, orange > 10, red below). */
-    fun quotaBar(remainingPercent: Int): View = object : View(activity) {
+    /** Quota bar: remaining percent, filled with what is LEFT,
+     *  coloured like iOS; track is primary at 8%. */
+    fun quotaBar(remainingPercent: Int, heightDp: Int = 8): View =
+        quotaBarView(remainingPercent, heightDp, track) { quotaColor(it) }
+
+    /** Quota bar on a coloured account card: white fill on a
+     *  white-30% track (iOS QuotaBar onDark). */
+    fun quotaBarOnColor(remainingPercent: Int, heightDp: Int = 8): View =
+        quotaBarView(remainingPercent, heightDp, Color.argb(77, 255, 255, 255)) { Color.WHITE }
+
+    private fun quotaBarView(
+        remainingPercent: Int, heightDp: Int, trackColor: Int, fillColor: (Int) -> Int
+    ): View = object : View(activity) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         override fun onDraw(canvas: Canvas) {
             val r = height / 2f
-            paint.color = line
+            paint.color = trackColor
             canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), r, r, paint)
             val pct = remainingPercent.coerceIn(0, 100)
             if (pct == 0) return
-            paint.color = quotaColor(pct)
+            paint.color = fillColor(pct)
             val w = maxOf(height.toFloat(), width * pct / 100f)
             canvas.drawRoundRect(RectF(0f, 0f, w, height.toFloat()), r, r, paint)
         }
-    }.apply { layoutParams = LinearLayout.LayoutParams(match, dp(8)) }
+    }.apply { layoutParams = LinearLayout.LayoutParams(match, dp(heightDp)) }
 
-    /**
-     * The iOS hero gradient (indigo -> blue, diagonal) with the two
-     * translucent white circles iOS overlays at the top-right and
-     * bottom-right corners. A custom Drawable, not a plain
-     * GradientDrawable, because programmatic Views has no built-in way
-     * to layer circles over a gradient.
-     */
-    fun heroDrawable(): Drawable = object : Drawable() {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        override fun draw(canvas: Canvas) {
-            val b = bounds
-            paint.shader = LinearGradient(
-                b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
-                heroStart, heroEnd, Shader.TileMode.CLAMP
-            )
-            val r = dp(20).toFloat()
-            canvas.drawRoundRect(
-                RectF(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat()), r, r, paint
-            )
-            paint.shader = null
-            // iOS: 170dp circle, white 12%, centred just off the top-right corner.
-            paint.color = Color.argb(31, 255, 255, 255)
-            canvas.drawCircle(b.right - dp(30).toFloat(), b.top + dp(10).toFloat(), dp(85).toFloat(), paint)
-            // iOS: 110dp circle, white 8%, centred on the bottom-right edge.
-            paint.color = Color.argb(20, 255, 255, 255)
-            canvas.drawCircle(b.right - dp(25).toFloat(), b.bottom.toFloat(), dp(55).toFloat(), paint)
-        }
-        override fun setAlpha(alpha: Int) {}
-        override fun setColorFilter(colorFilter: ColorFilter?) {}
-        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-    }
+    /** The iOS hero gradient (indigo -> blue, diagonal), radius 20. */
+    fun heroDrawable(): Drawable = gradient(heroStart, heroEnd, 20)
 
     /** White label for use on the hero gradient (alpha 217 = iOS white 85%). */
     fun whiteLabel(s: String, size: Float = 15f, alpha: Int = 255, bold: Boolean = false): TextView =
         TextView(activity).apply {
             text = L10n.tr(s); textSize = size
             setTextColor(Color.argb(alpha, 255, 255, 255))
-            if (bold) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            if (bold) typeface = boldFace
             setLineSpacing(0f, 1.15f)
+            includeFontPadding = false
         }
 
-    /** White capsule button with indigo text — the "Open" pill on the iOS summary card. */
-    fun whitePillButton(s: String, onClick: () -> Unit): TextView = TextView(activity).apply {
+    /** White capsule button — the "Open" pill on the iOS big card
+     *  (subheadline bold, padding 18x8, text in the account colour
+     *  darkened to 0.75; indigo on the Monitor hero). */
+    fun whitePillButton(
+        s: String, textColor: Int = indigo, padH: Int = 18, padV: Int = 8,
+        onClick: () -> Unit
+    ): TextView = TextView(activity).apply {
         text = L10n.tr(s); textSize = 15f; gravity = Gravity.CENTER
-        setTextColor(indigo)
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(Color.WHITE)
-            cornerRadius = dp(20).toFloat()
-        }
-        setPadding(dp(14), dp(7), dp(14), dp(7))
+        setTextColor(textColor)
+        typeface = boldFace
+        includeFontPadding = false
+        background = rounded(Color.WHITE, 100)
+        setPadding(dp(padH), dp(padV), dp(padH), dp(padV))
         isClickable = true; setOnClickListener { onClick() }
     }
 
-    /** Translucent-white capsule with white text — the "↻ Quota" pill on the iOS summary card. */
-    fun ghostPillButton(s: String, onClick: () -> Unit): TextView = TextView(activity).apply {
-        text = L10n.tr(s); textSize = 12f; gravity = Gravity.CENTER
-        setTextColor(Color.WHITE)
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(Color.argb(51, 255, 255, 255))
-            cornerRadius = dp(20).toFloat()
-        }
-        setPadding(dp(12), dp(7), dp(12), dp(7))
+    /** White-25% capsule with white text — the "Details" pill on
+     *  the iOS big card (subheadline semibold, padding 16x8). */
+    fun ghostPillButton(
+        s: String, darkText: Boolean = false, onClick: () -> Unit
+    ): TextView = TextView(activity).apply {
+        text = L10n.tr(s); textSize = 15f; gravity = Gravity.CENTER
+        setTextColor(if (darkText) Color.BLACK else Color.WHITE)
+        typeface = semibold
+        includeFontPadding = false
+        background = rounded(
+            if (darkText) Color.argb(31, 0, 0, 0)
+            else Color.argb(64, 255, 255, 255), 100)
+        setPadding(dp(16), dp(8), dp(16), dp(8))
         isClickable = true; setOnClickListener { onClick() }
     }
 
-    /** Translucent-white circle icon, like the bolt badge on the iOS summary card. */
-    fun ghostCircle(glyph: String, sizeDp: Int = 36, glyphSize: Float = 16f): TextView = TextView(activity).apply {
+    /** Translucent-white circle icon, like the bolt badge on the
+     *  iOS Monitor hero (white 20%). */
+    fun ghostCircle(glyph: String, sizeDp: Int = 36, glyphSize: Float = 16f): TextView =
+        TextView(activity).apply {
+            text = glyph; gravity = Gravity.CENTER
+            setTextColor(Color.WHITE); textSize = glyphSize
+            typeface = boldFace
+            includeFontPadding = false
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.argb(51, 255, 255, 255))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        }
+
+    /** Plain glyph button with a comfortable touch target and no
+     *  box — the iOS toolbar/header icon buttons (refresh). */
+    fun iconButton(
+        glyph: String, sizeDp: Int = 40, glyphSize: Float = 20f,
+        color: Int = accent, onClick: () -> Unit
+    ): TextView = TextView(activity).apply {
         text = glyph; gravity = Gravity.CENTER
-        setTextColor(Color.WHITE); textSize = glyphSize
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.argb(51, 255, 255, 255))
-        }
+        setTextColor(color); textSize = glyphSize
+        typeface = semibold
+        includeFontPadding = false
         layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        isClickable = true; setOnClickListener { onClick() }
     }
 
-    /** Square tile with the hero gradient — the Group Chats icon on iOS (52dp, 15dp radius). */
+    /** Square tile with the hero gradient (empty-state / group icon). */
     fun gradientTile(glyph: String, sizeDp: Int = 52, glyphSize: Float = 22f, radiusDp: Int = 15): TextView =
         TextView(activity).apply {
             text = glyph; gravity = Gravity.CENTER
             setTextColor(Color.WHITE); textSize = glyphSize
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                colors = intArrayOf(heroStart, heroEnd)
-                orientation = GradientDrawable.Orientation.TL_BR
-                cornerRadius = dp(radiusDp).toFloat()
-            }
+            includeFontPadding = false
+            background = gradient(heroStart, heroEnd, radiusDp)
             layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
         }
 
-    /** Square tile with one solid color, like the tinted icons on the iOS backup rows. */
+    /** Square tile with one solid color, like the tinted icons on
+     *  the iOS settings rows. */
     fun colorTile(glyph: String, colorHex: String, sizeDp: Int = 36, glyphSize: Float = 18f, radiusDp: Int = 9): TextView =
         TextView(activity).apply {
             text = glyph; gravity = Gravity.CENTER
             setTextColor(Color.WHITE); textSize = glyphSize
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(try { Color.parseColor(colorHex) } catch (e: Exception) { accent })
-                cornerRadius = dp(radiusDp).toFloat()
-            }
+            includeFontPadding = false
+            background = rounded(parseColorOr(colorHex), radiusDp)
             layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
         }
 
-    /** Small grey capsule with the count in it, like the "Accounts (N)" badge on iOS. */
+    /** Small fill capsule with a count in it — the "All cards" count
+     *  pill on iOS (caption bold, secondary text, padding 8x3). */
     fun countPill(s: String): TextView = TextView(activity).apply {
         text = L10n.tr(s); textSize = 12f; gravity = Gravity.CENTER
         setTextColor(muted)
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(line)
-            cornerRadius = dp(12).toFloat()
-        }
+        typeface = boldFace
+        includeFontPadding = false
+        background = rounded(fill, 100)
         setPadding(dp(8), dp(3), dp(8), dp(3))
     }
 
-    /** Borderless accent text button, like iOS "Manage". */
+    /** Borderless accent text button, like iOS "Manage" / "Later"
+     *  (subheadline semibold). */
     fun textButton(s: String, onClick: () -> Unit): TextView = TextView(activity).apply {
         text = L10n.tr(s); textSize = 15f
         setTextColor(accent)
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        typeface = semibold
+        includeFontPadding = false
         setPadding(dp(4), dp(4), dp(4), dp(4))
         isClickable = true; setOnClickListener { onClick() }
     }
 
+    /** Drawn magnifying glass for the search bar (SF
+     *  magnifyingglass stand-in; a glyph may not exist in the
+     *  device font). */
+    fun searchIcon(sizeDp: Int = 18): View = object : View(activity) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+            strokeCap = Paint.Cap.ROUND
+        }
+        override fun onDraw(canvas: Canvas) {
+            paint.color = muted
+            val r = width * 0.32f
+            val cx = width * 0.42f
+            val cy = height * 0.42f
+            canvas.drawCircle(cx, cy, r, paint)
+            canvas.drawLine(cx + r * 0.75f, cy + r * 0.75f,
+                width * 0.88f, height * 0.88f, paint)
+        }
+    }.apply { layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)) }
+
     fun hairline(color: Int): View = View(activity).apply {
         setBackgroundColor(color)
-        layoutParams = LinearLayout.LayoutParams(match, dp(1))
+        layoutParams = LinearLayout.LayoutParams(match, maxOf(1, dp(1) / 2))
     }
 
     /** The white 25% divider inside the hero card on iOS. */
     fun dividerWhite(): View = hairline(Color.argb(64, 255, 255, 255))
 
-    /** Hero-gradient card (iOS summary card): 20dp padding, no stroke. */
+    /** Hero-gradient card (iOS Monitor most-quota card): padding 18,
+     *  radius 20, indigo shadow approximated by elevation. */
     fun heroCard(content: View): LinearLayout = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         background = heroDrawable()
-        setPadding(dp(20), dp(20), dp(20), dp(20))
-        elevation = dp(1).toFloat()
+        setPadding(dp(18), dp(18), dp(18), dp(18))
+        elevation = dp(3).toFloat()
         addView(content)
     }
 
-    /** Quota bar on a coloured account card: white fill on a
-     *  translucent white track (mockup big card). */
-    fun quotaBarOnColor(remainingPercent: Int): View = object : View(activity) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        override fun onDraw(canvas: Canvas) {
-            val r = height / 2f
-            paint.color = Color.argb(77, 255, 255, 255)
-            canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), r, r, paint)
-            val pct = remainingPercent.coerceIn(0, 100)
-            if (pct == 0) return
-            paint.color = Color.WHITE
-            val w = maxOf(height.toFloat(), width * pct / 100f)
-            canvas.drawRoundRect(RectF(0f, 0f, w, height.toFloat()), r, r, paint)
-        }
-    }.apply { layoutParams = LinearLayout.LayoutParams(match, dp(8)) }
-
-    /** Solid account-colour card (big swipe card): white text on the
-     *  account colour, 24dp radius. A very light account colour gets
-     *  dark text instead so the quota stays readable. */
+    /** Account-colour card (big deck card): diagonal gradient from
+     *  the account colour to its 0.62-brightness deep end, radius
+     *  20, padding 18 — iOS AccountsDeckView.bigCard. A very light
+     *  account colour still gets dark text from the caller so the
+     *  quota stays readable (iOS keeps white; noted difference). */
     fun colorCard(content: View, colorHex: String, onClick: (() -> Unit)? = null): LinearLayout =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            val fill = try { Color.parseColor(colorHex) } catch (e: Exception) { accent }
-            background = rounded(fill, 24)
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-            elevation = dp(2).toFloat()
+            background = gradient(parseColorOr(colorHex), scaledColor(colorHex, 0.62), 20)
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            elevation = dp(3).toFloat()
             addView(content)
             if (onClick != null) { isClickable = true; setOnClickListener { onClick() } }
         }
@@ -1236,15 +1364,5 @@ class Ui(val activity: Activity) {
         val luminance = (0.299 * Color.red(c) + 0.587 * Color.green(c) +
             0.114 * Color.blue(c)) / 255.0
         return luminance > 0.72
-    }
-
-    /** Small capsule on a coloured card (AUTO-APPROVE / PROXY). */
-    fun onColorBadge(s: String, fill: Int): TextView = TextView(activity).apply {
-        text = L10n.tr(s); textSize = 11f
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        setTextColor(Color.WHITE)
-        background = rounded(fill, 12)
-        setPadding(dp(9), dp(4), dp(9), dp(4))
-        maxLines = 1
     }
 }
