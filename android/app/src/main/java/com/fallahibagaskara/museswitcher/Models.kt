@@ -577,7 +577,13 @@ data class GroupChatGroup(
     var workflowMode: GroupWorkflowMode = GroupWorkflowMode.PARALLEL,
     var maxRelayHops: Int = 2,
     var messages: MutableList<GroupChatMessage> = mutableListOf(),
-    var createdAt: Long = System.currentTimeMillis()
+    var createdAt: Long = System.currentTimeMillis(),
+    /** Desktop thread bindings ("muse:<accountId>" -> chat URL),
+     *  carried by the encrypted backup so a group restored from
+     *  Mac/Windows keeps pointing at the same chats. The Android
+     *  engine sends into the already-open chat, so it reads these
+     *  only as restore data for now. */
+    var threadBindings: MutableMap<String, String> = mutableMapOf()
 ) {
     fun toJson() = JSONObject().also { o ->
         o.put("id", id); o.put("name", name)
@@ -587,6 +593,9 @@ data class GroupChatGroup(
         o.put("workflowMode", workflowMode.raw); o.put("maxRelayHops", maxRelayHops)
         o.put("messages", JSONArray().also { a -> messages.forEach { a.put(it.toJson()) } })
         o.put("createdAt", createdAt)
+        o.put("threadBindings", JSONObject().also { b ->
+            for ((k, v) in threadBindings) b.put(k, v)
+        })
     }
     companion object {
         fun fromJson(o: JSONObject): GroupChatGroup {
@@ -606,6 +615,10 @@ data class GroupChatGroup(
             }
             o.optJSONArray("messages")?.let { a ->
                 for (i in 0 until a.length()) a.optJSONObject(i)?.let { g.messages.add(GroupChatMessage.fromJson(it)) }
+            }
+            o.optJSONObject("threadBindings")?.let { b ->
+                for (k in b.keys()) b.optString(k).takeIf { it.isNotEmpty() }
+                    ?.let { g.threadBindings[k] = it }
             }
             return g
         }

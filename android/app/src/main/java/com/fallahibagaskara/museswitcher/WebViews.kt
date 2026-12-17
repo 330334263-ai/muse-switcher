@@ -548,11 +548,18 @@ class WebViewManager(
     fun scanAutoApprove(accountId: String, hidden: Boolean) {
         val account = store.account(accountId) ?: return
         if (!account.autoApprove) return
+        // Last chat URL, same hand-off the background service does:
+        // the foreground hidden page used to get none, so its
+        // root -> last-chat fallback depended on a sidebar link
+        // being rendered and clickable in the hidden page.
+        val lastChat = AutoApproveService.lastUrl(context, accountId)
         webViews[accountId]?.evaluateJavascript(
             "window.__museAutoApprove = true;" +
             "window.__museAutoApproveFull = " +
             "${if (account.autoApproveFull) "true" else "false"};" +
             "window.__museAutoApproveHidden = ${if (hidden) "true" else "false"};" +
+            "window.__museAutoApproveLastChatUrl = " +
+            org.json.JSONObject.quote(lastChat) + ";" +
             "if (typeof window.__museScanAutoApprove === 'function')" +
             " window.__museScanAutoApprove();", null)
     }
@@ -1723,6 +1730,10 @@ class WebViewManager(
                 return
             }
             if (view == null || webViews[accountId] !== view) return
+            // Remember the last CHAT this account was on (chat paths
+            // only — saveLastUrl enforces it) for the hidden
+            // watcher's root fallback, foreground and background.
+            AutoApproveService.saveLastUrl(context, accountId, url)
             proxyAuthAttempts.remove(accountId)
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 // Old WebView without document-start scripts: inject late.

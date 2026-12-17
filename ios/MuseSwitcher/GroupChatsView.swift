@@ -33,10 +33,15 @@ import UIKit
 ///   unmounting reason.
 struct GroupChatsView: View {
     @AppStorage("appLanguage") private var appLanguage = "en"
+    /// True when this is the Sesi tab instead of a full-screen
+    /// cover: there is nothing to close, so the Close button is
+    /// hidden and "continue in account" just selects the account
+    /// (ContentView switches to the Akun tab and pushes it).
+    var embedded: Bool = false
     @EnvironmentObject private var store: AccountStore
     @Environment(\.dismiss) private var dismiss
     @StateObject private var engine = GroupChatEngine()
-    @StateObject private var groupStore = GroupChatStore()
+    @StateObject private var groupStore = GroupChatStore.shared
 
     @State private var path: [UUID] = []
     @State private var editorRequest: GroupEditorRequest?
@@ -192,9 +197,11 @@ struct GroupChatsView: View {
         .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button(L("Close")) { dismiss() }
-                    .disabled(engine.isRunning)
+            if !embedded {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Close")) { dismiss() }
+                        .disabled(engine.isRunning)
+                }
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
@@ -236,7 +243,7 @@ struct GroupChatsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(L("Add an account first"), systemImage: "person.2")
                         .font(.body.weight(.semibold))
-                    Text(L("A group is made of your Muse accounts, and there are none on this iPhone yet. Add one or two on the dashboard, then come back."))
+                    Text(L("A group is made of your Muse accounts, and there are none on this iPhone yet. Add one or two in the Accounts tab, then come back."))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -481,7 +488,7 @@ struct GroupChatsView: View {
     private func continueInAccount(_ accountID: UUID) {
         guard !engine.isRunning, store.account(id: accountID) != nil else { return }
         let store = self.store
-        dismiss()
+        if !embedded { dismiss() }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 550_000_000)
             guard store.account(id: accountID) != nil else { return }

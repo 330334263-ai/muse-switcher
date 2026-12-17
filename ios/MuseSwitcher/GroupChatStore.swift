@@ -24,6 +24,10 @@ import Combine
 /// the context, not the first).
 @MainActor
 final class GroupChatStore: ObservableObject {
+    /// One store for the Sesi tab and for backup import/export,
+    /// so an imported group shows up without an app restart.
+    static let shared = GroupChatStore()
+
     @Published private(set) var groups: [GroupChatGroup] = []
 
     private let fileURL: URL
@@ -71,6 +75,25 @@ final class GroupChatStore: ObservableObject {
         cleaned.sharedContext = String(group.sharedContext.prefix(8000))
         groups[index] = cleaned
         save()
+    }
+
+    /// Merges groups restored from an encrypted backup: a group
+    /// whose id already exists is skipped, never overwritten, so
+    /// importing the same file twice changes nothing. Returns how
+    /// many groups were added.
+    @discardableResult
+    func importGroups(_ imported: [GroupChatGroup]) -> Int {
+        var added = 0
+        for group in imported where !groups.contains(where: { $0.id == group.id }) {
+            var cleaned = group
+            cleaned.name = Self.cleanedName(group.name) ?? "Group chat"
+            cleaned.maxRelayHops = max(1, min(3, group.maxRelayHops))
+            cleaned.sharedContext = String(group.sharedContext.prefix(8000))
+            groups.append(cleaned)
+            added += 1
+        }
+        if added > 0 { save() }
+        return added
     }
 
     func deleteGroup(id: UUID) {

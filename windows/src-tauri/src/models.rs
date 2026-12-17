@@ -138,6 +138,49 @@ pub struct GroupMemberRole {
   pub role: String,
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+  T: Default + Deserialize<'de>,
+  D: serde::Deserializer<'de>,
+{
+  let opt = Option::deserialize(deserializer)?;
+  Ok(opt.unwrap_or_default())
+}
+
+fn deserialize_thread_bindings<'de, D>(deserializer: D) -> Result<HashMap<String, String>, D::Error>
+where
+  D: serde::Deserializer<'de>,
+{
+  let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+  let mut map = HashMap::new();
+  match val {
+    Some(serde_json::Value::Object(obj)) => {
+      for (k, v) in obj {
+        if let Some(url) = v.as_str() {
+          map.insert(k, url.to_string());
+        } else if let Some(url) = v.get("threadUrl").and_then(|u| u.as_str()) {
+          map.insert(k, url.to_string());
+        }
+      }
+    }
+    Some(serde_json::Value::Array(arr)) => {
+      for item in arr {
+        let Some(url) = item.get("threadUrl").and_then(|v| v.as_str()) else {
+          continue;
+        };
+        if let Some(member) = item.get("member") {
+          let kind = member.get("kind").and_then(|v| v.as_str()).unwrap_or("muse");
+          if let Some(id) = member.get("id").and_then(|v| v.as_str()) {
+            map.insert(format!("{kind}:{id}"), url.to_string());
+          }
+        }
+      }
+    }
+    _ => {}
+  }
+  Ok(map)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupChatMessage {
@@ -155,7 +198,7 @@ pub struct GroupChatMessage {
   pub targets: Vec<MemberKey>,
   pub error: Option<String>,
   pub stage_label: Option<String>,
-  #[serde(default)]
+  #[serde(default, deserialize_with = "deserialize_null_default")]
   pub hop_depth: i32,
   pub auto_routed_channel: Option<String>,
 }
@@ -185,7 +228,7 @@ pub struct GroupChatRecord {
   pub workflow_mode: String,
   #[serde(default = "default_hops")]
   pub max_relay_hops: i32,
-  #[serde(default)]
+  #[serde(default, deserialize_with = "deserialize_thread_bindings")]
   pub thread_bindings: HashMap<String, String>,
 }
 
@@ -716,27 +759,54 @@ pub struct ProxyTestResult {
   pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BackupPayload {
-  pub version: i32,
-  pub exported_at_ms: i64,
-  pub accounts: Vec<MuseAccountRecord>,
-  pub account_cookies: HashMap<String, Vec<CookieSpec>>,
-  pub group_chats: Vec<GroupChatRecord>,
-  pub external_agents: Vec<ExternalAgentRecord>,
-  pub skills: Vec<SkillRecord>,
-  pub plugins: Vec<PluginRecord>,
-  pub site_adapter_overrides: Vec<SiteAdapterConfig>,
+fn default_backup_version() -> i32 {
+  1
+}
+fn default_backup_kdf() -> String {
+  "pbkdf2-sha256".to_string()
+}
+fn default_backup_iterations() -> u32 {
+  120_000
+}
+fn default_backup_cipher() -> String {
+  "AES-256-GCM".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BackupPayload {
+  #[serde(default = "default_backup_version")]
+  pub version: i32,
+  #[serde(default = "now_ms")]
+  pub exported_at_ms: i64,
+  #[serde(default)]
+  pub accounts: Vec<MuseAccountRecord>,
+  #[serde(default)]
+  pub account_cookies: HashMap<String, Vec<CookieSpec>>,
+  #[serde(default)]
+  pub group_chats: Vec<GroupChatRecord>,
+  #[serde(default)]
+  pub external_agents: Vec<ExternalAgentRecord>,
+  #[serde(default)]
+  pub skills: Vec<SkillRecord>,
+  #[serde(default)]
+  pub plugins: Vec<PluginRecord>,
+  #[serde(default)]
+  pub site_adapter_overrides: Vec<SiteAdapterConfig>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackupSummary {
+  #[serde(default)]
   pub account_count: usize,
+  #[serde(default)]
   pub cookie_account_count: usize,
+  #[serde(default)]
   pub group_count: usize,
+  #[serde(default)]
   pub skill_count: usize,
+  #[serde(default)]
   pub plugin_count: usize,
 }
 
@@ -744,15 +814,21 @@ pub struct BackupSummary {
 #[serde(rename_all = "camelCase")]
 pub struct BackupEnvelope {
   pub format: String,
+  #[serde(default = "default_backup_version")]
   pub version: i32,
+  #[serde(default = "default_backup_kdf")]
   pub kdf: String,
+  #[serde(default = "default_backup_iterations")]
   pub iterations: u32,
+  #[serde(default = "default_backup_cipher")]
   pub cipher: String,
   pub salt: String,
   pub iv: String,
   pub tag: String,
   pub ciphertext: String,
-  pub created_at_ms: i64,
+  #[serde(default = "now_ms", alias = "createdAtMs")]
+  pub exported_at_ms: i64,
+  #[serde(default)]
   pub summary: BackupSummary,
 }
 

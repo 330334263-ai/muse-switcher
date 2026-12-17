@@ -34,8 +34,8 @@ check("manifest: launcher MainActivity, no backup", ".MainActivity" in man and '
 gradle = (ROOT/"app/build.gradle.kts").read_text()
 check("universal APK: no abiFilters / ndk / splits",
       not re.search(r"abiFilters|ndk\s*\{|splits\s*\{", gradle))
-check("version 1.8.3/44, min26 target35",
-      all(s in gradle for s in ('versionName = "1.8.3"',"versionCode = 44","minSdk = 26","targetSdk = 35","compileSdk = 35")))
+check("version 1.8.4/45, min26 target35",
+      all(s in gradle for s in ('versionName = "1.8.4"',"versionCode = 45","minSdk = 26","targetSdk = 35","compileSdk = 35")))
 check("deps only webkit+coroutines", gradle.count("implementation(") == 2)
 
 # ---------- JS syntax ----------
@@ -458,54 +458,163 @@ check("update asset: off-repo .apk URL rejected",
                  "browser_download_url": "https://example.com/MuseSwitcher-1.7.7.apk"}],
                "1.7.7") is None)
 
-# ---------- dashboard layout order ----------
-# Fixed order: summary, Check for updates, Group Chats, search,
-# swipeable account cards, Backup, Auto-approve last. Feature
-# sections are static full-width cards (no feature carousel);
-# only account cards swipe, under the search bar, with the filter
-# toggling visibility in place (focus/keyboard untouched).
-check("dashboard: Updates full-width outside swipe rows",
-      "addUpdatesSection(col)" in main_kt
-      and "updatesCol" not in main_kt
-      and "carouselColumn" not in main_kt)
-check("dashboard: feature cards static, titles inside cards",
+# ---------- tab shell redesign (Akun/Monitor/+/Sesi/Pengaturan) ----------
+# Bottom tabs replace the long dashboard: Akun (header, Semua/Aktif
+# chips, big swipe cards, search, Semua Kartu grid), Monitor (quota
+# sorted by Free plan + auto-approve/background/log), centre + (add
+# account), Sesi (group chats), Pengaturan (language, appearance,
+# updates, encrypted + plain backup, manage, about). Quota is always
+# two rows (Free plan + Additional tokens), never merged.
+check("tabs: bottom bar Akun/Monitor/+/Sesi/Pengaturan, tab roots only",
       all(x in main_kt for x in (
-          "col.addView(ui.cardView(groupChatsInner) { show(Screen.Groups) })",
-          "col.addView(ui.cardView(backupInner) { backupMenu() })",
-          "col.addView(ui.cardView(autoApproveInner))",
-          'aaInner.addView(ui.label("Auto-approve"',
-          'groupChatsInner.addView(ui.label("Group Chats"',
-          'bkInner.addView(ui.label("Backup"'))
-      and "cardsCarousel" not in main_kt
-      and "carouselRow" not in main_kt
-      and "carouselCard(" not in main_kt)
-_dashboard_order = (
-    "col.addView(ui.heroCard(heroInner))",
-    "addUpdatesSection(col)",
-    "col.addView(ui.cardView(groupChatsInner) { show(Screen.Groups) })",
-    "col.addView(searchRow)",
-    "col.addView(accountsCarousel)",
-    "col.addView(ui.cardView(backupInner) { backupMenu() })",
-    "col.addView(ui.cardView(autoApproveInner))",
-)
-_dashboard_pos = [main_kt.find(x) for x in _dashboard_order]
-check("dashboard: order summary/updates/group/search/accounts/backup/auto-approve",
-      all(pos >= 0 for pos in _dashboard_pos)
-      and _dashboard_pos == sorted(_dashboard_pos))
-check("dashboard: account cards swipe under search, in-place filter",
+          "private fun bottomTabBar(current: Screen)",
+          'tab("⌂", "Accounts", Screen.Dashboard)',
+          'tab("≋", "Monitor", Screen.Monitor)',
+          'tab("▦", "Sessions", Screen.Groups)',
+          'tab("⚙", "Settings", Screen.Settings)',
+          "show(Screen.AddAccount)",
+          "shell.addView(bottomTabBar(s)")))
+check("akun: header Online + refresh, Semua/Aktif chips, update chip",
       all(x in main_kt for x in (
-          "val accountsCarousel = HorizontalScrollView(this)",
-          "accountsRow.addView(accountCard)",
-          "col.addView(accountsCarousel)",
+          '"Online · $n account(s)"', '"All ($n)"', '"Active ($loggedIn)"',
+          "accountFilterActiveOnly", '"Update v${info.version} available"')))
+check("akun: big colour swipe card, badges, two quota rows, indicator",
+      all(x in main_kt for x in (
+          "ui.colorCard(inner, acc.colorHex)",
+          '"AUTO-APPROVE"', '"PROXY"', "quotaRowsOnColor(acc, darkText)",
+          "refreshIndicator()", "advanceDeck(1)", "advanceDeck(-1)",
+          "setOnLongClickListener { show(Screen.AccountDetail(acc.id)); true }")))
+check("akun: search in place + Semua Kartu grid two quota, tap/long-press",
+      all(x in main_kt for x in (
+          '"Search accounts…"', "applyAccountSearch()",
           "card.visibility = if (match) View.VISIBLE else View.GONE",
-          "accountsCarousel.scrollTo(0, 0)",
-          "No accounts match")))
-check("dashboard: tap opens account, long-press opens Manage",
-      "ui.cardView(inner) { show(Screen.Account(acc.id)) }" in main_kt
-      and main_kt.count("setOnLongClickListener") >= 2)
+          '"All cards (${visible.size})"', "quotaCompact(acc)",
+          "index % 3 == 0", '"No accounts match')))
+check("quota: two rows everywhere, never merged",
+      all(x in main_kt for x in (
+          'listOf("Free plan", "Additional tokens")',
+          'addRow("Additional tokens", "—"',
+          "snap?.extraLabel ?: \"Additional tokens\""))
+      and "Weekly" not in main_kt)
+check("monitor: sorted by Free plan, two rows, auto-approve + bg + log",
+      all(x in main_kt for x in (
+          "private fun monitorScreen(): View",
+          "sortedByDescending",
+          "store.quota[it.id]?.planRemainingPercent ?: -1",
+          "AutoApproveService.isEnabled(this)",
+          "toggleBackgroundAutoApprove()",
+          "store.autoApproveLog.takeLast(10).reversed()",
+          "never merged into one number")))
+check("pengaturan: language, appearance, updates, backups, manage, about",
+      all(x in main_kt for x in (
+          "private fun settingsScreen(): View",
+          "col.addView(languageCard())",
+          "col.addView(appearanceCard())",
+          "col.addView(updateCheckCard())",
+          '"Encrypted backup"', '"Backup cookies (JSON)"',
+          '"Manage accounts"', '"About & licence"',
+          "lucaisgrowing/muse-switcher")))
+ui_kt = (ROOT/"app/src/main/java/com/fallahibagaskara/museswitcher/Ui.kt").read_text()
+check("appearance: light/dark/system stored, applies immediately",
+      all(x in ui_kt for x in (
+          'private const val KEY = "appAppearance"',
+          'getString(KEY, "system")', 'putString(KEY, mode)',
+          "fun isDark(context: Context)"))
+      and all(x in main_kt for x in (
+          "private fun setAppearance(mode: String)",
+          'ui.chip("Light"', 'ui.chip("Dark"', 'ui.chip("System"',
+          "Appearance.setMode(this, mode)", "applyAppearanceToWindow()")))
+check("sesi: group chats existing + mention how-to",
+      all(x in main_kt for x in (
+          'ui.title("Sessions", 24f)', '"Group chats"',
+          "Mention @all for everyone", 'show(Screen.Thread(group.id))',
+          '"+ New group"')))
+check("detail akun: quota, auto-approve, proxy, manage",
+      all(x in main_kt for x in (
+          "private fun accountDetailScreen(id: String)",
+          "toggleAutoApprove(acc, Screen.AccountDetail(acc.id))",
+          "proxyReturn = Screen.AccountDetail(acc.id)")))
 check("dashboard: card width from window width, rebuilt on change",
       "resources.configuration.screenWidthDp" in main_kt
       and "override fun onConfigurationChanged" in main_kt)
+check("akun: vertical deck swipe, page scroll claimed, no h-carousel",
+      all(x in main_kt for x in (
+          "fun advanceDeck(step: Int)", "fun showDeck(direction: Int = 0)",
+          "requestDisallowInterceptTouchEvent(true)",
+          "abs(dy) > ui.dp(16)", "dy < -ui.dp(56)", "dy > ui.dp(56)"))
+      and "bigCarousel" not in main_kt)
+check("brand: desktop logo in header, no R.* drawable",
+      '"brand_logo", "drawable", packageName' in main_kt
+      and (ROOT/"app/src/main/res/drawable-nodpi/brand_logo.png").exists()
+      and (ROOT/"app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png").exists())
+check("quick switch: Dashboard first, then accounts",
+      'listOf("Dashboard") + store.accounts.map' in main_kt
+      and "store.accounts[which - 1].id" in main_kt)
+
+# ---------- encrypted backup (.musebackup, desktop format) ----------
+enc_kt = (ROOT/"app/src/main/java/com/fallahibagaskara/museswitcher"
+          "/EncryptedBackup.kt").read_text()
+check("encrypted backup: desktop envelope fields + crypto params",
+      all(x in enc_kt for x in (
+          '"muse-switcher-backup-v1"', '"pbkdf2-sha256"', '"AES-256-GCM"',
+          "PBKDF2WithHmacSHA256", "AES/GCM/NoPadding", "GCMParameterSpec(128, iv)",
+          "ITERATIONS = 150_000", "ByteArray(16)", "ByteArray(12)",
+          '"salt"', '"iv"', '"tag"', '"ciphertext"', '"exportedAtMs"',
+          '"accountCount"', '"cookieAccountCount"', '"groupCount"')))
+check("encrypted backup: payload samakan desktop, proxy/auto-approve lokal",
+      all(x in enc_kt for x in (
+          '"accountCookies"', '"groupChats"', '"externalAgents"',
+          '"skills"', '"plugins"', '"siteAdapterOverrides"',
+          '"alias"', '"threadBindings"', '"hopDepth"', '"memberRoles"',
+          'o.put("autoApprove", false)', 'o.put("autoApproveMode", "off")'))
+      and 'put("proxyUrl"' not in enc_kt
+      and "threadBindings" in (ROOT/"app/src/main/java/com/fallahibagaskara"
+                               "/museswitcher/Models.kt").read_text())
+check("encrypted backup: export/import wired, password dialogs, off-main KDF",
+      all(x in main_kt for x in (
+          "exportEncryptedDialog()", "importEncryptedDialog(trimmed)",
+          "EncryptedBackup.isEnvelope(trimmed)",
+          "withContext(Dispatchers.Default)",
+          '"muse-switcher-backup.musebackup"',
+          "EncryptedBackup.mergePayload(store, payload)")))
+# Node mirror of the envelope crypto (PBKDF2-HMAC-SHA256 + AES-256-GCM,
+# tag stored apart) against a fixed vector: decrypts with the right
+# password, fails with a wrong one, payload shape matches desktop.
+_enc_vector = {
+  "format": "muse-switcher-backup-v1", "version": 1, "kdf": "pbkdf2-sha256",
+  "iterations": 150000, "cipher": "AES-256-GCM",
+  "salt": "MDEyMzQ1Njc4OWFiY2RlZg==", "iv": "MDEyMzQ1Njc4OWFi",
+  "tag": "g4qdf9smm+UBihOrCE1SdQ==",
+  "ciphertext": "hj6Rq+PQgM+kcIWWUBrVvD6Qnjh+n98/UjSdQJmRkQZGs/RS1zQIgaNu1M2hVGohmCgHEXKIHZgn9jXSr7vreEq/LH08lrodt5Yg1KzdmXConD722Ohir+ImYv+UwbBY1JA2SQSI+uBnDF4EUjJp01aVwtco0/YUywLYP2hu32cGk0btzsPebEr3mn7Tnzx5enIlLZhKIutIum4rPFzLnIZq2+t/TMnO/1ocmGYgeJgYkgTWhgelBtJ25T38IQDLBTCTJPDy56sw/VsCNuuidS0luO0gtmzu8VqdSORyx0Ts4FR8W5ouEoLpCmmXmL7gYyAcTsdZgCMB7prg3lmwDG9/fpIygtE/XPXqQVDqqD26LNYcgy57ye1Cl+duxFJGOY6vc8WSohxEr8YYYMUT5pRJtdjHMwFGvtyipu0hSb2XlaTiLtaCVajF7w==",
+  "exportedAtMs": 1765000000000,
+  "summary": {"accountCount": 1, "cookieAccountCount": 1, "groupCount": 0,
+              "skillCount": 0, "pluginCount": 0}}
+_node_mirror = r"""
+const c = require("crypto");
+const env = JSON.parse(process.argv[1]);
+function decrypt(pw) {
+  const key = c.pbkdf2Sync(Buffer.from(pw.trim(), "utf8"),
+    Buffer.from(env.salt, "base64"), Math.max(10000, env.iterations), 32, "sha256");
+  const d = c.createDecipheriv("aes-256-gcm", key, Buffer.from(env.iv, "base64"));
+  d.setAuthTag(Buffer.from(env.tag, "base64"));
+  return JSON.parse(Buffer.concat(
+    [d.update(Buffer.from(env.ciphertext, "base64")), d.final()]).toString("utf8"));
+}
+const payload = decrypt("pass1234");
+let wrongFailed = false;
+try { decrypt("wrong-pass"); } catch (e) { wrongFailed = true; }
+const ok = payload.version === 1
+  && payload.accounts[0].alias === "Aria"
+  && payload.accounts[0].autoApprove === false
+  && !("proxyUrl" in payload.accounts[0])
+  && payload.accountCookies.a1[0].name === "s"
+  && Array.isArray(payload.groupChats) && wrongFailed;
+process.exit(ok ? 0 : 1);
+"""
+_r = subprocess.run(["node", "-e", _node_mirror, json.dumps(_enc_vector)],
+                    capture_output=True, text=True)
+check("encrypted backup: node mirror decrypts desktop envelope, wrong pw fails",
+      _r.returncode == 0)
 
 # ---------- auto-approve Review sheet / outside chat ----------
 _aa_js = (ROOT/"app/src/main/assets/auto-approve.js").read_text()
@@ -525,8 +634,19 @@ check("auto-approve: hidden root panel + last-chat fallback",
 check("auto-approve service: root load + last chat URL passed to watcher",
       "view.loadUrl(WebViewManager.MUSE_URL)" in _service_kt
       and "__museAutoApproveLastChatUrl" in _service_kt
-      and "lastUrlKey(id)" in _service_kt
-      and "__museAutoApproveHidden = true" in _service_kt)
+      and "lastUrlKey(" in _service_kt
+      and "__museAutoApproveHidden = true" in _service_kt
+      and "saveLastUrl" in _service_kt)
+check("auto-approve outside chat: panel row Review, panel-dead fallback, refresh",
+      all(x in _aa_js for x in ("panelDeadUntil", "panelMisses",
+          "maybeReturnToRoot", "maybeRefreshHidden", "isEntryClickable",
+          "hasLayout", "PANEL_ENTRY_LABEL_RE", "Approvals: ")))
+_webviews_kt = (ROOT/"app/src/main/java/com/fallahibagaskara/museswitcher"
+                "/WebViews.kt").read_text()
+check("auto-approve foreground: last chat URL passed + saved chat-only",
+      "__museAutoApproveLastChatUrl" in _webviews_kt
+      and "AutoApproveService.lastUrl(context, accountId)" in _webviews_kt
+      and 'path.startsWith("/chat/")' in _service_kt)
 
 # ---------- Indonesian localization (Ui.kt L10n) ----------
 ui_kt = (ROOT/"app/src/main/java/com/fallahibagaskara/museswitcher/Ui.kt").read_text()
@@ -544,7 +664,7 @@ check("l10n: user text bypasses translation (translate=false sites)",
       main_kt.count("translate = false") >= 8
       and "translate = acc.email == null" in main_kt
       and "translate = label == null" in main_kt)
-check("l10n: dashboard language picker, stored + rebuilt in place",
+check("l10n: settings language picker, stored + rebuilt in place",
       all(x in main_kt for x in ("languageCard()", 'ui.chip("English"',
           'ui.chip("Bahasa Indonesia"', "L10n.setLanguage(this, lang)",
           "col.addView(languageCard())")))

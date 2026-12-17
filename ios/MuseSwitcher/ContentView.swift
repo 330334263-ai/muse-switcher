@@ -2,15 +2,19 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// Root navigation, redesigned for the iPhone this app actually runs on.
+/// Root navigation: the tab shell (Akun · Monitor · + · Sesi ·
+/// Pengaturan). The middle + is not a screen — tapping it opens
+/// the add-account sheet and the selection stays where it was.
+/// Sesi is GroupChatsView embedded as a tab instead of a cover.
 ///
-/// The old NavigationSplitView is an iPad pattern: on a phone it collapses
-/// into a sidebar list you have to go back to for every switch, and the
-/// dashboard hid inside it as just another row. Now the dashboard IS the
-/// root of a NavigationStack, an account pushes on top of it (so the native
-/// back button and edge-swipe return to the dashboard), and switching
-/// accounts from inside an account is one tap on the name pill in the
-/// navigation bar, which opens the switcher sheet with mini quota bars.
+/// Inside the Akun tab an account pushes on top of the dashboard
+/// (native back button and edge-swipe return, tab bar hidden
+/// while the account is open), and switching accounts from
+/// inside an account is one tap on the name pill in the
+/// navigation bar, which opens the switcher sheet with mini
+/// quota bars. Selecting an account from any other tab (Monitor
+/// detail, group-chat continue) switches back to Akun and pushes
+/// it there.
 ///
 /// `store.selection` stays the single source of truth — it is already
 /// persisted, and the add-account flow drives it — and the navigation path
@@ -21,10 +25,24 @@ struct ContentView: View {
     @EnvironmentObject private var store: AccountStore
     @ObservedObject private var webViewManager = WebViewManager.shared
     @State private var showAddAccount = false
+    @State private var selectedTab: AppTab = .accounts
+    @AppStorage("appAppearance") private var appAppearance = AppAppearance.system.rawValue
     @State private var path: [UUID] = []
     @State private var currentWebView: WKWebView?
     @State private var currentAccountID: UUID?
     @State private var showDownloadShare = false
+    /// Switcher sheet lives at the ROOT, not inside the account
+    /// screen being left. Fix1 kept the pending pick in the account
+    /// screen's @State and applied it in that sheet's onDismiss;
+    /// the pick still did not move (Gregorious, 2026-12-17) because
+    /// applying it replaced the navigation path [A] -> [B] in place
+    /// and NavigationStack keeps the existing destination when the
+    /// stack depth does not change. Now the sheet and the pending
+    /// pick are root state, and applySelection pushes the new
+    /// account on top of the old one, then trims the stack to [B]
+    /// once the push has landed (see schedulePathTrim).
+    @State private var showSwitcher = false
+    @State private var pendingSwitcherSelection: SidebarSelection?
     @AppStorage("keepAwakeForAutoApprove") private var keepAwake = false
     @Environment(\.scenePhase) private var scenePhase
     /// Hidden watcher web views for auto-approve accounts (max 4 at a
@@ -35,13 +53,69 @@ struct ContentView: View {
     @State private var watchedWebViews: [UUID: WKWebView] = [:]
     @State private var watchRotation = 0
 
-    var body: some View {
-        NavigationStack(path: $path) {
-            DashboardView(onAddAccount: { showAddAccount = true })
-                .navigationDestination(for: UUID.self) { id in
-                    accountDestination(id: id)
+    private enum AppTab: Hashable {
+        case accounts
+        case monitor
+        case add
+        case sessions
+        case settings
+    }
+
+    /// The + tab never becomes the selection: it opens the
+    /// add-account sheet and the current tab stays selected.
+    private var tabSelection: Binding<AppTab> {
+        Binding(
+            get: { selectedTab },
+            set: { newTab in
+                if newTab == .add {
+                    showAddAccount = true
+                } else {
+                    selectedTab = newTab
                 }
+            }
+        )
+    }
+
+    var body: some View {
+        TabView(selection: tabSelection) {
+            NavigationStack(path: $path) {
+                DashboardView(onAddAccount: { showAddAccount = true })
+                    .navigationDestination(for: UUID.self) { id in
+                        accountDestination(id: id)
+                            .toolbar(.hidden, for: .tabBar)
+                    }
+            }
+            .tabItem {
+                Label(L("Accounts"), systemImage: "person.2.fill")
+            }
+            .tag(AppTab.accounts)
+
+            MonitorView()
+                .tabItem {
+                    Label(L("Monitor"), systemImage: "gauge.with.dots.needle.50percent")
+                }
+                .tag(AppTab.monitor)
+
+            Color.clear
+                .tabItem {
+                    Label(L("Add account"), systemImage: "plus.circle.fill")
+                }
+                .tag(AppTab.add)
+                .accessibilityLabel(L("Add account, import cookies or import a backup"))
+
+            GroupChatsView(embedded: true)
+                .tabItem {
+                    Label(L("Sessions"), systemImage: "person.3.sequence.fill")
+                }
+                .tag(AppTab.sessions)
+
+            SettingsView()
+                .tabItem {
+                    Label(L("Settings"), systemImage: "gearshape.fill")
+                }
+                .tag(AppTab.settings)
         }
+        .preferredColorScheme((AppAppearance(rawValue: appAppearance) ?? .system).colorScheme)
         .background {
             // Behind the (opaque) dashboard / account page: real size
             // so approval buttons have geometry, never hit-testable,
@@ -93,6 +167,9 @@ struct ContentView: View {
             UIApplication.shared.isIdleTimerDisabled = false
         }
         .onChange(of: store.selection) { _, newSelection in
+            if case .account = newSelection {
+                selectedTab = .accounts
+            }
             applySelection(newSelection)
         }
         .onChange(of: path) { _, newPath in
@@ -109,6 +186,22 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showAddAccount) {
             AddAccountView()
+        }
+        .sheet(isPresented: $showSwitcher, onDismiss: {
+            guard let pending = pendingSwitcherSelection else { return }
+            pendingSwitcherSelection = nil
+            switch pending {
+            case .dashboard:
+                store.selectDashboard()
+            case .account(let id):
+                store.selectAccount(id: id)
+            }
+        }) {
+            AccountSwitcherView(
+                currentAccountID: currentAccountID ?? path.last ?? UUID()
+            ) { selection in
+                pendingSwitcherSelection = selection
+            }
         }
         // Login popup, at the root so it shows above whichever screen
         // opened it (account, dashboard, group chat). It is driven by
@@ -169,7 +262,7 @@ struct ContentView: View {
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
                 .shadow(radius: 8, y: 2)
                 .padding(.horizontal, 16)
-                .padding(.bottom, 12)
+                .padding(.bottom, 70)
             }
         }
         .sheet(isPresented: $showDownloadShare) {
@@ -229,19 +322,21 @@ struct ContentView: View {
 
     @ViewBuilder
     private func accountDestination(id: UUID) -> some View {
-        if let account = store.account(id: id),
-           currentAccountID == id,
-           let webView = currentWebView {
-            // The id pins the screen to this account: switching accounts
-            // rebuilds the SwiftUI wrapper so it shows the other account's
-            // web view, while WebViewManager keeps owning the WKWebView
-            // itself — the page is never recreated or reloaded.
-            AccountScreenView(account: account, webView: webView)
-                .id(id)
-        } else if store.account(id: id) != nil {
-            // Path arrived before the web view was prepared; prepare it now.
-            ProgressView { Text(L("Opening account…")) }
-                .onAppear { applySelection(.account(id)) }
+        if let account = store.account(id: id) {
+            // Rendered by the PATH id alone, never by currentAccountID:
+            // during a switch the stack is briefly [old, new], and the
+            // old destination underneath must keep showing the old
+            // account (the previous currentAccountID check flipped it
+            // to a spinner whose onAppear re-selected the old account,
+            // undoing the switch). webView(for:) returns the live
+            // view for an account already open and only creates one
+            // for a destination that has never been opened.
+            AccountScreenView(
+                account: account,
+                webView: WebViewManager.shared.webView(for: account),
+                onRequestSwitcher: { showSwitcher = true }
+            )
+            .id(id)
         } else {
             // The account was deleted while its screen was on the stack.
             VStack(spacing: 16) {
@@ -289,8 +384,38 @@ struct ContentView: View {
             currentWebView = WebViewManager.shared.webView(for: account)
         }
         store.recordOpened(id: id)
-        if path != [id] {
+        if path == [id] {
+            // Already the only screen on the stack.
+        } else if path.isEmpty {
             path = [id]
+        } else if path.last == id {
+            // Push already landed, trim still pending (applySelection
+            // can run again via onChange while the push animates).
+            schedulePathTrim(to: id, expected: path)
+        } else {
+            // Switch: PUSH the new account on top of the old one
+            // instead of replacing [old] with [new] in place —
+            // NavigationStack does not rebuild the destination when
+            // only the top element's value changes at the same depth,
+            // which is why tapping an account in the switcher sheet
+            // did nothing. The trim below then drops the old account
+            // from under the new top, so Back still goes to the
+            // dashboard, not to the previous account.
+            let pushed = path + [id]
+            path = pushed
+            schedulePathTrim(to: id, expected: pushed)
+        }
+    }
+
+    /// After a switch push, collapse [old, new] to [new]. Guarded by
+    /// the exact expected path and the live selection, so a Back
+    /// press or a second switch inside the window cancels the trim
+    /// instead of fighting the user.
+    private func schedulePathTrim(to id: UUID, expected: [UUID]) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+            if path == expected, store.selection == .account(id) {
+                path = [id]
+            }
         }
     }
 }
@@ -306,10 +431,13 @@ struct AccountScreenView: View {
     @AppStorage("appLanguage") private var appLanguage = "en"
     let account: MuseAccount
     let webView: WKWebView
+    /// Opens the root switcher sheet (ContentView owns it and the
+    /// pending pick; this screen is the one being left, so it must
+    /// not own the sheet or the navigation change).
+    let onRequestSwitcher: () -> Void
 
     @EnvironmentObject private var store: AccountStore
     @ObservedObject private var quota = QuotaService.shared
-    @State private var showSwitcher = false
     @State private var showAutoApproveConfirmation = false
 
     private var autoApproveOn: Bool {
@@ -336,7 +464,7 @@ struct AccountScreenView: View {
                     }
                     Menu {
                         Button {
-                            showSwitcher = true
+                            onRequestSwitcher()
                         } label: {
                             Label(L("Switch account"), systemImage: "person.2")
                         }
@@ -379,9 +507,6 @@ struct AccountScreenView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showSwitcher) {
-                AccountSwitcherView(currentAccountID: account.id)
-            }
             .confirmationDialog(String(format: L("Auto-approve for %@?"), account.name), isPresented: $showAutoApproveConfirmation, titleVisibility: .visible) {
                 Button(L("Filtered — danger cards stay manual")) {
                     store.setAutoApprove(id: account.id, enabled: true, full: false)
@@ -405,7 +530,7 @@ struct AccountScreenView: View {
 
     private var switcherPill: some View {
         Button {
-            showSwitcher = true
+            onRequestSwitcher()
         } label: {
             HStack(spacing: 8) {
                 AccountAvatar(account: account, size: 28, showsStatus: false)
@@ -494,6 +619,10 @@ struct PopupWebView: View {
 struct AccountSwitcherView: View {
     @AppStorage("appLanguage") private var appLanguage = "en"
     let currentAccountID: UUID
+    /// Reports the pick; the root presenter applies it on sheet
+    /// dismiss. This view never navigates directly while it is
+    /// still on screen.
+    let onSelect: (SidebarSelection) -> Void
 
     @EnvironmentObject private var store: AccountStore
     @ObservedObject private var quota = QuotaService.shared
@@ -504,8 +633,8 @@ struct AccountSwitcherView: View {
             List {
                 Section {
                     Button {
+                        onSelect(.dashboard)
                         dismiss()
-                        store.selectDashboard()
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "square.grid.2x2.fill")
@@ -555,10 +684,10 @@ struct AccountSwitcherView: View {
     private func accountRow(_ account: MuseAccount) -> some View {
         let isCurrent = account.id == currentAccountID
         return Button {
-            dismiss()
             if !isCurrent {
-                store.selectAccount(id: account.id)
+                onSelect(.account(account.id))
             }
+            dismiss()
         } label: {
             HStack(spacing: 12) {
                 AccountAvatar(account: account, size: 40)

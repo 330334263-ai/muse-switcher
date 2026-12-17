@@ -70,6 +70,23 @@ final class AccountStore: ObservableObject {
         return account
     }
 
+    /// Adds an account restored from an encrypted backup, keeping
+    /// the backup's UUID so group-chat members still point at it.
+    /// No-op when the id already exists (the importer dedups by
+    /// name/email first; this is the floor). Auto-approve and
+    /// proxy are local per device and never restored here.
+    @discardableResult
+    func addImportedAccount(_ account: MuseAccount) -> Bool {
+        guard !accounts.contains(where: { $0.id == account.id }) else { return false }
+        var restored = account
+        restored.autoApprove = false
+        restored.autoApproveFull = false
+        restored.proxy = nil
+        accounts.append(restored)
+        save()
+        return true
+    }
+
     /// Saves (or clears, with nil) one account's proxy. The password
     /// change is applied to the Keychain first; if that fails nothing
     /// is saved and false is returned so the form can say so instead

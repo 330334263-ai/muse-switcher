@@ -19,6 +19,8 @@ struct AddAccountView: View {
     @State private var proxyURL = ""
     @State private var errorMessage: String?
     @State private var showError = false
+    @State private var encryptedImportData: Data?
+    @State private var importSummary: String?
 
     var body: some View {
         NavigationStack {
@@ -71,7 +73,7 @@ struct AddAccountView: View {
                     Button(L("Cancel")) { dismiss() }
                 }
             }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json, UTType(filenameExtension: "musebackup") ?? .data, .data], allowsMultipleSelection: false) { result in
                 importFile(result: result)
             }
             .sheet(item: $activeTutorial) { tutorial in
@@ -81,6 +83,24 @@ struct AddAccountView: View {
                 case .proxy:
                     ProxyTutorialView()
                 }
+            }
+            .sheet(isPresented: Binding(
+                get: { encryptedImportData != nil },
+                set: { if !$0 { encryptedImportData = nil } }
+            )) {
+                if let encryptedImportData {
+                    EncryptedBackupImportView(data: encryptedImportData) { message in
+                        importSummary = message
+                    }
+                }
+            }
+            .alert(L("Import backup"), isPresented: Binding(
+                get: { importSummary != nil },
+                set: { if !$0 { importSummary = nil } }
+            )) {
+                Button("OK", role: .cancel) { dismiss() }
+            } message: {
+                Text(importSummary ?? "")
             }
             .alert(L("Could not add account"), isPresented: $showError) {
                 Button("OK", role: .cancel) {}
@@ -319,6 +339,11 @@ struct AddAccountView: View {
             guard let data = try? Data(contentsOf: url) else {
                 errorMessage = L("Could not read the selected file.")
                 showError = true
+                return
+            }
+            // An encrypted .musebackup asks for its password first.
+            if EncryptedBackup.isEncryptedBackup(data) {
+                encryptedImportData = data
                 return
             }
             // A full backup first, otherwise treat the file as cookie text.

@@ -207,7 +207,20 @@ object L10n {
         Regex("""Saved (.+) in the gallery \((.+)\)""") to
             { m -> "${m.groupValues[1]} tersimpan di galeri (${m.groupValues[2]})" },
         Regex("""(?s)Download failed: (.+)""") to
-            { m -> "Unduhan gagal: ${m.groupValues[1]}" }
+            { m -> "Unduhan gagal: ${m.groupValues[1]}" },
+        Regex("""Online · (\d+) account\(s\)""") to
+            { m -> "Online · ${m.groupValues[1]} akun" },
+        Regex("""All \((\d+)\)""") to { m -> "Semua (${m.groupValues[1]})" },
+        Regex("""Active \((\d+)\)""") to { m -> "Aktif (${m.groupValues[1]})" },
+        Regex("""All cards \((\d+)\)""") to { m -> "SEMUA KARTU (${m.groupValues[1]})" },
+        Regex("""Update v(.+) available — see the Accounts tab\.""") to
+            { m -> "Pembaruan v${m.groupValues[1]} tersedia — lihat tab Akun." },
+        Regex("""(\d+) account\(s\) added, (\d+) updated, (\d+) duplicate\(s\) skipped, (\d+) group\(s\) added\. (\d+) cookies accepted, (\d+) already expired, (\d+) rejected by WebView\.""") to
+            { m -> "${m.groupValues[1]} akun ditambahkan, ${m.groupValues[2]} diperbarui, ${m.groupValues[3]} duplikat dilewati, ${m.groupValues[4]} grup ditambahkan. ${m.groupValues[5]} cookies diterima, ${m.groupValues[6]} sudah kedaluwarsa, ${m.groupValues[7]} ditolak WebView." },
+        Regex("""Muse Switcher v(.+) · Android""") to
+            { m -> "Muse Switcher v${m.groupValues[1]} · Android" },
+        Regex("""🛡 Auto-approve (Filtered|Full) — (.+)""") to
+            { m -> "🛡 Auto-approve ${mode(m)} — ${m.groupValues[2]}" }
     )
 
     private val id: Map<String, String> = mapOf(
@@ -706,8 +719,119 @@ object L10n {
         "File is too large to download in-app. Open the chat on desktop to save it." to
             "File terlalu besar untuk diunduh di aplikasi. Buka chat di desktop untuk menyimpannya.",
         "This account's proxy could not be applied on this device, so its page was not loaded. Check the proxy settings." to
-            "Proxy akun ini tidak bisa diterapkan di perangkat ini, jadi halamannya tidak dimuat. Periksa pengaturan proxy."
+            "Proxy akun ini tidak bisa diterapkan di perangkat ini, jadi halamannya tidak dimuat. Periksa pengaturan proxy.",
+        // ---- Tab shell redesign (Akun/Monitor/+/Sesi/Pengaturan) ----
+        "Monitor" to "Monitor",
+        "Sessions" to "Sesi",
+        "All" to "Semua",
+        "Active" to "Aktif",
+        "All cards" to "Semua Kartu",
+        "Tap to open · long-press for details" to "Ketuk untuk membuka · tahan lama untuk detail",
+        "Search accounts…" to "Cari akun…",
+        "Account details" to "Detail akun",
+        "Free plan" to "Free plan",
+        "Additional tokens" to "Additional tokens",
+        "Not checked yet" to "Belum dicek",
+        "Appearance" to "Tampilan",
+        "Light" to "Terang",
+        "Dark" to "Gelap",
+        "System" to "Sistem",
+        "Follow the phone's light/dark setting, or force one. Applies immediately and is saved on this phone." to
+            "Ikuti pengaturan terang/gelap HP, atau paksa salah satu. Langsung berlaku dan tersimpan di HP ini.",
+        "Preview" to "Pratinjau",
+        "Encrypted backup" to "Backup terenkripsi",
+        "Export .musebackup…" to "Export .musebackup…",
+        "Import .musebackup…" to "Import .musebackup…",
+        "Password-protected backup, same format as Mac/Windows. Auto-approve and proxy settings stay on this phone and are not included." to
+            "Backup berpassword, format sama seperti Mac/Windows. Pengaturan auto-approve dan proxy tetap di HP ini dan tidak ikut backup.",
+        "Backup cookies (JSON)" to "Backup cookies (JSON)",
+        "Plain, unprotected backup. Treat the file like a password." to
+            "Backup plain tanpa proteksi. Anggap file-nya seperti password.",
+        "Sort, select, delete accounts" to "Urutkan, pilih, hapus akun",
+        "About & licence" to "Tentang & lisensi",
+        "Open-source fork · MIT · upstream credited" to
+            "Fork open source · MIT · kredit upstream",
+        "Muse Switcher is an open-source fork of lucaisgrowing/muse-switcher (MIT licence, original copyright kept). This fork adds per-account proxy, auto-approve modes, Bahasa Indonesia, and the Android/iOS apps." to
+            "Muse Switcher adalah fork open source dari lucaisgrowing/muse-switcher (lisensi MIT, copyright asli dipertahankan). Fork ini menambah proxy per akun, mode auto-approve, Bahasa Indonesia, dan aplikasi Android/iOS.",
+        "Open GitHub repository" to "Buka repo GitHub",
+        "Sorted by Free plan remaining. Additional tokens are shown separately per account, never merged into one number." to
+            "Diurutkan dari sisa Free plan terbanyak. Additional tokens ditampilkan terpisah per akun, tidak pernah digabung jadi satu angka.",
+        "No quota checked yet. Open an account once and its quota fills in here." to
+            "Belum ada quota yang dicek. Buka akun sekali dan quotanya terisi di sini.",
+        "Refresh quota" to "Refresh quota",
+        "Include group chats" to "Sertakan group chats",
+        "Backup password" to "Password backup",
+        "Repeat password" to "Ulangi password",
+        "Passwords do not match." to "Password tidak sama.",
+        "Export encrypted backup" to "Export backup terenkripsi",
+        "Import encrypted backup" to "Import backup terenkripsi",
+        "Enter the backup password. Accounts already on this phone (same name or email) are skipped; auto-approve and proxy stay as set on this phone." to
+            "Masukkan password backup. Akun yang sudah ada di HP ini (nama atau email sama) dilewati; auto-approve dan proxy tetap seperti pengaturan di HP ini.",
+        "Encryption passphrase must be at least 4 characters" to
+            "Password enkripsi minimal 4 karakter",
+        "Please enter a decryption passphrase of at least 4 characters" to
+            "Masukkan password dekripsi minimal 4 karakter",
+        "Unsupported backup file format (a .musebackup file is required)" to
+            "Format file backup tidak didukung (harus file .musebackup)",
+        "Backup file data is corrupted" to "Data file backup rusak",
+        "Decryption failed: incorrect passphrase or corrupted file" to
+            "Dekripsi gagal: password salah atau file rusak",
+        "Encrypted backup saved. Keep the password safe — without it the file cannot be opened." to
+            "Backup terenkripsi tersimpan. Jaga passwordnya — tanpa itu file tidak bisa dibuka.",
+        "Import a backup file…" to "Import file backup…",
+        "A file can be an encrypted .musebackup (Mac/Windows/Android), a plain Muse Switcher backup (all accounts, duplicates skipped), or one account's cookies." to
+            "File bisa berupa .musebackup terenkripsi (Mac/Windows/Android), backup plain Muse Switcher (semua akun, duplikat dilewati), atau cookies satu akun.",
+        "That JSON has no accounts list. A Muse Switcher plain backup, an encrypted .musebackup, or one account's cookies works here." to
+            "JSON itu tidak punya daftar akun. Backup plain Muse Switcher, .musebackup terenkripsi, atau cookies satu akun bisa dipakai di sini.",
+        "Mention @all for everyone, @Name for one member, or @Muse to let the app pick the account with the most quota left." to
+            "Mention @all untuk semua, @Nama untuk satu member, atau @Muse biar aplikasi memilih akun dengan sisa quota terbanyak.",
+        "No active accounts yet. Open an account and sign in, or switch to All." to
+            "Belum ada akun aktif. Buka akun dan masuk, atau pindah ke Semua.",
+        "No browser found on this device." to "Tidak ada browser di perangkat ini.",
+        "↗ Open" to "↗ Buka",
+        "Note: the encrypted .musebackup file also works here — use “Choose a file…” and enter its password. The plain JSON file is unprotected, so treat it like a password and delete it when you are done." to
+            "Catatan: file .musebackup terenkripsi juga bisa di sini — pakai “Choose a file…” lalu masukkan passwordnya. File JSON plain tidak terproteksi, jadi anggap seperti password dan hapus setelah selesai."
+
     )
+}
+
+
+/**
+ * Appearance (Light / Dark / System), stored per device in
+ * SharedPreferences under "appAppearance" ("system" by default).
+ * Switching rebuilds the current screen with a fresh Ui palette in
+ * place (MainActivity.setAppearance) — no process restart, account
+ * WebViews untouched. The manifest already handles uiMode config
+ * changes without recreating the activity, so a system dark-mode
+ * flip while the app is open is picked up on the next screen build
+ * (and immediately when the user picks a mode in Settings).
+ */
+object Appearance {
+    private const val PREFS = "app_settings"
+    private const val KEY = "appAppearance"
+
+    /** "light" | "dark" | "system" */
+    var mode: String = "system"
+        private set
+
+    fun init(context: Context) {
+        mode = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY, "system")?.takeIf { it == "light" || it == "dark" }
+            ?: "system"
+    }
+
+    fun setMode(context: Context, newMode: String) {
+        mode = if (newMode == "light" || newMode == "dark") newMode else "system"
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY, mode).apply()
+    }
+
+    fun isDark(context: Context): Boolean = when (mode) {
+        "light" -> false
+        "dark" -> true
+        else -> (context.resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
 }
 
 /**
@@ -717,11 +841,9 @@ object L10n {
  * green/orange/red quota bars.
  */
 class Ui(val activity: Activity) {
-    init { L10n.init(activity) }
+    init { L10n.init(activity); Appearance.init(activity) }
 
-    val dark: Boolean =
-        (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
+    val dark: Boolean = Appearance.isDark(activity)
 
     val bg = if (dark) Color.parseColor("#101218") else Color.parseColor("#F4F5F8")
     val card = if (dark) Color.parseColor("#1B1E29") else Color.WHITE
@@ -1076,5 +1198,53 @@ class Ui(val activity: Activity) {
         setPadding(dp(20), dp(20), dp(20), dp(20))
         elevation = dp(1).toFloat()
         addView(content)
+    }
+
+    /** Quota bar on a coloured account card: white fill on a
+     *  translucent white track (mockup big card). */
+    fun quotaBarOnColor(remainingPercent: Int): View = object : View(activity) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun onDraw(canvas: Canvas) {
+            val r = height / 2f
+            paint.color = Color.argb(77, 255, 255, 255)
+            canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), r, r, paint)
+            val pct = remainingPercent.coerceIn(0, 100)
+            if (pct == 0) return
+            paint.color = Color.WHITE
+            val w = maxOf(height.toFloat(), width * pct / 100f)
+            canvas.drawRoundRect(RectF(0f, 0f, w, height.toFloat()), r, r, paint)
+        }
+    }.apply { layoutParams = LinearLayout.LayoutParams(match, dp(8)) }
+
+    /** Solid account-colour card (big swipe card): white text on the
+     *  account colour, 24dp radius. A very light account colour gets
+     *  dark text instead so the quota stays readable. */
+    fun colorCard(content: View, colorHex: String, onClick: (() -> Unit)? = null): LinearLayout =
+        LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            val fill = try { Color.parseColor(colorHex) } catch (e: Exception) { accent }
+            background = rounded(fill, 24)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+            elevation = dp(2).toFloat()
+            addView(content)
+            if (onClick != null) { isClickable = true; setOnClickListener { onClick() } }
+        }
+
+    /** True when white text would be unreadable on this colour. */
+    fun isLightColor(colorHex: String): Boolean {
+        val c = try { Color.parseColor(colorHex) } catch (e: Exception) { return false }
+        val luminance = (0.299 * Color.red(c) + 0.587 * Color.green(c) +
+            0.114 * Color.blue(c)) / 255.0
+        return luminance > 0.72
+    }
+
+    /** Small capsule on a coloured card (AUTO-APPROVE / PROXY). */
+    fun onColorBadge(s: String, fill: Int): TextView = TextView(activity).apply {
+        text = L10n.tr(s); textSize = 11f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        setTextColor(Color.WHITE)
+        background = rounded(fill, 12)
+        setPadding(dp(9), dp(4), dp(9), dp(4))
+        maxLines = 1
     }
 }

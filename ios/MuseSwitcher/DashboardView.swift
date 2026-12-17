@@ -3,14 +3,444 @@ import UIKit
 import UniformTypeIdentifiers
 import WebKit
 
-/// Home screen: a summary card, one card per account with its quota at a
-/// glance, and plain-cookie backup export/import. The backup format is the
-/// same as the Mac app's, so accounts move between the Mac and iPhone apps.
+/// Tab shell screens (redesign): Akun (DashboardView), Monitor,
+/// Pengaturan and the account detail sheet. The Sesi tab is
+/// GroupChatsView embedded, and the middle + tab opens
+/// AddAccountView — both wired in ContentView.
 ///
-/// Quota is filled in automatically when an account is opened. This screen
-/// never opens web views on its own: the refresh button (and pull to
-/// refresh) only re-check accounts whose web view is already live, and an
-/// account that was never checked simply says so.
+/// Quota is always two separate lines wherever it appears — the
+/// plan line (Free plan / Paid plan, percent left plus reset) and
+/// Additional tokens (percent left plus token amount) — never
+/// merged into one number. Quota is filled in when an account is
+/// opened; these screens never open web views on their own, the
+/// refresh button only re-checks accounts whose page is live.
+
+// MARK: - Shared quota / badges
+
+/// The two quota lines for one account. With no snapshot yet it
+/// says so instead of inventing numbers; with a snapshot but no
+/// additional-token balance reported by the backend, the second
+/// line still shows, with an em dash.
+struct QuotaTwoLinesView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
+    let account: MuseAccount
+    var onDark: Bool = false
+
+    @ObservedObject private var quota = QuotaService.shared
+
+    var body: some View {
+        if let snapshot = quota.snapshots[account.id] {
+            VStack(alignment: .leading, spacing: 12) {
+                QuotaMeter(
+                    label: snapshot.planLabel,
+                    value: snapshot.planValue,
+                    subtext: snapshot.planSubtext,
+                    remainingPercent: snapshot.displayPlanRemainingPercent,
+                    onDark: onDark
+                )
+                if snapshot.extraLabel != nil || snapshot.extraValue != nil
+                    || snapshot.displayExtraRemainingPercent != nil {
+                    QuotaMeter(
+                        label: "Additional tokens",
+                        value: snapshot.extraValue ?? "",
+                        subtext: snapshot.extraSubtext,
+                        remainingPercent: snapshot.displayExtraRemainingPercent,
+                        onDark: onDark
+                    )
+                } else {
+                    // Placeholder meter, exactly as tall as a loaded
+                    // one, so the card never changes height.
+                    QuotaMeter(
+                        label: "Additional tokens",
+                        value: "—",
+                        subtext: " ",
+                        remainingPercent: nil,
+                        onDark: onDark
+                    )
+                }
+            }
+        } else {
+            // Not checked yet: two placeholder meters with empty
+            // bars, identical height to loaded quota. The deck
+            // card must never be shorter just because its info
+            // has not loaded.
+            VStack(alignment: .leading, spacing: 12) {
+                QuotaMeter(
+                    label: "Free plan",
+                    value: "—",
+                    subtext: L("Open to check quota") + lastOpenedText,
+                    remainingPercent: nil,
+                    onDark: onDark
+                )
+                QuotaMeter(
+                    label: "Additional tokens",
+                    value: "—",
+                    subtext: " ",
+                    remainingPercent: nil,
+                    onDark: onDark
+                )
+            }
+        }
+    }
+
+    private var lastOpenedText: String {
+        guard let date = account.lastOpenedAt else { return "" }
+        return String(format: L(" · last opened %@"), AppTheme.relativeText(for: date))
+    }
+}
+
+/// AUTO-APPROVE / PROXY capsules for the big card, grid and
+/// Monitor rows. Proxy only badges when it is actually enabled;
+/// a configured-but-off proxy is stated in the detail sheet.
+struct AccountBadgesView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
+    let account: MuseAccount
+    var onDark: Bool = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if account.autoApprove {
+                badge(
+                    text: L("AUTO-APPROVE") + " · " + account.autoApproveModeLabel,
+                    systemImage: "checkmark.shield.fill",
+                    tint: .orange
+                )
+            }
+            if let proxy = account.proxy, proxy.enabled {
+                badge(
+                    text: L("PROXY"),
+                    systemImage: "network",
+                    tint: .indigo
+                )
+                .accessibilityLabel(String(
+                    format: L("Dedicated proxy on, %@, %@ port %@"),
+                    proxy.type.label, proxy.host, "\(proxy.port)"))
+            }
+        }
+    }
+
+    private func badge(text: String, systemImage: String, tint: Color) -> some View {
+        Label(text, systemImage: systemImage)
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(onDark ? Color.white : tint)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(onDark ? Color.white.opacity(0.25) : tint.opacity(0.14)))
+    }
+}
+
+/// Re-checks quota only where a web view is already alive, and
+/// drains the auto-approve log for those accounts. Shared by the
+/// Akun header refresh, pull-to-refresh and Monitor.
+@MainActor
+func refreshLiveAccountQuota() {
+    for id in WebViewManager.shared.liveAccountIDs {
+        WebViewManager.shared.drainAutoApproveLog(accountID: id)
+        if let webView = WebViewManager.shared.existingWebView(for: id) {
+            QuotaService.shared.refresh(accountID: id, webView: webView, force: true)
+        }
+    }
+}
+
+/// Vertical card deck, isolated in its own View on purpose:
+/// the drag offset is @State here, so swiping re-renders only
+/// these four cards and the indicator. When the offset lived in
+/// DashboardView, every drag frame re-evaluated the header,
+/// search bar and the entire account grid — visible jank.
+/// Every card is exactly `cardHeight` tall (badges row and the
+/// two quota meters are reserved/placeholder-filled), so a card
+/// whose quota has not loaded is never shorter than the rest.
+struct AccountsDeckView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
+    let accounts: [MuseAccount]
+    @Binding var carouselID: UUID?
+    @Binding var scrollLocked: Bool
+    let onOpen: (MuseAccount) -> Void
+    let onDetails: (MuseAccount) -> Void
+    let menu: (MuseAccount) -> AnyView
+
+    @ObservedObject private var quota = QuotaService.shared
+    @State private var dragOffset: CGFloat = 0
+    @State private var settling = false
+
+    static let cardHeight: CGFloat = 318
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            deck
+            carouselIndicator
+        }
+    }
+
+    // MARK: Big swipeable cards
+
+    /// Vertical card deck like the reference: ONE front card with
+    /// the top edges of the next two accounts peeking out above it,
+    /// and swiping UP/DOWN on the card brings the next/previous
+    /// account to the front (wrapping around). Not a horizontal
+    /// carousel and not just a stacked look — the gesture is the
+    /// navigation. The drag is claimed by the card itself, so the
+    /// page does not scroll while starting on the card; scrolling
+    /// from anywhere else on the page is untouched. Tap Open /
+    /// Details / the card itself still work (the drag needs 16pt
+    /// of mostly-vertical travel before it counts).
+    private var deck: some View {
+        let count = accounts.count
+        let index = carouselID.flatMap { id in accounts.firstIndex { $0.id == id } } ?? 0
+        let front = accounts[min(index, max(0, count - 1))]
+        let next = accounts[(index + 1) % count]
+        let next2 = accounts[(index + 2) % count]
+        let prev = accounts[(index - 1 + count) % count]
+        // 0 at rest, 1 once the finger has travelled most of a
+        // card. Behind cards interpolate on this, so the stack
+        // morphs continuously instead of jumping on release.
+        let progress = min(1, abs(dragOffset) / max(1, Self.cardHeight * 0.6))
+        let up = dragOffset < 0
+        return ZStack(alignment: .bottom) {
+            if count > 2 {
+                bigCard(next2)
+                    .frame(height: Self.cardHeight)
+                    .scaleEffect(up ? 0.92 + 0.04 * progress : 0.92 - 0.02 * progress)
+                    .offset(y: up ? -20 + 10 * progress : -20 - 6 * progress)
+                    .opacity(up ? 1 : 1 - 0.4 * progress)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            if count > 1 {
+                bigCard(next)
+                    .frame(height: Self.cardHeight)
+                    .scaleEffect(up ? 0.96 + 0.04 * progress : 0.96 - 0.04 * progress)
+                    .offset(y: up ? -10 + 10 * progress : -10 - 10 * progress)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            bigCard(front, interactive: true)
+                .scaleEffect(up ? 1 : 1 - 0.04 * progress)
+                .offset(y: up ? dragOffset : -10 * progress)
+            if count > 1, dragOffset > 0 {
+                // Previous card slides in from the top, following
+                // the finger 1:1, covering the front card.
+                bigCard(prev)
+                    .frame(height: Self.cardHeight)
+                    .offset(y: dragOffset - Self.cardHeight - 24)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(height: Self.cardHeight + 24, alignment: .bottom)
+        .clipped()
+        .contentShape(Rectangle())
+        // High priority + tiny minimum distance: the deck claims
+        // the drag before the page ScrollView can start scrolling,
+        // so the page never moves under the card. Taps (no travel)
+        // still reach Open / Details / the card.
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 6)
+                .onChanged { value in
+                    guard !settling, count > 1 else { return }
+                    if !scrollLocked { scrollLocked = true }
+                    dragOffset = value.translation.height
+                }
+                .onEnded { value in
+                    guard !settling, count > 1 else { return }
+                    let dy = value.translation.height
+                    let predicted = value.predictedEndTranslation.height
+                    if dy < -70 || predicted < -180 {
+                        settleDeck(step: 1)
+                    } else if dy > 70 || predicted > 180 {
+                        settleDeck(step: -1)
+                    } else {
+                        withAnimation(.easeOut(duration: 0.22),
+                                      completionCriteria: .logicallyComplete) {
+                            dragOffset = 0
+                        } completion: {
+                            scrollLocked = false
+                        }
+                    }
+                }
+        )
+        .accessibilityHint(L("Swipe up or down to change account"))
+    }
+
+    /// Animates the current drag to completion (front card exits
+    /// up, or previous card lands from the top), then swaps the
+    /// front account with no animation — the card the user sees
+    /// at the end of the animation IS the new front card, so
+    /// there is no jump.
+    private func settleDeck(step: Int) {
+        guard accounts.count > 1, !settling else { return }
+        settling = true
+        scrollLocked = true
+        let target: CGFloat = step > 0 ? -(Self.cardHeight + 24) : (Self.cardHeight + 24)
+        // Duration follows the remaining distance and easeOut
+        // lands exactly on target (a spring overshoots, then the
+        // swap reads as a hitch).
+        let remaining = min(1, abs(target - dragOffset) / (Self.cardHeight + 24))
+        withAnimation(.easeOut(duration: 0.16 + 0.18 * remaining),
+                      completionCriteria: .logicallyComplete) {
+            dragOffset = target
+        } completion: {
+            let index = carouselID.flatMap { id in accounts.firstIndex { $0.id == id } } ?? 0
+            let next = (index + step + accounts.count) % accounts.count
+            // Swap with animations explicitly off: the card on
+            // screen at the end IS the new front card.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                carouselID = accounts[next].id
+                dragOffset = 0
+                settling = false
+                scrollLocked = false
+            }
+        }
+    }
+
+    /// Button navigation uses the same settle animation as a
+    /// swipe, starting from rest.
+    private func advanceDeck(by step: Int) {
+        guard dragOffset == 0 else { return }
+        settleDeck(step: step)
+    }
+
+    private var carouselIndicator: some View {
+        let base = carouselID.flatMap { id in accounts.firstIndex { $0.id == id } } ?? 0
+        let index = accounts.isEmpty ? 0
+            : dragOffset < -70 ? (base + 1) % accounts.count
+            : dragOffset > 70 ? (base - 1 + accounts.count) % accounts.count
+            : base
+        return HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                ForEach(accounts) { account in
+                    Circle()
+                        .fill(accounts[index].id == account.id ? Color.accentColor : Color.secondary.opacity(0.35))
+                        .frame(width: 7, height: 7)
+                }
+            }
+            .accessibilityHidden(true)
+            Text("\(index + 1)/\(accounts.count)")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+            Spacer(minLength: 0)
+            // Same navigation as the swipe, for discoverability and
+            // VoiceOver: up = next card, down = previous card.
+            Button {
+                advanceDeck(by: -1)
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.bold))
+                    .frame(width: 32, height: 28)
+                    .background(Capsule().fill(Color(uiColor: .secondarySystemGroupedBackground)))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("Previous account"))
+            Button {
+                advanceDeck(by: 1)
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.caption.weight(.bold))
+                    .frame(width: 32, height: 28)
+                    .background(Capsule().fill(Color(uiColor: .secondarySystemGroupedBackground)))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("Next account"))
+        }
+        .accessibilityLabel(String(format: L("Account %@ of %@"), "\(index + 1)", "\(accounts.count)"))
+    }
+
+    private func bigCard(_ account: MuseAccount, interactive: Bool = false) -> some View {
+        // Not a Button: the card contains its own Open/Details
+        // buttons, and nested buttons do not reliably receive
+        // taps. A tap gesture on the card opens the account.
+        VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    AccountAvatar(account: account, showsStatus: false)
+                        .overlay(Circle().stroke(Color.white.opacity(0.5), lineWidth: 2))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(account.name)
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(account.email ?? (account.isLoggedIn ? L("Logged in") : L("Not logged in")))
+                            .font(.subheadline)
+                            .foregroundStyle(Color.white.opacity(0.85))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    if interactive, quota.refreshing.contains(account.id) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                    }
+                }
+                // Reserved rows: badges and quota occupy the same
+                // height on every card, loaded or not, so all
+                // deck cards are exactly Self.cardHeight tall.
+                AccountBadgesView(account: account, onDark: true)
+                    .frame(height: 24, alignment: .leading)
+                QuotaTwoLinesView(account: account, onDark: true)
+                    .frame(height: 124, alignment: .top)
+                HStack(spacing: 10) {
+                    Button {
+                        onOpen(account)
+                    } label: {
+                        Text(L("Open"))
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(Color(hex: account.colorHex, brightness: 0.75))
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Color.white))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        onDetails(account)
+                    } label: {
+                        Text(L("Details"))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Color.white.opacity(0.25)))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.cardHeight, alignment: .top)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(hex: account.colorHex),
+                        Color(hex: account.colorHex, brightness: 0.62)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
+            .shadow(color: interactive ? Color(hex: account.colorHex).opacity(0.35) : .clear,
+                    radius: interactive ? 12 : 0, x: 0, y: 6)
+            .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
+        .onTapGesture {
+            if interactive { onOpen(account) }
+        }
+        .accessibilityHint(L("Opens this account"))
+        .contextMenu {
+            if interactive { menu(account) }
+        }
+    }
+
+}
+
+// MARK: - Akun tab
+
 struct DashboardView: View {
     @AppStorage("appLanguage") private var appLanguage = "en"
     let onAddAccount: () -> Void
@@ -20,23 +450,34 @@ struct DashboardView: View {
     @ObservedObject private var updateChecker = UpdateChecker.shared
     @State private var showImporter = false
     @State private var activeSheet: DashboardSheet?
+    @State private var detailAccount: MuseAccount?
     @State private var alertMessage: String?
     @State private var showAlert = false
     @State private var pendingDeletion: MuseAccount?
     @State private var showDeleteConfirmation = false
-    @State private var showGroupChats = false
     @State private var pendingAutoApprove: MuseAccount?
     @State private var showAutoApproveConfirmation = false
-    @AppStorage("keepAwakeForAutoApprove") private var keepAwake = false
     @State private var accountSearch = ""
+    @State private var showActiveOnly = false
+    @State private var carouselID: UUID?
+    /// True only while the deck is being dragged/settling. The
+    /// drag offset itself lives in AccountsDeckView, so a swipe
+    /// re-renders the deck alone — not the header, search and
+    /// the whole account grid on every frame (that was the jank).
+    @State private var deckScrollLocked = false
 
-    /// Accounts matching the dashboard search field (name or email,
-    /// case-insensitive). Display only: order and data are untouched,
-    /// and an empty query shows every account again.
+    /// Chip + search filter, display only. "Aktif" means the
+    /// account is doing something right now: auto-approve is on
+    /// (watched in a hidden page) or its page is already live.
     private var filteredAccounts: [MuseAccount] {
+        var accounts = store.accounts
+        if showActiveOnly {
+            let live = WebViewManager.shared.liveAccountIDs
+            accounts = accounts.filter { $0.autoApprove || live.contains($0.id) }
+        }
         let query = accountSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return store.accounts }
-        return store.accounts.filter { account in
+        guard !query.isEmpty else { return accounts }
+        return accounts.filter { account in
             account.name.localizedCaseInsensitiveContains(query)
                 || (account.email?.localizedCaseInsensitiveContains(query) ?? false)
         }
@@ -44,62 +485,68 @@ struct DashboardView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                if let update = updateChecker.availableUpdate {
-                    updateBanner(update)
-                        .padding(.horizontal, 16)
-                }
+            VStack(alignment: .leading, spacing: 16) {
+                header
+                    .padding(.horizontal, 16)
                 if store.accounts.isEmpty {
                     emptyState
                         .padding(.horizontal, 16)
                 } else {
-                    summaryCard
+                    filterChips
                         .padding(.horizontal, 16)
+                    if let update = updateChecker.availableUpdate {
+                        updateChip(update)
+                            .padding(.horizontal, 16)
+                    }
+                    if filteredAccounts.isEmpty {
+                        noMatchState
+                            .padding(.horizontal, 16)
+                    } else {
+                        AccountsDeckView(
+                            accounts: filteredAccounts,
+                            carouselID: $carouselID,
+                            scrollLocked: $deckScrollLocked,
+                            onOpen: { store.selectAccount(id: $0.id) },
+                            onDetails: { detailAccount = $0 },
+                            menu: { AnyView(accountMenu($0)) }
+                        )
+                        .padding(.horizontal, 16)
+                        searchBar
+                            .padding(.horizontal, 16)
+                        allCardsGrid
+                            .padding(.horizontal, 16)
+                    }
                 }
-                // Fixed dashboard order: summary, Check for updates,
-                // Group Chats, search, swipeable account cards,
-                // Backup, then Auto-approve. The feature sections are
-                // static full-width cards; only account cards swipe.
-                updatesSection
-                    .padding(.horizontal, 16)
-                groupChatsCard
-                    .padding(.horizontal, 16)
-                if !store.accounts.isEmpty {
-                    accountsSection
-                }
-                backupSection
-                    .padding(.horizontal, 16)
-                autoApproveSection
-                    .padding(.horizontal, 16)
-                languageSection
-                    .padding(.horizontal, 16)
             }
             .padding(.top, 8)
             .padding(.bottom, 32)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .scrollDisabled(deckScrollLocked)
         .scrollDismissesKeyboard(.interactively)
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("Muse Switcher")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    onAddAccount()
-                } label: {
-                    Label(L("Add account"), systemImage: "plus")
-                }
-            }
-        }
+        .navigationTitle(L("Accounts"))
+        .navigationBarTitleDisplayMode(.inline)
         .refreshable {
-            refreshLiveAccounts()
+            refreshLiveAccountQuota()
         }
         .onAppear {
             // At most one GitHub check per day; the checker itself
             // enforces that, so appearing again is a no-op.
             updateChecker.checkIfDue()
+            if carouselID == nil {
+                carouselID = filteredAccounts.first?.id
+            }
+        }
+        .onChange(of: filteredAccounts.map { $0.id }) { _, ids in
+            if let current = carouselID, !ids.contains(current) {
+                carouselID = ids.first
+            } else if carouselID == nil {
+                carouselID = ids.first
+            }
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
-            importBackup(result: result)
+            importPlainBackup(result: result)
         }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
@@ -113,8 +560,8 @@ struct DashboardView: View {
                 ShareSheet(items: [url])
             }
         }
-        .fullScreenCover(isPresented: $showGroupChats) {
-            GroupChatsView()
+        .sheet(item: $detailAccount) { account in
+            AccountDetailView(accountID: account.id)
         }
         .alert(L("Import backup"), isPresented: $showAlert) {
             Button("OK", role: .cancel) {}
@@ -153,230 +600,155 @@ struct DashboardView: View {
         }
     }
 
-    // MARK: - Update banner
+    // MARK: Header / chips
 
-    /// Shown only when the latest GitHub release is newer than this
-    /// build and that version was not dismissed with Later. iOS cannot
-    /// install the update itself, so Update just opens the release page
-    /// in Safari and the card says plainly how installing works.
-    private func updateBanner(_ update: UpdateChecker.AvailableUpdate) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 14) {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 52, height: 52)
-                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(AppTheme.heroGradient))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(String(format: L("Update v%@ available"), update.version))
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                    Text(String(format: L("You have v%@. On iOS the new version still installs via Sideloadly, AltStore or Xcode."), updateChecker.currentVersion ?? "—"))
+    private var header: some View {
+        HStack(spacing: 12) {
+            // Same brand mark as the Mac/Windows app icon
+            // (icons/icon512.png in the repo), not a generic tile.
+            Image("BrandLogo")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Muse Switcher")
+                    .font(.title3.weight(.bold))
+                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 8, height: 8)
+                    Text(onlineText)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
+                        .lineLimit(1)
                 }
-                Spacer(minLength: 8)
             }
-            HStack(spacing: 12) {
-                Spacer(minLength: 8)
-                Button(L("Later")) {
-                    updateChecker.dismissAvailableUpdate()
+            Spacer(minLength: 8)
+            if !WebViewManager.shared.liveAccountIDs.isEmpty {
+                Button {
+                    refreshLiveAccountQuota()
+                } label: {
+                    if quota.refreshing.isEmpty {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.body.weight(.semibold))
+                    } else {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
                 }
-                .buttonStyle(.bordered)
-                .accessibilityHint(L("Hides this update until a newer version is released"))
-                Button(L("Update")) {
-                    UIApplication.shared.open(update.releaseURL)
-                }
-                .buttonStyle(.borderedProminent)
-                .accessibilityHint(String(format: L("Opens the v%@ release page in Safari"), update.version))
+                .disabled(!quota.refreshing.isEmpty)
+                .accessibilityLabel(L("Refresh quota for open accounts"))
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var onlineText: String {
+        let online = store.accounts.filter { $0.isLoggedIn }.count
+        if online == 1 {
+            return L("Online · 1 account")
+        }
+        return String(format: L("Online · %@ accounts"), "\(online)")
+    }
+
+    private var filterChips: some View {
+        HStack(spacing: 8) {
+            chip(title: L("All"), selected: !showActiveOnly) {
+                showActiveOnly = false
+            }
+            chip(title: L("Active"), selected: showActiveOnly) {
+                showActiveOnly = true
+            }
+            Spacer(minLength: 8)
+            Button(L("Manage")) {
+                activeSheet = .manage
+            }
+            .font(.subheadline.weight(.semibold))
+            .accessibilityLabel(L("Manage accounts: reorder, rename or delete"))
+        }
+    }
+
+    private func chip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(selected ? Color.white : Color.primary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(
+                    Capsule().fill(selected
+                        ? AnyShapeStyle(AppTheme.heroGradient)
+                        : AnyShapeStyle(Color(uiColor: .secondarySystemGroupedBackground)))
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// Compact update chip; iOS cannot install the update itself,
+    /// so tapping opens the release page in Safari.
+    private func updateChip(_ update: UpdateChecker.AvailableUpdate) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                UIApplication.shared.open(update.releaseURL)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundStyle(.white)
+                    Text(String(format: L("Update v%@ — tap to open the release page"), update.version))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Capsule().fill(Color.green))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(String(format: L("Opens the v%@ release page in Safari"), update.version))
+            Button(L("Later")) {
+                updateChecker.dismissAvailableUpdate()
+            }
+            .font(.subheadline.weight(.semibold))
+            .accessibilityHint(L("Hides this update until a newer version is released"))
+            Spacer(minLength: 0)
+        }
+    }
+
+    // MARK: Search + grid
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField(L("Search accounts by name or email"), text: $accountSearch)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if !accountSearch.isEmpty {
+                Button {
+                    accountSearch = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityLabel(L("Clear search"))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .appCard()
     }
 
-    // MARK: - Summary
-
-    private var summaryCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(accountCountText)
-                        .font(.title2.weight(.bold))
-                    Text(summarySubtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(Color.white.opacity(0.85))
-                }
-                Spacer(minLength: 8)
-                if !WebViewManager.shared.liveAccountIDs.isEmpty {
-                    refreshButton
-                }
-            }
-
-            Divider()
-                .overlay(Color.white.opacity(0.25))
-
-            if let best = bestQuota {
-                HStack(spacing: 12) {
-                    Image(systemName: "bolt.fill")
-                        .font(.subheadline.weight(.bold))
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(Color.white.opacity(0.2)))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(L("Most quota left"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.white.opacity(0.85))
-                        Text(String(format: L("%@ — %@%% left"), best.account.name, "\(best.remaining)"))
-                            .font(.headline)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    Button(L("Open")) {
-                        store.selectAccount(id: best.account.id)
-                    }
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(Color.indigo)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(Capsule().fill(Color.white))
-                    .buttonStyle(.plain)
-                }
-            } else {
-                Label(L("Open an account and its quota will show up here."), systemImage: "gauge")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.white.opacity(0.9))
-            }
-        }
-        .foregroundStyle(.white)
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.heroGradient)
-        .overlay(alignment: .topTrailing) {
-            Circle()
-                .fill(Color.white.opacity(0.12))
-                .frame(width: 170, height: 170)
-                .offset(x: 55, y: -75)
-                .accessibilityHidden(true)
-        }
-        .overlay(alignment: .bottomTrailing) {
-            Circle()
-                .fill(Color.white.opacity(0.08))
-                .frame(width: 110, height: 110)
-                .offset(x: 30, y: 55)
-                .accessibilityHidden(true)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
-        .shadow(color: Color.indigo.opacity(0.3), radius: 12, x: 0, y: 6)
-    }
-
-    private var refreshButton: some View {
-        Button {
-            refreshLiveAccounts()
-        } label: {
-            HStack(spacing: 6) {
-                if quota.refreshing.isEmpty {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.caption.weight(.bold))
-                } else {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(.white)
-                }
-                Text(L("Quota"))
-                    .font(.caption.weight(.bold))
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Capsule().fill(Color.white.opacity(0.2)))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .disabled(!quota.refreshing.isEmpty)
-        .accessibilityLabel(L("Refresh quota for open accounts"))
-    }
-
-    private var accountCountText: String {
-        store.accounts.count == 1 ? L("1 account") : String(format: L("%@ accounts"), "\(store.accounts.count)")
-    }
-
-    private var summarySubtitle: String {
-        let loggedIn = store.accounts.filter { $0.isLoggedIn }.count
-        let checked = store.accounts.filter { quota.snapshots[$0.id] != nil }.count
-        return String(format: L("%@ logged in · %@ quota checked"), "\(loggedIn)", "\(checked)")
-    }
-
-    /// The account with the most plan quota left, among checked accounts
-    /// whose page reported a percentage.
-    private var bestQuota: (account: MuseAccount, remaining: Int)? {
-        var best: (account: MuseAccount, remaining: Int)? = nil
-        for account in store.accounts {
-            guard let snapshot = quota.snapshots[account.id],
-                  let remaining = snapshot.displayPlanRemainingPercent else { continue }
-            if let current = best, remaining <= current.remaining { continue }
-            best = (account: account, remaining: remaining)
-        }
-        return best
-    }
-
-    /// Re-checks quota only where a web view is already alive. Accounts
-    /// that were never opened stay untouched — no surprise page loads,
-    /// no memory spike from opening every account at once.
-    private func refreshLiveAccounts() {
-        for id in WebViewManager.shared.liveAccountIDs {
-            WebViewManager.shared.drainAutoApproveLog(accountID: id)
-            if let webView = WebViewManager.shared.existingWebView(for: id) {
-                QuotaService.shared.refresh(accountID: id, webView: webView, force: true)
-            }
-        }
-    }
-
-    // MARK: - Group chats
-
-    private var groupChatsCard: some View {
-        Button {
-            showGroupChats = true
-        } label: {
-            HStack(spacing: 14) {
-                Image(systemName: "person.3.sequence.fill")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 52, height: 52)
-                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(AppTheme.heroGradient))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L("Group Chats"))
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                    Text(L("Your groups, with @mentions, roles, review and A2A relay."))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .appCard()
-            .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(L("Group Chats"))
-        .accessibilityHint(L("Open your group chats"))
-    }
-
-    // MARK: - Accounts
-
-    private var accountsSection: some View {
+    private var allCardsGrid: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Text(L("Accounts"))
+                Text(L("All cards"))
                     .font(.title3.weight(.bold))
                 Text(filteredAccounts.count == store.accounts.count
                     ? "\(store.accounts.count)"
@@ -386,140 +758,52 @@ struct DashboardView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(Color(uiColor: .secondarySystemFill)))
-                Spacer()
-                Button(L("Manage")) {
-                    activeSheet = .manage
-                }
-                .font(.subheadline.weight(.semibold))
-                .accessibilityLabel(L("Manage accounts: reorder, rename or delete"))
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 16)
-
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                TextField(L("Search accounts by name or email"), text: $accountSearch)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.search)
-                if !accountSearch.isEmpty {
-                    Button {
-                        accountSearch = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .accessibilityLabel(L("Clear search"))
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .appCard()
-            .padding(.horizontal, 16)
-
-            if filteredAccounts.isEmpty {
-                VStack(spacing: 6) {
-                    Text(String(format: L("No accounts match \"%@\""), accountSearch))
-                        .font(.subheadline.weight(.semibold))
-                    Text(String(format: L("Try a different name or email, or clear the search to see all %@ accounts."), "\(store.accounts.count)"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .padding(.horizontal, 16)
-            } else {
-                accountsCarousel
-            }
-        }
-    }
-
-    /// The account cards swipe sideways, one full card plus the next
-    /// peeking in at the edge. A plain HStack measures every (filtered)
-    /// card up front, so the row height is the tallest account card
-    /// and no card is clipped vertically; a LazyHStack would lock
-    /// the height to the first cards realized and cut taller cards
-    /// (quota meters, proxy/auto-approve badges) off. Account cards
-    /// are light views with no web views, so rendering them all is
-    /// cheap at any realistic account count. Search stays above the
-    /// row and simply changes which cards are in it; tap-to-open and
-    /// the long-press context menu are unchanged, and reordering
-    /// still lives in Manage.
-    private var accountsCarousel: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 12) {
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 12, alignment: .top),
+                    GridItem(.flexible(), spacing: 12, alignment: .top)
+                ],
+                alignment: .leading,
+                spacing: 12
+            ) {
                 ForEach(filteredAccounts) { account in
-                    accountCard(account)
-                        .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
-                            length * 0.86
-                        }
+                    gridCard(account)
                 }
             }
-            .scrollTargetLayout()
-            // Room for the card shadow inside the scroll bounds.
-            .padding(.vertical, 8)
-            .fixedSize(horizontal: false, vertical: true)
         }
-        .scrollTargetBehavior(.viewAligned)
-        .contentMargins(.horizontal, 16, for: .scrollContent)
     }
 
-    private func accountCard(_ account: MuseAccount) -> some View {
+    private func gridCard(_ account: MuseAccount) -> some View {
         Button {
             store.selectAccount(id: account.id)
         } label: {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    AccountAvatar(account: account)
-                    VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    AccountAvatar(account: account, size: 36)
+                    VStack(alignment: .leading, spacing: 1) {
                         Text(account.name)
-                            .font(.headline)
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         Text(account.email ?? (account.isLoggedIn ? L("Logged in") : L("Not logged in")))
-                            .font(.subheadline)
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        if let proxy = account.proxy {
-                            Label(proxy.badgeText, systemImage: "network")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(proxy.enabled ? Color.indigo : Color.secondary)
-                                .lineLimit(1)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(
-                                    proxy.enabled
-                                        ? Color.indigo.opacity(0.12)
-                                        : Color(uiColor: .secondarySystemFill)))
-                                .accessibilityLabel(proxy.enabled
-                                    ? String(format: L("Dedicated proxy on, %@, %@ port %@"), proxy.type.label, proxy.host, "\(proxy.port)")
-                                    : L("Proxy configured but off"))
-                        }
                     }
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 0)
                     if quota.refreshing.contains(account.id) {
                         ProgressView()
                             .controlSize(.small)
-                    } else {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
                     }
                 }
-
-                if account.autoApprove {
-                    Label(String(format: L("Auto-approve %@ — tool Allow buttons are clicked automatically"), account.autoApproveModeLabel), systemImage: "checkmark.shield.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.orange)
+                if account.autoApprove || (account.proxy?.enabled ?? false) {
+                    AccountBadgesView(account: account)
                 }
-
-                quotaSection(for: account)
+                gridQuotaLines(account)
             }
-            .padding(16)
-            // Equal height with the tallest card in the row; content
-            // stays pinned to the top of the card.
+            .padding(14)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .appCard()
             .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
@@ -527,102 +811,165 @@ struct DashboardView: View {
         .buttonStyle(.plain)
         .accessibilityHint(L("Opens this account"))
         .contextMenu {
-            Button {
-                store.selectAccount(id: account.id)
-            } label: {
-                Label(L("Open account"), systemImage: "arrow.up.forward.app")
-            }
-            Button {
-                activeSheet = .rename(account)
-            } label: {
-                Label(L("Rename"), systemImage: "pencil")
-            }
-            Button {
-                activeSheet = .proxy(account)
-            } label: {
-                Label(L("Dedicated proxy…"), systemImage: "network")
-            }
-            Button {
-                activeSheet = .manage
-            } label: {
-                Label(L("Reorder accounts"), systemImage: "arrow.up.arrow.down")
-            }
-            if account.autoApprove {
-                Button {
-                    store.setAutoApprove(id: account.id, enabled: false)
-                } label: {
-                    Label(String(format: L("Turn off auto-approve (%@)"), account.autoApproveModeLabel), systemImage: "checkmark.shield")
-                }
-                Button {
-                    pendingAutoApprove = account
-                    showAutoApproveConfirmation = true
-                } label: {
-                    Label(L("Change auto-approve mode…"), systemImage: "checkmark.shield")
-                }
-            } else {
-                Button {
-                    pendingAutoApprove = account
-                    showAutoApproveConfirmation = true
-                } label: {
-                    Label(L("Turn on auto-approve…"), systemImage: "checkmark.shield")
-                }
-            }
-            Divider()
-            Button(role: .destructive) {
-                pendingDeletion = account
-                showDeleteConfirmation = true
-            } label: {
-                Label(L("Delete account"), systemImage: "trash")
-            }
+            accountMenu(account)
         }
     }
 
+    /// Compact two quota lines for the small grid card: plan line
+    /// with its bar, then Additional tokens with percent and
+    /// amount — still two lines, never combined.
     @ViewBuilder
-    private func quotaSection(for account: MuseAccount) -> some View {
+    private func gridQuotaLines(_ account: MuseAccount) -> some View {
         if let snapshot = quota.snapshots[account.id] {
-            VStack(alignment: .leading, spacing: 12) {
-                QuotaMeter(
-                    label: snapshot.planLabel,
-                    value: snapshot.planValue,
-                    subtext: snapshot.planSubtext,
-                    remainingPercent: snapshot.displayPlanRemainingPercent
-                )
-                if snapshot.extraLabel != nil || snapshot.extraValue != nil {
-                    QuotaMeter(
-                        label: snapshot.extraLabel ?? L("Additional tokens"),
-                        value: snapshot.extraValue ?? "",
-                        subtext: snapshot.extraSubtext,
-                        remainingPercent: snapshot.displayExtraRemainingPercent
-                    )
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Text(L(snapshot.planLabel))
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let remaining = snapshot.displayPlanRemainingPercent {
+                            Text(String(format: L("%@%% left"), "\(remaining)"))
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(AppTheme.quotaColor(remainingPercent: remaining))
+                                .monospacedDigit()
+                        } else if !snapshot.planValue.isEmpty {
+                            Text(snapshot.planValue)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                    }
+                    if let remaining = snapshot.displayPlanRemainingPercent {
+                        QuotaBar(remainingPercent: remaining, height: 5)
+                    }
+                    if let subtext = snapshot.planSubtext, !subtext.isEmpty {
+                        Text(subtext)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
-                Label(String(format: L("Checked %@"), AppTheme.relativeText(for: snapshot.checkedAt)), systemImage: "clock")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L("Additional tokens"))
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    if let remaining = snapshot.displayExtraRemainingPercent {
+                        Text(extraLineText(remaining: remaining, value: snapshot.extraValue))
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(AppTheme.quotaColor(remainingPercent: remaining))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                        QuotaBar(remainingPercent: remaining, height: 5)
+                    } else if let value = snapshot.extraValue, !value.isEmpty {
+                        Text(value)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    } else {
+                        Text("—")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
         } else {
-            HStack(spacing: 8) {
-                Image(systemName: "gauge")
-                    .foregroundStyle(.secondary)
-                Text(L("Open to check quota") + lastOpenedText(account))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(uiColor: .tertiarySystemFill))
-            )
+            Text(L("Open to check quota"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
-    private func lastOpenedText(_ account: MuseAccount) -> String {
-        guard let date = account.lastOpenedAt else { return "" }
-        return String(format: L(" · last opened %@"), AppTheme.relativeText(for: date))
+    private func extraLineText(remaining: Int, value: String?) -> String {
+        let percent = String(format: L("%@%% left"), "\(remaining)")
+        guard let value, !value.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return percent
+        }
+        return percent + " · " + value
     }
 
-    // MARK: - Empty state
+    /// Long-press menu shared by the big card and the grid card:
+    /// detail first, then the same actions the old dashboard card
+    /// menu had.
+    @ViewBuilder
+    private func accountMenu(_ account: MuseAccount) -> some View {
+        Button {
+            detailAccount = account
+        } label: {
+            Label(L("Account detail"), systemImage: "info.circle")
+        }
+        Button {
+            store.selectAccount(id: account.id)
+        } label: {
+            Label(L("Open account"), systemImage: "arrow.up.forward.app")
+        }
+        Button {
+            activeSheet = .rename(account)
+        } label: {
+            Label(L("Rename"), systemImage: "pencil")
+        }
+        Button {
+            activeSheet = .proxy(account)
+        } label: {
+            Label(L("Dedicated proxy…"), systemImage: "network")
+        }
+        Button {
+            activeSheet = .manage
+        } label: {
+            Label(L("Reorder accounts"), systemImage: "arrow.up.arrow.down")
+        }
+        if account.autoApprove {
+            Button {
+                store.setAutoApprove(id: account.id, enabled: false)
+            } label: {
+                Label(String(format: L("Turn off auto-approve (%@)"), account.autoApproveModeLabel), systemImage: "checkmark.shield")
+            }
+            Button {
+                pendingAutoApprove = account
+                showAutoApproveConfirmation = true
+            } label: {
+                Label(L("Change auto-approve mode…"), systemImage: "checkmark.shield")
+            }
+        } else {
+            Button {
+                pendingAutoApprove = account
+                showAutoApproveConfirmation = true
+            } label: {
+                Label(L("Turn on auto-approve…"), systemImage: "checkmark.shield")
+            }
+        }
+        Divider()
+        Button(role: .destructive) {
+            pendingDeletion = account
+            showDeleteConfirmation = true
+        } label: {
+            Label(L("Delete account"), systemImage: "trash")
+        }
+    }
+
+    // MARK: Empty states
+
+    private var noMatchState: some View {
+        VStack(spacing: 6) {
+            if showActiveOnly && accountSearch.isEmpty {
+                Text(L("No active accounts"))
+                    .font(.subheadline.weight(.semibold))
+                Text(L("Active shows accounts with auto-approve on or a live page. Switch to All to see every account."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            } else {
+                Text(String(format: L("No accounts match \"%@\""), accountSearch))
+                    .font(.subheadline.weight(.semibold))
+                Text(String(format: L("Try a different name or email, or clear the search to see all %@ accounts."), "\(store.accounts.count)"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
+        .padding(.horizontal, 16)
+        .appCard()
+    }
 
     private var emptyState: some View {
         VStack(spacing: 16) {
@@ -663,228 +1010,7 @@ struct DashboardView: View {
         .padding(.top, 24)
     }
 
-    // MARK: - Auto-approve audit
-
-    private var autoApproveSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(L("Auto-approve"))
-                .font(.title3.weight(.bold))
-            Text(L("Off by default, per account (long-press an account card): Filtered clicks one-time “Allow” buttons but keeps payment, sending email/messages to people, delete-purpose, password/security and “Always allow” cards manual — publish/post/upload/schedule content is allowed. Full clicks every standard one-time “Allow”/“Approve” card whatever the task, payment/delete/password included; only “Always allow” is never clicked. While the app is in front, up to 4 auto-approve accounts are watched in hidden pages (rotating every 60 seconds when more are on), so you do not need to open each chat. The setting is local to this iPhone and is not included in cookie backups."))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Divider()
-            Toggle(isOn: $keepAwake) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L("Keep screen awake for auto-approve"))
-                        .font(.subheadline.weight(.semibold))
-                    Text(L("iOS cannot run auto-approve in the background. With this on, the screen will not dim or lock while Muse Switcher is in front, so approvals keep being clicked while you are away. You can leave the app on the dashboard — auto-approve accounts are watched in hidden pages. Uses more battery."))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            if keepAwake && !store.accounts.contains(where: { $0.autoApprove }) {
-                Text(L("No account has auto-approve on yet — long-press an account card to turn it on."))
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-            if store.autoApproveLog.isEmpty {
-                Text(L("No auto-approvals logged yet."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(store.autoApproveLog.suffix(10).reversed()) { entry in
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.shield.fill")
-                            .foregroundStyle(.orange)
-                        Text("\(entry.accountName) · “\(entry.label)”")
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                        Spacer(minLength: 8)
-                        Text(entry.at, style: .time)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(entry.at, style: .date)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .appCard()
-    }
-
-    // MARK: - Language
-
-    /// English / Bahasa Indonesia, saved in UserDefaults
-    /// ("appLanguage") and applied immediately: every screen reads
-    /// the same key through @AppStorage, so this picker re-renders
-    /// the dashboard (and, via L(_:), every other screen) at once.
-    private var languageSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L("Language"))
-                .font(.title3.weight(.bold))
-            Picker(selection: $appLanguage) {
-                ForEach(AppLanguage.allCases, id: \.self) { language in
-                    Text(language.displayName).tag(language.rawValue)
-                }
-            } label: {
-                Text(L("Language"))
-            }
-            .pickerStyle(.segmented)
-            Text(L("Choose the language for this app. It applies right away and is saved on this iPhone."))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .appCard()
-    }
-
-    // MARK: - Updates
-
-    /// Manual counterpart of the once-a-day automatic check: tapping
-    /// checks GitHub right away (no daily throttle) and always reports
-    /// back in place — a newer release also raises the banner at the
-    /// top of the dashboard, even if that version was dismissed with
-    /// Later before, because the user explicitly asked just now.
-    private var updatesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L("Updates"))
-                .font(.title3.weight(.bold))
-
-            VStack(spacing: 0) {
-                Button {
-                    updateChecker.checkManually()
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "arrow.down.circle")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.green))
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(updateChecker.isChecking ? L("Checking for updates…") : L("Check for updates"))
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text("Muse Switcher v\(updateChecker.currentVersion ?? "—")")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 8)
-                        if updateChecker.isChecking {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                // One check at a time: while a check (manual or the
-                // daily automatic one) is running the row is disabled,
-                // so double taps cannot stack up requests.
-                .disabled(updateChecker.isChecking)
-                .accessibilityHint(L("Checks GitHub for a newer Muse Switcher release now"))
-            }
-            .appCard()
-
-            if let message = updateChecker.manualCheckMessage {
-                Label(message, systemImage: updateChecker.manualCheckFailed
-                    ? "exclamationmark.triangle.fill"
-                    : "checkmark.circle.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(updateChecker.manualCheckFailed ? Color.orange : Color.green)
-                    .padding(.horizontal, 4)
-            }
-        }
-    }
-
-    // MARK: - Backup
-
-    private var backupSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L("Backup"))
-                .font(.title3.weight(.bold))
-
-            VStack(spacing: 0) {
-                backupRow(
-                    title: L("Export all cookies"),
-                    subtitle: L("Plain cookies backup (JSON)"),
-                    systemImage: "square.and.arrow.up",
-                    tint: .blue
-                ) {
-                    exportBackup()
-                }
-                Divider()
-                    .padding(.leading, 48)
-                backupRow(
-                    title: L("Import backup"),
-                    subtitle: L("Same format as the Mac app"),
-                    systemImage: "square.and.arrow.down",
-                    tint: .indigo
-                ) {
-                    showImporter = true
-                }
-            }
-
-            Label(L("The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, so you can move accounts between devices. Proxy settings and passwords are not included."), systemImage: "lock.fill")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .appCard()
-    }
-
-    private func backupRow(title: String, subtitle: String, systemImage: String, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: systemImage)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(L(title))
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text(L(subtitle))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.vertical, 12)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func exportBackup() {
-        guard let data = CookieSync.exportData(accounts: store.accounts) else { return }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        let fileName = "muse-switcher-cookies-\(formatter.string(from: Date())).json"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
-        do {
-            try data.write(to: url)
-            activeSheet = .share(url)
-        } catch {
-            alertMessage = L("Could not write the backup file.")
-            showAlert = true
-        }
-    }
-
-    private func importBackup(result: Result<[URL], Error>) {
+    private func importPlainBackup(result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }
@@ -918,9 +1044,1141 @@ struct DashboardView: View {
     }
 }
 
-/// The one sheet the dashboard can show at a time. A single item-driven
-/// sheet instead of three stacked `sheet` modifiers, which SwiftUI has
-/// historically been flaky about.
+// MARK: - Monitor tab
+
+/// Quota overview plus auto-approve status: most quota left,
+/// every account's two quota lines sorted by plan quota left,
+/// keep-awake background mode, and the recent approval log
+/// (including approvals clicked through the Review sheet, which
+/// the watcher drains into the same log).
+struct MonitorView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
+    @EnvironmentObject private var store: AccountStore
+    @ObservedObject private var quota = QuotaService.shared
+    @AppStorage("keepAwakeForAutoApprove") private var keepAwake = false
+    @State private var detailAccount: MuseAccount?
+
+    /// Accounts sorted by plan quota left, most first; accounts
+    /// never checked (or without a percentage) go last, in their
+    /// stored order. Additional tokens never affect the order and
+    /// are shown separately per account.
+    private var sortedAccounts: [MuseAccount] {
+        store.accounts.enumerated().sorted { left, right in
+            let leftRemaining = quota.snapshots[left.element.id]?.displayPlanRemainingPercent
+            let rightRemaining = quota.snapshots[right.element.id]?.displayPlanRemainingPercent
+            switch (leftRemaining, rightRemaining) {
+            case let (leftValue?, rightValue?):
+                if leftValue != rightValue { return leftValue > rightValue }
+                return left.offset < right.offset
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            case (nil, nil):
+                return left.offset < right.offset
+            }
+        }.map { $0.element }
+    }
+
+    private var bestAccount: MuseAccount? {
+        sortedAccounts.first {
+            quota.snapshots[$0.id]?.displayPlanRemainingPercent != nil
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if store.accounts.isEmpty {
+                        Text(L("No accounts yet"))
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                            .appCard()
+                    } else {
+                        mostQuotaCard
+                        Text(L("Sorted by Free plan quota left. Additional tokens are shown separately for each account, never combined."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(sortedAccounts) { account in
+                            monitorRow(account)
+                        }
+                    }
+                    autoApproveCard
+                }
+                .padding(16)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle(L("Monitor"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        refreshLiveAccountQuota()
+                    } label: {
+                        Label(L("Refresh quota"), systemImage: "arrow.clockwise")
+                    }
+                    .disabled(WebViewManager.shared.liveAccountIDs.isEmpty || !quota.refreshing.isEmpty)
+                    .accessibilityLabel(L("Refresh quota for open accounts"))
+                }
+            }
+            .refreshable {
+                refreshLiveAccountQuota()
+            }
+            .sheet(item: $detailAccount) { account in
+                AccountDetailView(accountID: account.id)
+            }
+        }
+    }
+
+    private var mostQuotaCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: "bolt.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(Color.white.opacity(0.2)))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(L("Most quota left"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                    Text(bestAccount?.name ?? "—")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if let bestAccount {
+                    Button(L("Open")) {
+                        store.selectAccount(id: bestAccount.id)
+                    }
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Color.indigo)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Color.white))
+                    .buttonStyle(.plain)
+                }
+            }
+            if let bestAccount {
+                QuotaTwoLinesView(account: bestAccount, onDark: true)
+            } else {
+                Label(L("Open an account and its quota will show up here."), systemImage: "gauge")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.white.opacity(0.9))
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.heroGradient)
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
+        .shadow(color: Color.indigo.opacity(0.3), radius: 12, x: 0, y: 6)
+    }
+
+    private func monitorRow(_ account: MuseAccount) -> some View {
+        Button {
+            detailAccount = account
+        } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    AccountAvatar(account: account, size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(account.name)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(account.email ?? (account.isLoggedIn ? L("Logged in") : L("Not logged in")))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    if quota.refreshing.contains(account.id) {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                if account.autoApprove || (account.proxy?.enabled ?? false) {
+                    AccountBadgesView(account: account)
+                }
+                QuotaTwoLinesView(account: account)
+                if let snapshot = quota.snapshots[account.id] {
+                    Label(String(format: L("Checked %@"), AppTheme.relativeText(for: snapshot.checkedAt)), systemImage: "clock")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .appCard()
+            .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(L("Account detail"))
+        .contextMenu {
+            Button {
+                store.selectAccount(id: account.id)
+            } label: {
+                Label(L("Open account"), systemImage: "arrow.up.forward.app")
+            }
+            Button {
+                detailAccount = account
+            } label: {
+                Label(L("Account detail"), systemImage: "info.circle")
+            }
+        }
+    }
+
+    private var autoApproveCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L("Auto-approve status"))
+                .font(.title3.weight(.bold))
+            Text(String(
+                format: L("%@ of %@ accounts have auto-approve on"),
+                "\(store.accounts.filter { $0.autoApprove }.count)",
+                "\(store.accounts.count)"))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            ForEach(store.accounts.filter { $0.autoApprove }) { account in
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .foregroundStyle(.orange)
+                    Text(account.name)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(account.autoApproveModeLabel)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.orange)
+                }
+            }
+            Text(L("Off by default, per account (long-press an account card): Filtered clicks one-time “Allow” buttons but keeps payment, sending email/messages to people, delete-purpose, password/security and “Always allow” cards manual — publish/post/upload/schedule content is allowed. Full clicks every standard one-time “Allow”/“Approve” card whatever the task, payment/delete/password included; only “Always allow” is never clicked. While the app is in front, up to 4 auto-approve accounts are watched in hidden pages (rotating every 60 seconds when more are on), so you do not need to open each chat. The setting is local to this iPhone and is not included in cookie backups."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Divider()
+            Text(L("Background mode"))
+                .font(.subheadline.weight(.bold))
+            Toggle(isOn: $keepAwake) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("Keep screen awake for auto-approve"))
+                        .font(.subheadline.weight(.semibold))
+                    Text(L("iOS cannot run auto-approve in the background. With this on, the screen will not dim or lock while Muse Switcher is in front, so approvals keep being clicked while you are away. You can leave the app on the dashboard — auto-approve accounts are watched in hidden pages. Uses more battery."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text(keepAwake
+                ? L("Keep-awake is on — the screen stays on while the app is in front.")
+                : L("Keep-awake is off. iOS cannot run auto-approve in the background; turn it on to keep approvals clicking while you are away."))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(keepAwake ? Color.green : Color.orange)
+            if keepAwake && !store.accounts.contains(where: { $0.autoApprove }) {
+                Text(L("No account has auto-approve on yet — long-press an account card to turn it on."))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            Divider()
+            Text(L("Recent auto-approvals"))
+                .font(.subheadline.weight(.bold))
+            if store.autoApproveLog.isEmpty {
+                Text(L("No auto-approvals logged yet."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(store.autoApproveLog.suffix(10).reversed()) { entry in
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.shield.fill")
+                            .foregroundStyle(.orange)
+                        Text("\(entry.accountName) · “\(entry.label)”")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(entry.at, style: .time)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(entry.at, style: .date)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .appCard()
+    }
+}
+
+// MARK: - Account detail
+
+/// Long-press / Details destination: two quota lines, the
+/// auto-approve mode picker (OFF / Filtered / Full, with the
+/// same confirmation text as everywhere else), proxy status
+/// with the Check IP / test sheet, rename, open and delete.
+struct AccountDetailView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
+    let accountID: UUID
+
+    @EnvironmentObject private var store: AccountStore
+    @ObservedObject private var quota = QuotaService.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var activeSheet: DashboardSheet?
+    @State private var showDeleteConfirmation = false
+    @State private var pendingMode: AutoApproveModeChoice?
+
+    private enum AutoApproveModeChoice {
+        case filtered
+        case full
+    }
+
+    private var account: MuseAccount? {
+        store.account(id: accountID)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let account {
+                    detailList(account)
+                } else {
+                    VStack(spacing: 12) {
+                        Image(systemName: "person.crop.circle.badge.xmark")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text(L("This account no longer exists."))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(uiColor: .systemGroupedBackground))
+                }
+            }
+            .navigationTitle(L("Account detail"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L("Done")) { dismiss() }
+                }
+            }
+            .sheet(item: $activeSheet) { sheet in
+                switch sheet {
+                case .manage:
+                    ManageAccountsView()
+                case .rename(let account):
+                    RenameAccountView(account: account)
+                case .proxy(let account):
+                    ProxySettingsView(account: account)
+                case .share(let url):
+                    ShareSheet(items: [url])
+                }
+            }
+        }
+    }
+
+    private func detailList(_ account: MuseAccount) -> some View {
+        List {
+            Section {
+                HStack(spacing: 14) {
+                    AccountAvatar(account: account, size: 60)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(account.name)
+                            .font(.title3.weight(.bold))
+                            .lineLimit(1)
+                        Text(account.email ?? (account.isLoggedIn ? L("Logged in") : L("Not logged in")))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Text(lastOpenedLine(account))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                }
+                if account.autoApprove || (account.proxy?.enabled ?? false) {
+                    AccountBadgesView(account: account)
+                }
+                Button {
+                    dismiss()
+                    store.selectAccount(id: account.id)
+                } label: {
+                    Label(L("Open account"), systemImage: "arrow.up.forward.app")
+                        .font(.body.weight(.semibold))
+                }
+                Button {
+                    activeSheet = .rename(account)
+                } label: {
+                    Label(L("Rename"), systemImage: "pencil")
+                }
+            }
+
+            Section {
+                QuotaTwoLinesView(account: account)
+                if let snapshot = quota.snapshots[account.id] {
+                    Label(String(format: L("Checked %@"), AppTheme.relativeText(for: snapshot.checkedAt)), systemImage: "clock")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text(L("Quota"))
+            }
+
+            Section {
+                modeRow(
+                    title: L("Off"),
+                    subtitle: L("Approvals stay manual."),
+                    selected: !account.autoApprove
+                ) {
+                    store.setAutoApprove(id: account.id, enabled: false)
+                }
+                modeRow(
+                    title: L("Filtered"),
+                    subtitle: L("Danger cards stay manual; publish/post/upload is allowed."),
+                    selected: account.autoApprove && !account.autoApproveFull
+                ) {
+                    if account.autoApprove && !account.autoApproveFull {
+                        return
+                    }
+                    pendingMode = .filtered
+                }
+                modeRow(
+                    title: L("Full"),
+                    subtitle: L("Allow everything except “Always allow”."),
+                    selected: account.autoApprove && account.autoApproveFull
+                ) {
+                    if account.autoApprove && account.autoApproveFull {
+                        return
+                    }
+                    pendingMode = .full
+                }
+            } header: {
+                Text(L("Auto-approve"))
+            } footer: {
+                Text(L("The setting is local to this iPhone and is not included in backups. “Always allow” is never clicked automatically, in either mode."))
+            }
+
+            Section {
+                if let proxy = account.proxy {
+                    Label(proxy.badgeText, systemImage: "network")
+                        .foregroundStyle(proxy.enabled ? Color.indigo : Color.secondary)
+                    if !proxy.enabled {
+                        Text(L("Proxy is off for this account."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(L("No proxy set for this account."))
+                        .foregroundStyle(.secondary)
+                }
+                Button {
+                    activeSheet = .proxy(account)
+                } label: {
+                    Label(L("Check IP / test proxy…"), systemImage: "network")
+                }
+            } header: {
+                Text(L("Dedicated proxy"))
+            } footer: {
+                Text(L("Proxy settings and passwords stay on this iPhone and are not included in backups."))
+            }
+
+            Section {
+                Button(role: .destructive) {
+                    showDeleteConfirmation = true
+                } label: {
+                    Label(L("Delete account"), systemImage: "trash")
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .confirmationDialog(
+            String(format: L("Auto-approve for %@?"), account.name),
+            isPresented: Binding(
+                get: { pendingMode != nil },
+                set: { if !$0 { pendingMode = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(L("Filtered — danger cards stay manual")) {
+                store.setAutoApprove(id: account.id, enabled: true, full: false)
+                pendingMode = nil
+            }
+            Button(L("Full — allow everything"), role: .destructive) {
+                store.setAutoApprove(id: account.id, enabled: true, full: true)
+                pendingMode = nil
+            }
+            Button(L("Cancel"), role: .cancel) {
+                pendingMode = nil
+            }
+        } message: {
+            Text(L("Filtered: one-time tool “Allow” buttons for this account are clicked automatically, including publish/post/upload/schedule content. Payment/purchase, sending email or messages to people, cards whose main purpose is deleting, password/credential/security changes, “Always allow”, and anything ambiguous stay manual.\n\nFull: EVERY standard one-time “Allow”/“Approve” card is clicked automatically, whatever the task — including payment, deleting and password cards. Only “Always allow” (permanent permission) is never clicked. Full is dangerous: only choose it for an account where that is really what you want. Detection is text-based and cannot be perfect in either mode."))
+        }
+        .confirmationDialog(L("Delete account?"), isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
+            Button(String(format: L("Delete %@"), account.name), role: .destructive) {
+                deleteMuseAccount(account, from: store)
+                dismiss()
+            }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L("The account, its saved session cookies and its quota are removed from this iPhone. This cannot be undone."))
+        }
+    }
+
+    private func modeRow(
+        title: String,
+        subtitle: String,
+        selected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func lastOpenedLine(_ account: MuseAccount) -> String {
+        guard let date = account.lastOpenedAt else {
+            return L("Never opened on this iPhone")
+        }
+        return String(format: L("Last opened %@"), AppTheme.relativeText(for: date))
+    }
+}
+
+// MARK: - Pengaturan tab
+
+/// Language, appearance (Terang / Gelap / Sistem, applied
+/// immediately via ContentView's preferredColorScheme), update
+/// check, encrypted + plain backup, manage accounts, about.
+struct SettingsView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
+    @AppStorage("appAppearance") private var appAppearance = AppAppearance.system.rawValue
+    @EnvironmentObject private var store: AccountStore
+    @ObservedObject private var updateChecker = UpdateChecker.shared
+    @State private var activeSheet: SettingsSheet?
+    @State private var pendingShareURL: URL?
+    @State private var showPlainImporter = false
+    @State private var showEncryptedImporter = false
+    @State private var alertTitle = ""
+    @State private var alertMessage: String?
+    @State private var showAlert = false
+
+    private enum SettingsSheet: Identifiable {
+        case manage
+        case share(URL)
+        case encryptedExport
+        case encryptedImport(Data)
+
+        var id: String {
+            switch self {
+            case .manage: return "manage"
+            case .share(let url): return "share-\(url.path)"
+            case .encryptedExport: return "encrypted-export"
+            case .encryptedImport: return "encrypted-import"
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                languageSection
+                appearanceSection
+                updatesSection
+                encryptedBackupSection
+                plainBackupSection
+                manageSection
+                aboutSection
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle(L("Settings"))
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                updateChecker.checkIfDue()
+            }
+            .sheet(item: $activeSheet, onDismiss: {
+                // Export finishes by handing the file to the share
+                // sheet; present it only after the password sheet
+                // has fully left, or the two presentations fight.
+                if let url = pendingShareURL {
+                    pendingShareURL = nil
+                    activeSheet = .share(url)
+                }
+            }) { sheet in
+                switch sheet {
+                case .manage:
+                    ManageAccountsView()
+                case .share(let url):
+                    ShareSheet(items: [url])
+                case .encryptedExport:
+                    EncryptedBackupExportView { url in
+                        pendingShareURL = url
+                    }
+                case .encryptedImport(let data):
+                    EncryptedBackupImportView(data: data) { message in
+                        alertTitle = L("Import backup")
+                        alertMessage = message
+                        showAlert = true
+                    }
+                }
+            }
+            .fileImporter(isPresented: $showPlainImporter, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+                importPlainBackup(result: result)
+            }
+            .fileImporter(
+                isPresented: $showEncryptedImporter,
+                allowedContentTypes: [UTType(filenameExtension: "musebackup") ?? .data, .data, .json],
+                allowsMultipleSelection: false
+            ) { result in
+                importEncryptedFile(result: result)
+            }
+            .alert(alertTitle, isPresented: $showAlert) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(alertMessage ?? "")
+            }
+        }
+    }
+
+    // MARK: Sections
+
+    private var languageSection: some View {
+        Section {
+            Picker(selection: $appLanguage) {
+                ForEach(AppLanguage.allCases, id: \.self) { language in
+                    Text(language.displayName).tag(language.rawValue)
+                }
+            } label: {
+                Text(L("Language"))
+            }
+            .pickerStyle(.segmented)
+        } header: {
+            Text(L("Language"))
+        } footer: {
+            Text(L("Choose the language for this app. It applies right away and is saved on this iPhone."))
+        }
+    }
+
+    private var appearanceSection: some View {
+        Section {
+            Picker(selection: $appAppearance) {
+                Text(L("Light")).tag(AppAppearance.light.rawValue)
+                Text(L("Dark")).tag(AppAppearance.dark.rawValue)
+                Text(L("System")).tag(AppAppearance.system.rawValue)
+            } label: {
+                Text(L("Appearance"))
+            }
+            .pickerStyle(.segmented)
+            if let account = store.accounts.first {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        AccountAvatar(account: account, size: 36)
+                        Text(account.name)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    QuotaTwoLinesView(account: account)
+                }
+                .padding(.vertical, 4)
+            }
+        } header: {
+            Text(L("Appearance"))
+        } footer: {
+            Text(L("Follow the iPhone setting, or always use light or dark. It applies right away and is saved on this iPhone."))
+        }
+    }
+
+    private var updatesSection: some View {
+        Section {
+            Button {
+                updateChecker.checkManually()
+            } label: {
+                HStack(spacing: 12) {
+                    settingsIcon(systemImage: "arrow.down.circle", tint: .green)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(updateChecker.isChecking ? L("Checking for updates…") : L("Check for updates"))
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("Muse Switcher v\(updateChecker.currentVersion ?? "—")")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    if updateChecker.isChecking {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(updateChecker.isChecking)
+            .accessibilityHint(L("Checks GitHub for a newer Muse Switcher release now"))
+
+            if let update = updateChecker.availableUpdate {
+                Button {
+                    UIApplication.shared.open(update.releaseURL)
+                } label: {
+                    HStack(spacing: 12) {
+                        settingsIcon(systemImage: "arrow.down.circle.fill", tint: .green)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(String(format: L("Update v%@ available"), update.version))
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text(String(format: L("You have v%@. On iOS the new version still installs via Sideloadly, AltStore or Xcode."), updateChecker.currentVersion ?? "—"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            if let message = updateChecker.manualCheckMessage {
+                Label(message, systemImage: updateChecker.manualCheckFailed
+                    ? "exclamationmark.triangle.fill"
+                    : "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(updateChecker.manualCheckFailed ? Color.orange : Color.green)
+            }
+        } header: {
+            Text(L("Updates"))
+        }
+    }
+
+    private var encryptedBackupSection: some View {
+        Section {
+            settingsRow(
+                title: L("Export encrypted backup"),
+                subtitle: ".musebackup",
+                systemImage: "lock.doc",
+                tint: .purple
+            ) {
+                activeSheet = .encryptedExport
+            }
+            settingsRow(
+                title: L("Import encrypted backup"),
+                subtitle: L("From Mac, Windows, iOS or Android"),
+                systemImage: "lock.open",
+                tint: .purple
+            ) {
+                showEncryptedImporter = true
+            }
+        } header: {
+            Text(L("Encrypted backup"))
+        } footer: {
+            Text(L("Same .musebackup format as Mac and Windows. Auto-approve and proxy settings stay on this iPhone and are not included."))
+        }
+    }
+
+    private var plainBackupSection: some View {
+        Section {
+            settingsRow(
+                title: L("Export all cookies"),
+                subtitle: L("Plain cookies backup (JSON)"),
+                systemImage: "square.and.arrow.up",
+                tint: .blue
+            ) {
+                exportPlainBackup()
+            }
+            settingsRow(
+                title: L("Import backup"),
+                subtitle: L("Same format as the Mac app"),
+                systemImage: "square.and.arrow.down",
+                tint: .indigo
+            ) {
+                showPlainImporter = true
+            }
+        } header: {
+            Text(L("Plain JSON backup"))
+        } footer: {
+            Text(L("The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, so you can move accounts between devices. Proxy settings and passwords are not included."))
+        }
+    }
+
+    private var manageSection: some View {
+        Section {
+            settingsRow(
+                title: L("Manage accounts"),
+                subtitle: L("Reorder, rename, proxy or delete"),
+                systemImage: "person.2",
+                tint: .indigo
+            ) {
+                activeSheet = .manage
+            }
+        }
+    }
+
+    private var aboutSection: some View {
+        Section {
+            HStack(spacing: 12) {
+                settingsIcon(systemImage: "person.2.fill", tint: .indigo)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Muse Switcher")
+                        .font(.body.weight(.semibold))
+                    Text(String(format: L("Version %@"), updateChecker.currentVersion ?? "—"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+            }
+            Text(L("A fork of muse-switcher by lucaisgrowing (MIT). Each account keeps its own isolated session with the real desktop muse.ai."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let releaseURL = URL(string: "https://github.com/fallahibagaskara/muse-switcher/releases") {
+                Link(destination: releaseURL) {
+                    Label(L("Open release page"), systemImage: "arrow.up.forward.square")
+                }
+            }
+        } header: {
+            Text(L("About"))
+        }
+    }
+
+    // MARK: Rows
+
+    private func settingsIcon(systemImage: String, tint: Color) -> some View {
+        Image(systemName: systemImage)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.white)
+            .frame(width: 36, height: 36)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint))
+            .accessibilityHidden(true)
+    }
+
+    private func settingsRow(
+        title: String,
+        subtitle: String,
+        systemImage: String,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                settingsIcon(systemImage: systemImage, tint: tint)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Backup actions
+
+    private func exportPlainBackup() {
+        guard let data = CookieSync.exportData(accounts: store.accounts) else { return }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        let fileName = "muse-switcher-cookies-\(formatter.string(from: Date())).json"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+        do {
+            try data.write(to: url)
+            activeSheet = .share(url)
+        } catch {
+            alertTitle = L("Backup")
+            alertMessage = L("Could not write the backup file.")
+            showAlert = true
+        }
+    }
+
+    private func importPlainBackup(result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            guard url.startAccessingSecurityScopedResource() else {
+                showImportAlert(L("Could not access the selected file."))
+                return
+            }
+            defer { url.stopAccessingSecurityScopedResource() }
+            guard let data = try? Data(contentsOf: url) else {
+                showImportAlert(L("Could not read the selected file."))
+                return
+            }
+            if EncryptedBackup.isEncryptedBackup(data) {
+                activeSheet = .encryptedImport(data)
+                return
+            }
+            let imported = CookieSync.importData(data, existing: store.accounts)
+            guard !imported.added.isEmpty || imported.skipped > 0 else {
+                showImportAlert(L("This file does not look like a Muse Switcher backup."))
+                return
+            }
+            for account in imported.added {
+                store.addAccount(name: account.name, email: account.email, cookies: account.cookies)
+            }
+            let totalCookies = imported.added.reduce(0) { $0 + $1.cookieCount }
+            showImportAlert(String(
+                format: L("Imported %@ account(s) with %@ cookies, skipped %@ duplicate(s)."),
+                "\(imported.added.count)", "\(totalCookies)", "\(imported.skipped)"))
+        case .failure:
+            showImportAlert(L("Could not read the selected file."))
+        }
+    }
+
+    private func importEncryptedFile(result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            guard url.startAccessingSecurityScopedResource() else {
+                showImportAlert(L("Could not access the selected file."))
+                return
+            }
+            defer { url.stopAccessingSecurityScopedResource() }
+            guard let data = try? Data(contentsOf: url) else {
+                showImportAlert(L("Could not read the selected file."))
+                return
+            }
+            guard EncryptedBackup.isEncryptedBackup(data) else {
+                showImportAlert(L("This is not a .musebackup file."))
+                return
+            }
+            activeSheet = .encryptedImport(data)
+        case .failure:
+            showImportAlert(L("Could not read the selected file."))
+        }
+    }
+
+    private func showImportAlert(_ message: String) {
+        alertTitle = L("Import backup")
+        alertMessage = message
+        showAlert = true
+    }
+}
+
+// MARK: - Encrypted backup sheets
+
+struct EncryptedBackupExportView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
+    /// Called with the written file before this sheet dismisses;
+    /// Settings presents the share sheet from its onDismiss.
+    let onExported: (URL) -> Void
+
+    @EnvironmentObject private var store: AccountStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var repeatedPassword = ""
+    @State private var includeGroups = true
+    @State private var errorMessage: String?
+    @State private var isExporting = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField(L("Password (at least 4 characters)"), text: $password)
+                        .textContentType(.newPassword)
+                    SecureField(L("Repeat password"), text: $repeatedPassword)
+                        .textContentType(.newPassword)
+                } header: {
+                    Text(L("Backup password"))
+                } footer: {
+                    Text(L("Anyone with the file and its password is logged in as you. Keep both safe."))
+                }
+                Section {
+                    Toggle(L("Include group chats"), isOn: $includeGroups)
+                } footer: {
+                    Text(L("Group chats (members, history, roles, hop depth) are included. Thread bindings from desktop are not used on iPhone."))
+                }
+                Section {
+                    Text(L("Same .musebackup format as Mac and Windows. Auto-approve and proxy settings stay on this iPhone and are not included."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let errorMessage {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+            .navigationTitle(L("Export encrypted backup"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L("Export")) {
+                        exportBackup()
+                    }
+                    .disabled(isExporting || password.isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func exportBackup() {
+        let trimmed = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 4 else {
+            errorMessage = L("The backup password must be at least 4 characters.")
+            return
+        }
+        guard password == repeatedPassword else {
+            errorMessage = L("Passwords do not match.")
+            return
+        }
+        isExporting = true
+        errorMessage = nil
+        let accounts = store.accounts
+        let groups = GroupChatStore.shared.groups
+        let includeGroups = self.includeGroups
+        // PBKDF2 at 120k iterations is deliberately slow; keep it
+        // off the main thread so the sheet does not freeze.
+        Task.detached(priority: .userInitiated) {
+            do {
+                let data = try EncryptedBackup.exportData(
+                    accounts: accounts,
+                    groups: groups,
+                    includeGroups: includeGroups,
+                    password: trimmed
+                )
+                let formatter = DateFormatter()
+                formatter.dateFormat = "yyyy-MM-dd"
+                let fileName = "muse-switcher-backup-\(formatter.string(from: Date())).musebackup"
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+                try data.write(to: url)
+                await MainActor.run {
+                    isExporting = false
+                    onExported(url)
+                    dismiss()
+                }
+            } catch {
+                await MainActor.run {
+                    isExporting = false
+                    errorMessage = (error as? LocalizedError)?.errorDescription
+                        ?? L("Could not create the encrypted backup.")
+                }
+            }
+        }
+    }
+}
+
+struct EncryptedBackupImportView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
+    let data: Data
+    let onImported: (String) -> Void
+
+    @EnvironmentObject private var store: AccountStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var errorMessage: String?
+    @State private var isImporting = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField(L("Backup password"), text: $password)
+                        .textContentType(.password)
+                } footer: {
+                    Text(L("Enter the password for this backup file. Accounts already on this iPhone are skipped; imported accounts start with auto-approve off and no proxy."))
+                }
+                if let errorMessage {
+                    Section {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+            .navigationTitle(L("Import encrypted backup"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L("Import")) {
+                        importBackup()
+                    }
+                    .disabled(isImporting || password.isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func importBackup() {
+        isImporting = true
+        errorMessage = nil
+        let data = self.data
+        let password = self.password
+        let existing = store.accounts
+        Task.detached(priority: .userInitiated) {
+            do {
+                let result = try EncryptedBackup.importData(
+                    data, password: password, existing: existing)
+                await MainActor.run {
+                    isImporting = false
+                    var addedCount = 0
+                    for account in result.addedAccounts {
+                        if store.addImportedAccount(account) {
+                            addedCount += 1
+                        }
+                    }
+                    let addedGroups = GroupChatStore.shared.importGroups(result.groups)
+                    let message = String(
+                        format: L("Imported %@ account(s) with %@ cookies, skipped %@ duplicate(s), added %@ group chat(s)."),
+                        "\(addedCount)", "\(result.totalCookies)",
+                        "\(result.skippedAccounts)", "\(addedGroups)")
+                    dismiss()
+                    onImported(message)
+                }
+            } catch {
+                await MainActor.run {
+                    isImporting = false
+                    errorMessage = (error as? LocalizedError)?.errorDescription
+                        ?? L("Decryption failed: wrong password or corrupted file.")
+                }
+            }
+        }
+    }
+}
+
+/// The one sheet the Akun tab / account detail can show at a time.
+/// A single item-driven sheet instead of stacked `sheet` modifiers,
+/// which SwiftUI has historically been flaky about.
 private enum DashboardSheet: Identifiable {
     case manage
     case rename(MuseAccount)

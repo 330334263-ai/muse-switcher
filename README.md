@@ -99,6 +99,22 @@ to its authors.
 - **Release safety** — CI builds for every platform, and a release check
   that refuses to ship stale or wrong-version assets.
 
+### New in v1.8.4
+
+- **Mobile redesign (iOS & Android)** — bottom tabs Accounts / Monitor / + /
+  Sessions / Settings, large swipeable account cards and a grid, Free plan and
+  Additional tokens always shown as two separate quota rows, encrypted
+  `.musebackup` export/import compatible with desktop, and
+  Light / Dark / System appearance in Settings.
+- **Desktop sidebar fix (macOS & Windows)** — long account names truncate and
+  auto-approve/expiry badges wrap inside the card instead of overflowing.
+- **Encrypted backup compatibility (upstream v1.7.13–v1.7.14,
+  cherry-picked and credited)** — `.musebackup` files now use one
+  envelope format on macOS and Windows, so a backup exported on one
+  desktop imports on the other; group-chat thread bindings and relay
+  hop depth from a macOS backup now survive import on Windows instead
+  of being dropped. Older backup files still import.
+
 ### New in v1.8.3
 
 - **Bahasa Indonesia** — interface language option in Settings on all

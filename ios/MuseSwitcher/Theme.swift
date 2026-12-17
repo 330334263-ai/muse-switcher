@@ -141,14 +141,17 @@ struct AccountAvatar: View {
 struct QuotaBar: View {
     let remainingPercent: Int
     var height: CGFloat = 8
+    /// White track/bar for the colored big account card, where the
+    /// semantic colors would wash out.
+    var onDark: Bool = false
 
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.primary.opacity(0.08))
+                    .fill(onDark ? Color.white.opacity(0.3) : Color.primary.opacity(0.08))
                 Capsule()
-                    .fill(AppTheme.quotaColor(remainingPercent: remainingPercent))
+                    .fill(onDark ? Color.white : AppTheme.quotaColor(remainingPercent: remainingPercent))
                     .frame(width: geometry.size.width * fraction)
             }
         }
@@ -173,34 +176,36 @@ struct QuotaMeter: View {
     let value: String
     let subtext: String?
     let remainingPercent: Int?
+    var onDark: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(L(label))
+                    .lineLimit(1)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(onDark ? Color.white : Color.primary)
                 Spacer(minLength: 8)
                 if let remaining = remainingPercent {
                     Text(String(format: L("%@%% left"), "\(remaining)"))
                         .font(.subheadline.weight(.bold))
-                        .foregroundStyle(AppTheme.quotaColor(remainingPercent: remaining))
+                        .foregroundStyle(onDark ? Color.white : AppTheme.quotaColor(remainingPercent: remaining))
                         .monospacedDigit()
                 } else if !value.isEmpty {
                     Text(value)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(onDark ? Color.white : Color.primary)
                         .multilineTextAlignment(.trailing)
                 }
             }
-            if let remaining = remainingPercent {
-                QuotaBar(remainingPercent: remaining)
-            }
-            if let detail = detailText {
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            // Bar and detail line are always present (empty track
+            // / blank caption when unknown) so a meter is exactly
+            // as tall before its info loads as after.
+            QuotaBar(remainingPercent: remainingPercent ?? 0, onDark: onDark)
+            Text(detailText ?? " ")
+                .font(.caption)
+                .lineLimit(1)
+                .foregroundStyle(onDark ? Color.white.opacity(0.85) : Color.secondary)
         }
     }
 
@@ -274,6 +279,33 @@ enum AppLanguage: String, CaseIterable {
     }
 }
 
+/// App appearance, stored in UserDefaults under "appAppearance"
+/// ("system" default, "light", or "dark"). ContentView applies it
+/// with `preferredColorScheme`, so picking one in Pengaturan takes
+/// effect immediately on every tab and sheet; "system" passes nil
+/// and follows the iPhone's own setting.
+enum AppAppearance: String, CaseIterable {
+    case system
+    case light
+    case dark
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .system: return L("System")
+        case .light: return L("Light")
+        case .dark: return L("Dark")
+        }
+    }
+}
+
 /// Localizes one hardcoded English UI string. English (and any
 /// string missing from the Indonesian dictionary) falls back to
 /// the string itself, so untranslated text still shows in English
@@ -339,6 +371,9 @@ enum AppLocalization {
         "Back to dashboard": "Kembali ke dashboard",
         "All accounts and quota": "Semua akun dan kuota",
         "Switch account": "Ganti akun",
+        "Next account": "Akun berikutnya",
+        "Previous account": "Akun sebelumnya",
+        "Swipe up or down to change account": "Geser ke atas atau bawah untuk ganti akun",
         "Reload": "Muat ulang",
         "Reload page": "Muat ulang halaman",
         "Refresh quota": "Perbarui kuota",
@@ -738,5 +773,78 @@ enum AppLocalization {
         "%@, %@, %@ members, %@ messages%@": "%@, %@, %@ anggota, %@ pesan%@",
         "%@ members · %@ missing": "%@ anggota · %@ hilang",
         "\"%@\" does not look like a host. Use only the address, without http://, a port, or a path — for example gate.example.com.": "\"%@\" tidak terlihat seperti host. Pakai alamatnya saja, tanpa http://, port, atau path — misalnya gate.example.com.",
+        "Monitor": "Monitor",
+        "Sessions": "Sesi",
+        "Settings": "Pengaturan",
+        "All": "Semua",
+        "Active": "Aktif",
+        "All cards": "Semua Kartu",
+        "Online · %@ accounts": "Online · %@ akun",
+        "Online · 1 account": "Online · 1 akun",
+        "Appearance": "Tampilan",
+        "Light": "Terang",
+        "Dark": "Gelap",
+        "System": "Sistem",
+        "Follow the iPhone setting, or always use light or dark. It applies right away and is saved on this iPhone.": "Ikut pengaturan iPhone, atau selalu terang atau gelap. Langsung berlaku dan tersimpan di iPhone ini.",
+        "Account detail": "Detail akun",
+        "Details": "Detail",
+        "AUTO-APPROVE": "AUTO-APPROVE",
+        "PROXY": "PROXY",
+        "Encrypted backup": "Backup terenkripsi",
+        "Export encrypted backup": "Ekspor backup terenkripsi",
+        "Import encrypted backup": "Impor backup terenkripsi",
+        "Backup password": "Password backup",
+        "Password (at least 4 characters)": "Password (minimal 4 karakter)",
+        "Repeat password": "Ulangi password",
+        "Passwords do not match.": "Password tidak sama.",
+        "Include group chats": "Sertakan group chats",
+        "Group chats (members, history, roles, hop depth) are included. Thread bindings from desktop are not used on iPhone.": "Group chats (anggota, riwayat, peran, hop depth) ikut disertakan. Thread bindings dari desktop tidak dipakai di iPhone.",
+        "Same .musebackup format as Mac and Windows. Auto-approve and proxy settings stay on this iPhone and are not included.": "Format .musebackup yang sama dengan Mac dan Windows. Pengaturan auto-approve dan proxy tetap di iPhone ini dan tidak ikut disertakan.",
+        "Enter the password for this backup file. Accounts already on this iPhone are skipped; imported accounts start with auto-approve off and no proxy.": "Masukkan password file backup ini. Akun yang sudah ada di iPhone ini di-skip; akun hasil impor mulai dengan auto-approve mati dan tanpa proxy.",
+        "The backup password must be at least 4 characters.": "Password backup minimal 4 karakter.",
+        "This is not a .musebackup file.": "Ini bukan file .musebackup.",
+        "The backup file is corrupted.": "File backup rusak.",
+        "Decryption failed: wrong password or corrupted file.": "Dekripsi gagal: password salah atau file rusak.",
+        "Imported %@ account(s) with %@ cookies, skipped %@ duplicate(s), added %@ group chat(s).": "Impor %@ akun dengan %@ cookies, skip %@ duplikat, tambah %@ group chat.",
+        "Export": "Ekspor",
+        "Import": "Impor",
+        "Plain JSON backup": "Backup JSON biasa",
+        "About": "Tentang",
+        "Version %@": "Versi %@",
+        "A fork of muse-switcher by lucaisgrowing (MIT). Each account keeps its own isolated session with the real desktop muse.ai.": "Fork dari muse-switcher oleh lucaisgrowing (MIT). Setiap akun punya sesi terisolasi sendiri dengan muse.ai desktop asli.",
+        "Open release page": "Buka halaman rilis",
+        "Sorted by Free plan quota left. Additional tokens are shown separately for each account, never combined.": "Diurutkan dari sisa quota Free plan terbanyak. Additional tokens ditampilkan terpisah per akun, tidak pernah digabung.",
+        "Auto-approve status": "Status auto-approve",
+        "%@ of %@ accounts have auto-approve on": "%@ dari %@ akun auto-approve-nya menyala",
+        "Background mode": "Mode background",
+        "Keep-awake is on — the screen stays on while the app is in front.": "Keep-awake menyala — layar tetap menyala selama app di depan.",
+        "Keep-awake is off. iOS cannot run auto-approve in the background; turn it on to keep approvals clicking while you are away.": "Keep-awake mati. iOS tidak bisa menjalankan auto-approve di background; nyalakan supaya persetujuan tetap diklik saat kamu pergi.",
+        "Recent auto-approvals": "Auto-approve terakhir",
+        "Quota not checked yet — open the account to check.": "Quota belum dicek — buka akunnya untuk cek.",
+        "Free plan": "Free plan",
+        "Add account, import cookies or import a backup": "Tambah akun, impor cookies, atau impor backup",
+        "Update v%@ — tap to open the release page": "Update v%@ — ketuk untuk buka halaman rilis",
+        "No active accounts": "Tidak ada akun aktif",
+        "Active shows accounts with auto-approve on or a live page. Switch to All to see every account.": "Aktif menampilkan akun dengan auto-approve menyala atau halaman yang sedang hidup. Pindah ke Semua untuk melihat semua akun.",
+        "Check IP / test proxy…": "Cek IP / tes proxy…",
+        "Proxy is off for this account.": "Proxy mati untuk akun ini.",
+        "No proxy set for this account.": "Belum ada proxy untuk akun ini.",
+        "Mode": "Mode",
+        "Off": "Mati",
+        "Last opened %@": "Terakhir dibuka %@",
+        "Never opened on this iPhone": "Belum pernah dibuka di iPhone ini",
+        "Add one or two in the Accounts tab, then come back.": "Tambah satu atau dua di tab Akun, lalu kembali ke sini.",
+        "Could not create the encrypted backup.": "Tidak bisa membuat backup terenkripsi.",
+        "Choose a .musebackup file": "Pilih file .musebackup",
+        "Anyone with the file and its password is logged in as you. Keep both safe.": "Siapa pun yang punya file dan password-nya bisa login sebagai kamu. Jaga keduanya.",
+        "A group is made of your Muse accounts, and there are none on this iPhone yet. Add one or two in the Accounts tab, then come back.": "Grup terdiri dari akun Muse kamu, dan belum ada satu pun di iPhone ini. Tambah satu atau dua di tab Akun, lalu kembali ke sini.",
+        "Account %@ of %@": "Akun %@ dari %@",
+        "Allow everything except “Always allow”.": "Izinkan semuanya kecuali “Always allow”.",
+        "Approvals stay manual.": "Persetujuan tetap manual.",
+        "Danger cards stay manual; publish/post/upload is allowed.": "Kartu berbahaya tetap manual; publish/post/upload diizinkan.",
+        "From Mac, Windows, iOS or Android": "Dari Mac, Windows, iOS, atau Android",
+        "Proxy settings and passwords stay on this iPhone and are not included in backups.": "Pengaturan dan password proxy tetap di iPhone ini dan tidak ikut backup.",
+        "Reorder, rename, proxy or delete": "Urutkan, ganti nama, proxy, atau hapus",
+        "The setting is local to this iPhone and is not included in backups. “Always allow” is never clicked automatically, in either mode.": "Pengaturan ini lokal di iPhone ini dan tidak ikut backup. “Always allow” tidak pernah diklik otomatis, di mode mana pun.",
     ]
 }

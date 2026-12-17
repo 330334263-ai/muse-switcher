@@ -33,8 +33,38 @@ final class WebViewManager: ObservableObject {
     /// Last chat URL seen on screen per account, handed to the
     /// hidden watcher so a page sitting on the muse.ai root (no
     /// per-chat Review bar there) can fall back to that chat when
-    /// the root has no Approvals panel entry either.
+    /// the root has no Approvals panel entry either. Persisted:
+    /// in-memory only meant every app relaunch forgot it, and a
+    /// never-reopened account then had no last-chat route at all.
     private var lastChatURLs: [UUID: String] = [:]
+
+    private static func lastChatDefaultsKey(_ accountID: UUID) -> String {
+        "autoApproveLastChatURL.\(accountID.uuidString)"
+    }
+
+    /// Records a chat URL as the account's last chat (memory +
+    /// UserDefaults). Non-chat muse.ai pages never overwrite it:
+    /// root/Settings/Library are exactly the pages the fallback
+    /// has to escape FROM, not fall back TO.
+    func recordLastChatURL(accountID: UUID, url: URL) {
+        guard url.scheme == "https",
+              let host = url.host?.lowercased(),
+              host == "muse.ai" || host.hasSuffix(".muse.ai"),
+              url.path.hasPrefix("/chat/") || url.path.hasPrefix("/c/")
+                || url.path.hasPrefix("/thread/") else { return }
+        let value = url.absoluteString
+        guard lastChatURLs[accountID] != value else { return }
+        lastChatURLs[accountID] = value
+        UserDefaults.standard.set(value, forKey: Self.lastChatDefaultsKey(accountID))
+    }
+
+    private func lastChatURL(accountID: UUID) -> String {
+        if let cached = lastChatURLs[accountID] { return cached }
+        let stored = UserDefaults.standard.string(
+            forKey: Self.lastChatDefaultsKey(accountID)) ?? ""
+        if !stored.isEmpty { lastChatURLs[accountID] = stored }
+        return stored
+    }
     /// Accounts whose store check / seeding has finished. Cookies are never
     /// read back into the mirror before this, so a half-seeded store can
     /// never be saved over a good mirror.
@@ -305,15 +335,10 @@ final class WebViewManager: ObservableObject {
         guard let webView = webViews[accountID],
               let account = accountStore?.accounts.first(where: { $0.id == accountID }),
               account.autoApprove else { return }
-        if !hidden, let url = webView.url,
-           url.scheme == "https",
-           let host = url.host?.lowercased(),
-           host == "muse.ai" || host.hasSuffix(".muse.ai"),
-           url.path.hasPrefix("/chat/") || url.path.hasPrefix("/c/")
-               || url.path.hasPrefix("/thread/") {
-            lastChatURLs[accountID] = url.absoluteString
+        if !hidden, let url = webView.url {
+            recordLastChatURL(accountID: accountID, url: url)
         }
-        let lastChat = (lastChatURLs[accountID] ?? "")
+        let lastChat = lastChatURL(accountID: accountID)
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "'", with: "\\'")
         let js = "window.__museAutoApprove = true;"
@@ -409,6 +434,8 @@ final class WebViewManager: ObservableObject {
     /// account UUIDs are never reused, so nothing can inherit it.
     func purgeAccountData(for accountID: UUID) {
         lastChatURLs.removeValue(forKey: accountID)
+        UserDefaults.standard.removeObject(
+            forKey: Self.lastChatDefaultsKey(accountID))
         discardWebView(for: accountID)
         let store = WKWebsiteDataStore(forIdentifier: accountID)
         store.proxyConfigurations = []
@@ -617,6 +644,9 @@ final class WebViewManager: ObservableObject {
             return
         }
         guard let accountID = webViews.first(where: { $0.value === webView })?.key else { return }
+        if let url = webView.url {
+            recordLastChatURL(accountID: accountID, url: url)
+        }
         if let account = accountStore?.accounts.first(where: { $0.id == accountID }),
            account.isLoggedIn {
             // A live session exists: sign-in is over, ordinary external
@@ -1227,6 +1257,19 @@ enum AutoApproveScript {
     // not nagged with a sheet that flashes open every tick. Opening
     // anything (Review sheet, Approvals panel, last-chat fallback)
     // shares one 15s cooldown, so the openers never double-fire.
+    // Outside-the-chat routes (the panel row is the one that used to
+    // dead-end: the Approvals panel lists tasks whose row button is
+    // a bare "Review" with no "needs review" wording next to it, and
+    // the old scan closed the panel it had just opened instead of
+    // clicking that row): panel -> row Review -> sheet card; a panel
+    // that opens twice with nothing actionable in it is treated as
+    // dead for 10 minutes and the watcher falls back to the last
+    // chat instead of reopening it forever; a hidden page left on a
+    // non-chat page (Settings/Spaces/Library) returns to root; and
+    // a hidden page is reloaded at most every 2 minutes (never with
+    // a card/bar/manual sheet/draft on it), because a hidden
+    // webview's live updates can be throttled and its DOM goes
+    // stale — the new task simply never appears on it.
     const HARD_DANGER_RE = /注销|退出登录|退出账户|确认退出|支付|付款|购买|订阅|充值|转账|密码|更改邮箱|邀请|停用|封禁|格式化|覆盖|\bformat\b|\boverwrite\b|\blog ?out\b|\bsign ?out\b|\bdeactivate\b|\bpassword\b|\bpasscode\b|\bcredential|\bapi[ _-]?key\b|\bsecret\b|\baccess token\b|\btwo-factor\b|\b2fa\b|security settings|change (?:your )?email|\bpayment\b|\bpay now\b|\bpurchase\b|\bbuy\b|\bcheckout\b|\bbilling\b|\bsubscribe\b|\bsubscription\b|\bcharge\b|\bbank\b|credit card|debit card|send money|transfer money|\binvite\b|share with|\brm\s+-|\bsudo\b|\bmkfs\b|\bdd\s+if=|[$€£¥]|\bRp\.?\s?\d|\b\d+(?:\.\d+)?\s?(?:usd|eur|idr)\b/i;
     // Sending to a PERSON stays manual in Filtered, even inside a
     // publish task description.
@@ -1312,6 +1355,17 @@ enum AutoApproveScript {
     let lastSeenFull = null;
     let lastChatNavAt = 0;
     let rootNoPanelSince = 0;
+    let noEntrySince = 0;
+    let lastRootNavAt = 0;
+    // Approvals panel opened but nothing actionable rendered in it:
+    // after 2 such misses the panel route is dead for 10 minutes and
+    // the last-chat fallback takes over (see maybeOpenLastChat).
+    let panelMisses = 0;
+    let panelDeadUntil = 0;
+    // Hidden-page freshness: when this page became hidden (native
+    // flag) and when it was last reloaded for staleness.
+    let hiddenSince = 0;
+    let lastHiddenRefreshAt = 0;
     const getLbl = (b) => ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
     // Publish context in the card text with button-label lines removed:
     // "Allow X to post this photo on Instagram?" qualifies from its
@@ -1370,10 +1424,31 @@ enum AutoApproveScript {
       } catch (_) {}
       return true;
     };
+    // A detached / occluded watcher webview can have NO layout at
+    // all (innerWidth 0, every rect 0x0): the geometry checks then
+    // waive instead of vetoing every button on the page — style
+    // visibility (display/visibility/opacity) is still enforced by
+    // isNotHidden, and every label/scope/danger rule still applies.
+    const hasLayout = () => {
+      try { return (window.innerWidth || 0) > 0 && (window.innerHeight || 0) > 0; }
+      catch (_) { return true; }
+    };
     const isClickable = (b) => {
       if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true' || !isNotHidden(b)) return false;
+      if (!hasLayout()) return true;
       const r = b.getBoundingClientRect();
       return r.width >= 20 && r.height >= 14;
+    };
+    // Entry buttons (Review row/bar, Approvals panel entry) can be
+    // small icon buttons in a collapsed sidebar; they only OPEN a
+    // sheet/panel whose card is then vetted by the strict rules
+    // above, so their geometry bar is lower. A 0x0 rect on a laid
+    // out page is still a hidden duplicate and stays excluded.
+    const isEntryClickable = (b) => {
+      if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true' || !isNotHidden(b)) return false;
+      if (!hasLayout()) return true;
+      const r = b.getBoundingClientRect();
+      return r.width >= 8 && r.height >= 8;
     };
     // One approval scope -> the single vetted button, or null.
     const vetApprovalScope = (box, maxText) => {
@@ -1427,7 +1502,8 @@ enum AutoApproveScript {
       const scopes = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [data-testid*="approval" i], [data-testid*="permission" i]'));
       for (const box of scopes) {
         const r = box.getBoundingClientRect();
-        if (r.width < 120 || r.height < 40 || !isNotHidden(box)) continue;
+        if (hasLayout() && (r.width < 120 || r.height < 40)) continue;
+        if (!isNotHidden(box)) continue;
         const hit = vetApprovalScope(box, 2500);
         if (hit) return hit;
       }
@@ -1461,16 +1537,23 @@ enum AutoApproveScript {
     // be small and hold no Allow/Deny pair — that would be the sheet
     // itself, not the bar. A bare "Review" button elsewhere in the
     // UI (no needs-review context) never qualifies.
-    const NEEDS_REVIEW_RE = /\bneeds? review\b/i;
+    const NEEDS_REVIEW_RE = /\bneeds? (?:your )?review\b|\bwaiting for (?:your )?(?:review|approval|confirmation)\b|\bawaiting (?:your )?(?:review|approval)\b|\bpending (?:approval|review)\b|\breview (?:needed|required)\b|需要审核|待审核|等待确认|待确认/i;
     const findReviewBar = () => {
       const btns = Array.from(document.querySelectorAll('button, [role="button"]'))
-        .filter((b) => isClickable(b) && /^review$/i.test(getLbl(b)));
+        .filter((b) => isEntryClickable(b) && /^review(?:\s*\(?\d+\)?)?$/i.test(getLbl(b)));
       for (const btn of btns) {
         let parent = btn.parentElement;
         for (let depth = 0; depth < 6 && parent && parent !== document.body; depth++) {
           const txt = normText(parent.innerText || parent.textContent || '');
-          if (txt.length > 500) break;
-          if (NEEDS_REVIEW_RE.test(txt)) {
+          if (txt.length > 600) break;
+          // Context: the chat bar says a task needs review; a row
+          // inside the Approvals panel / a sheet we opened may say
+          // nothing of the sort (the panel title carries it, the
+          // row is just the task) — being inside that panel, in a
+          // small row with no Allow/Deny pair, is context enough.
+          // A bare Review elsewhere in the UI still never qualifies.
+          if (NEEDS_REVIEW_RE.test(txt) || isInSheet(parent)
+              || (weOpened && weOpened.kind === 'panel')) {
             const inner = Array.from(parent.querySelectorAll('button, [role="button"]'))
               .filter(isClickable);
             const hasPair = inner.some((b) => SINGLE_APPROVE_BTN_RE.test(getLbl(b))
@@ -1548,7 +1631,8 @@ enum AutoApproveScript {
       let fallback = null;
       for (const box of scopes) {
         const r = box.getBoundingClientRect();
-        if (r.width < 120 || r.height < 40 || !isNotHidden(box)) continue;
+        if (hasLayout() && (r.width < 120 || r.height < 40)) continue;
+        if (!isNotHidden(box)) continue;
         if (findSheetCloseButton(box)) return box;
         if (!fallback) fallback = box;
       }
@@ -1666,18 +1750,28 @@ enum AutoApproveScript {
       scheduleRescan();
       return true;
     };
+    // Global Approvals / "Needs review" entry, exact-ish labels
+    // (optional count badge) across text/aria-label/title, plus a
+    // data-testid route — the same matcher desktop uses, so
+    // "Approval settings" and friends never match.
+    const PANEL_ENTRY_LABEL_RE = /^(?:open\s+)?(?:(?:pending\s+)?approvals?(?:\s*(?:requests?|queue|panel))?|needs (?:your )?review|waiting for review|pending review|review approvals?|approval requests?|pending approval requests?)(?:\s*\(?\d+\)?|\s*[,·-]?\s*\d+\s+pending(?:\s+approvals?)?)?$/i;
     const findApprovalsPanelEntry = () => {
-      const cands = Array.from(document.querySelectorAll('button, [role="button"], a'))
-        .filter((b) => isClickable(b));
+      const cands = Array.from(document.querySelectorAll('button, [role="button"], a, [role="tab"], [role="menuitem"]'))
+        .filter((b) => isEntryClickable(b));
       return cands.find((b) => {
         const lbl = getLbl(b);
-        const aria = b.getAttribute('aria-label') || '';
-        if (/^review$/i.test(lbl)) return false;
+        if (/^review(?:\s*\(?\d+\)?)?$/i.test(lbl)) return false;
         if (SINGLE_APPROVE_BTN_RE.test(lbl) || PUBLISH_BTN_RE.test(lbl) || ARCHIVE_BTN_RE.test(lbl) || REJECT_BTN_RE.test(lbl)) return false;
-        return /^(?:approvals?|needs review|pending approvals?|review approvals?)\b/i.test(lbl)
-          || /\bapprovals?\b/i.test(aria);
+        const labels = [lbl, b.getAttribute('aria-label') || '', b.getAttribute('title') || '']
+          .map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+        if (labels.some((l) => l.length <= 40 && PANEL_ENTRY_LABEL_RE.test(l))) return true;
+        const testid = b.getAttribute('data-testid') || '';
+        return /(?:^|[-_])(?:approvals?|needs[-_]review)(?:$|[-_])/i.test(testid);
       }) || null;
     };
+    const panelEntrySig = (target) => (location.pathname || '/') + '|'
+      + getLbl(target).toLowerCase()
+      + '|' + (target.getAttribute('aria-label') || '').toLowerCase();
     // Hidden watcher page only (native sets __museAutoApproveHidden):
     // when no vetted card is on screen and no (blocked/manual) card is
     // already showing, open the global Approvals panel / "Needs review"
@@ -1688,11 +1782,16 @@ enum AutoApproveScript {
     const maybeOpenApprovalsPanel = (now) => {
       if (window.__museAutoApproveHidden !== true) return false;
       if (!openerCooldownOk(now)) return false;
-      if (hasPendingApproval()) return false;
+      // No blanket hasPendingApproval() block here: the scan only
+      // reaches the openers when no vetted card and no manual sheet
+      // card is showing, and a pending signal (a suppressed manual
+      // bar, an inline manual card) must not stop the panel from
+      // surfacing the NEXT queued task. A manual card found inside
+      // the panel is fingerprinted and suppresses this entry.
+      if (now < panelDeadUntil) return false;
       const target = findApprovalsPanelEntry();
       if (!target) return false;
-      const sig = (location.pathname || '/') + '|' + getLbl(target).toLowerCase()
-        + '|' + (target.getAttribute('aria-label') || '').toLowerCase();
+      const sig = panelEntrySig(target);
       if (isSuppressed(sig, suppressedPanelSig)) return false;
       lastPanelOpenAt = now;
       weOpened = { kind: 'panel', sig, at: now, clickedAt: 0, manualBefore: manualFpsNow() };
@@ -1718,8 +1817,18 @@ enum AutoApproveScript {
       if (window.__museAutoApproveHidden !== true) return false;
       const path = location.pathname || '/';
       if (path !== '/' && path !== '/home') { rootNoPanelSince = 0; return false; }
-      if (findReviewBar() || findApprovalsPanelEntry()) { rootNoPanelSince = 0; return false; }
-      if (suppressedPanelSig !== null) return false;
+      // A panel entry that opened twice with nothing actionable in
+      // it (panelDeadUntil) no longer blocks this fallback — that
+      // entry existing was exactly what used to strand the watcher
+      // on root reopening an empty/unrecognised panel forever.
+      const panelEntry = findApprovalsPanelEntry();
+      if (findReviewBar() || (panelEntry && now >= panelDeadUntil)) {
+        rootNoPanelSince = 0; return false;
+      }
+      // A manual panel card suppresses navigation only while the
+      // entry signature (label/badge) is unchanged; a changed
+      // badge is a new task and must not be stranded either.
+      if (panelEntry && isSuppressed(panelEntrySig(panelEntry), suppressedPanelSig)) return false;
       if (!rootNoPanelSince) { rootNoPanelSince = now; return false; }
       if (now - rootNoPanelSince < 20000) return false;
       // sessionStorage survives the reload a last-chat navigation
@@ -1743,7 +1852,7 @@ enum AutoApproveScript {
       }
       let link = null;
       if (!targetUrl) {
-        link = Array.from(document.querySelectorAll('a')).filter(isClickable).find((a) => {
+        link = Array.from(document.querySelectorAll('a')).filter(isEntryClickable).find((a) => {
           try {
             const u = new URL(a.getAttribute('href') || '', location.href);
             const h = (u.hostname || '').toLowerCase();
@@ -1761,6 +1870,64 @@ enum AutoApproveScript {
       else link.click();
       return true;
     };
+    // Hidden page left on a non-chat, non-root page (Settings,
+    // Spaces, Library...) whose chrome has no Review bar and no
+    // Approvals entry: return to root, where the panel lives.
+    // Bounded: hidden + ON only, entry/bar absent continuously
+    // 20s, at most once per 5 minutes (sessionStorage survives the
+    // navigation), never with an unsent draft on the page. The
+    // page the user is looking at is never navigated.
+    const maybeReturnToRoot = (now) => {
+      if (window.__museAutoApproveHidden !== true) { noEntrySince = 0; return false; }
+      const path = location.pathname || '/';
+      if (path === '/' || path === '/home' || CHAT_PATH_RE.test(path)) {
+        noEntrySince = 0; return false;
+      }
+      if (findReviewBar() || findApprovalsPanelEntry()) { noEntrySince = 0; return false; }
+      if (!noEntrySince) { noEntrySince = now; return false; }
+      if (now - noEntrySince < 20000) return false;
+      try {
+        const stored = Number(sessionStorage.getItem('museAaRootNavAt')) || 0;
+        if (stored > lastRootNavAt) lastRootNavAt = stored;
+      } catch (_) {}
+      if (now - lastRootNavAt < 300000) return false;
+      if (!openerCooldownOk(now)) return false;
+      const fields = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]'));
+      if (fields.some((f) => ((f.value || f.innerText || f.textContent || '') + '').trim())) return false;
+      lastRootNavAt = now;
+      try { sessionStorage.setItem('museAaRootNavAt', String(now)); } catch (_) {}
+      lastPanelOpenAt = now;
+      noEntrySince = 0;
+      location.assign('https://muse.ai/');
+      return true;
+    };
+    // Stale hidden page: live updates in a hidden/occluded webview
+    // can be throttled, so a task created while the user is on the
+    // dashboard may never render on the watcher page at all.
+    // Reload a page that has been hidden continuously for 2+
+    // minutes, at most every 2 minutes (sessionStorage timestamp,
+    // so the reload itself cannot loop), and only when nothing is
+    // waiting on it: no Review bar, no manual card, no sheet we or
+    // the user opened, no suppressed manual signature, no draft.
+    // A visible page is never reloaded.
+    const maybeRefreshHidden = (now) => {
+      if (window.__museAutoApproveHidden !== true) { hiddenSince = 0; return false; }
+      if (!hiddenSince) { hiddenSince = now; return false; }
+      if (now - hiddenSince < 120000) return false;
+      try {
+        const stored = Number(sessionStorage.getItem('museAaHiddenRefreshAt')) || 0;
+        if (stored > lastHiddenRefreshAt) lastHiddenRefreshAt = stored;
+      } catch (_) {}
+      if (now - lastHiddenRefreshAt < 120000) return false;
+      if (weOpened || suppressedReviewSig !== null || suppressedPanelSig !== null) return false;
+      if (findReviewBar() || findManualCards().length || findOpenSheet()) return false;
+      const fields = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]'));
+      if (fields.some((f) => ((f.value || f.innerText || f.textContent || '') + '').trim())) return false;
+      lastHiddenRefreshAt = now;
+      try { sessionStorage.setItem('museAaHiddenRefreshAt', String(now)); } catch (_) {}
+      location.reload();
+      return true;
+    };
     window.__museFindAuthPrompt = findApprovalTarget;
     window.__museHasPendingApproval = hasPendingApproval;
     if (!Array.isArray(window.__museAutoApproveLog)) window.__museAutoApproveLog = [];
@@ -1768,6 +1935,7 @@ enum AutoApproveScript {
     window.__museScanAutoApprove = () => {
       if (window.__museAutoApprove !== true) return false;
       const now = Date.now();
+      if (window.__museAutoApproveHidden !== true) hiddenSince = 0;
       const full = window.__museAutoApproveFull === true;
       // A mode flip re-decides manual cards (Filtered -> Full must
       // open the sheet again; the card may now be clickable).
@@ -1787,11 +1955,14 @@ enum AutoApproveScript {
         clickTimes.push(now);
         const viaReview = !!(weOpened && weOpened.kind === 'review'
           && now - weOpened.at < 120000);
+        const viaPanel = !!(weOpened && weOpened.kind === 'panel'
+          && now - weOpened.at < 120000);
+        panelMisses = 0;
         btn.click();
         if (weOpened) { weOpened.clickedAt = now; scheduleRescan(); }
         window.__museAutoApproveLog.push({
           at: now,
-          label: (viaReview ? 'Review: ' : '') + getLbl(btn)
+          label: (viaReview ? 'Review: ' : viaPanel ? 'Approvals: ' : '') + getLbl(btn)
             + (full ? ' (Full)' : ' (Filtered)')
         });
         if (window.__museAutoApproveLog.length > 100) window.__museAutoApproveLog.splice(0, window.__museAutoApproveLog.length - 100);
@@ -1822,6 +1993,14 @@ enum AutoApproveScript {
           suppressedPanelSig = weOpened.sig;
           suppressedFull = full;
         }
+        if (weOpened && weOpened.kind === 'review' && weOpened.panelSig) {
+          // Reached through the Approvals panel row: suppress the
+          // panel entry too, or the panel reopens every cooldown
+          // only to re-find this same manual card.
+          suppressedPanelSig = weOpened.panelSig;
+          suppressedFull = full;
+        }
+        panelMisses = 0;
         if (weOpened) {
           try { closeOpenSheet(); } catch (_) {}
           weOpened = null;
@@ -1836,6 +2015,25 @@ enum AutoApproveScript {
       // A hidden panel is closed the same way but not suppressed:
       // reopening it later is invisible and catches new cards.
       if (weOpened) {
+        // Panel we opened, and its row for the waiting task is a
+        // bare "Review" button: click it NOW (continuation of the
+        // same open, not a new opener — no shared-cooldown wait,
+        // and never close the panel out from under the row, which
+        // is what the old empty-sheet resolution did). The sheet
+        // card is then vetted on the next scan like any other.
+        if (weOpened.kind === 'panel' && !weOpened.clickedAt) {
+          const rowBar = findReviewBar();
+          if (rowBar && !isSuppressed(rowBar.sig, suppressedReviewSig)) {
+            const panelSig = weOpened.sig;
+            weOpened = { kind: 'review', sig: rowBar.sig, panelSig,
+              at: now, clickedAt: 0, manualBefore: manualFpsNow() };
+            lastPanelOpenAt = now;
+            panelMisses = 0;
+            rowBar.btn.click();
+            scheduleRescan();
+            return false;
+          }
+        }
         const sheet = findOpenSheet();
         const waited = now - weOpened.at;
         if (weOpened.clickedAt) {
@@ -1852,6 +2050,19 @@ enum AutoApproveScript {
             suppressedReviewSig = weOpened.sig;
             suppressedFull = full;
           }
+          if (weOpened.kind === 'panel') {
+            // Panel opened, nothing actionable inside (no card, no
+            // Review row, no manual card): count the miss. Two in
+            // a row and the panel route is dead for 10 minutes —
+            // maybeOpenLastChat then falls back to the last chat
+            // instead of reopening this panel forever.
+            panelMisses += 1;
+            if (panelMisses >= 2) {
+              panelDeadUntil = now + 600000;
+              panelMisses = 0;
+              rootNoPanelSince = 0;
+            }
+          }
           weOpened = null;
         }
         return false;
@@ -1863,9 +2074,11 @@ enum AutoApproveScript {
       // own Review bar, then (hidden only) the Approvals panel,
       // then (hidden root only) the last-chat fallback. All share
       // the 15s opener cooldown, so they never double-open.
+      try { if (maybeRefreshHidden(now)) return false; } catch (_) {}
       try { if (maybeOpenReviewBar(now)) return false; } catch (_) {}
       try { if (maybeOpenApprovalsPanel(now)) return false; } catch (_) {}
-      try { maybeOpenLastChat(now); } catch (_) {}
+      try { if (maybeOpenLastChat(now)) return false; } catch (_) {}
+      try { maybeReturnToRoot(now); } catch (_) {}
       return false;
     };
     setInterval(() => { try { if (window.__museAutoApprove === true) window.__museScanAutoApprove(); } catch (_) {} }, 1400);

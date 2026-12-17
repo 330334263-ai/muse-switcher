@@ -674,6 +674,15 @@ enum MuseScripts {
         // danger, form, "Always allow" only, ...) is fingerprinted
         // and its Review/panel entry is not reopened for 5 minutes,
         // so a manual card is never toggled open/closed in a loop.
+        // A row inside the open Approvals panel is a bare "Review"
+        // button with no "needs review" wording next to it (the
+        // panel title carries that) — inside the panel/sheet, in a
+        // small row with no Allow/Deny pair, that Review is clicked
+        // too; without it the outside-the-chat route dead-ended at
+        // the panel. A background page is also reloaded at most
+        // every 2 minutes when nothing is waiting on it, because a
+        // hidden webview's live updates can be throttled and a new
+        // task then never renders on it at all.
         const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|访问网站|打开网站|访问该网站|允许访问|浏览网页|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b|access\s+(?:this\s+)?(?:website|site|url|page)|visit\s+(?:this\s+)?(?:website|site|url)/i;
         // Clickable labels: one-time allow/approve ONLY, exact match.
         const SINGLE_APPROVE_BTN_RE = /^(?:allow|allow once|allow this time|approve|approve once|允许|允许一次|仅允许一次|本次允许|批准)$/i;
@@ -798,10 +807,29 @@ enum MuseScripts {
           }
           return true;
         };
+        // A detached / occluded background webview can have NO
+        // layout at all (innerWidth 0, every rect 0x0): geometry
+        // then waives instead of vetoing every button — style
+        // visibility is still enforced, and every label/scope/
+        // danger rule still applies.
+        const hasLayout = () => {
+          try { return (window.innerWidth || 0) > 0 && (window.innerHeight || 0) > 0; }
+          catch (_) { return true; }
+        };
         const isClickable = (b) => {
           if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true' || !isNotHidden(b)) return false;
+          if (!hasLayout()) return true;
           const r = b.getBoundingClientRect();
           return r.width >= 20 && r.height >= 14;
+        };
+        // Entry buttons (Review row/bar, Approvals entry) only OPEN
+        // a sheet/panel whose card is then vetted strictly, so
+        // their geometry bar is lower (small sidebar icon buttons).
+        const isEntryClickable = (b) => {
+          if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true' || !isNotHidden(b)) return false;
+          if (!hasLayout()) return true;
+          const r = b.getBoundingClientRect();
+          return r.width >= 8 && r.height >= 8;
         };
         const isMusePage = () => {
           const host = (location.hostname || '').toLowerCase();
@@ -852,7 +880,7 @@ enum MuseScripts {
           for (const box of scopes) {
             if (!isNotHidden(box)) continue;
             const r = box.getBoundingClientRect();
-            if (r.width < 120 || r.height < 40 || !isNotHidden(box)) continue;
+            if (hasLayout() && (r.width < 120 || r.height < 40)) continue;
             const hit = vetApprovalScope(box, 2500);
             if (hit) return hit;
           }
@@ -885,22 +913,43 @@ enum MuseScripts {
         // small bar that says a task needs review, or label itself
         // "A task needs review". Global "Needs review" / Approvals
         // nav entries are the panel entry below, not this bar.
-        const REVIEW_BAR_RE = /\b(?:a task|this task|task|an? (?:approval|request)|approval|request) needs (?:your )?review\b|\btasks need (?:your )?review\b|\b\d+\s+tasks? needs? (?:your )?review\b|\bneeds your review\b|需要审核|待审核/i;
+        const REVIEW_BAR_RE = /\b(?:a task|this task|task|an? (?:approval|request)|approval|request) needs (?:your )?review\b|\btasks need (?:your )?review\b|\b\d+\s+tasks? needs? (?:your )?review\b|\bneeds your review\b|\bwaiting for (?:your )?(?:review|approval|confirmation)\b|\bawaiting (?:your )?(?:review|approval)\b|\bpending (?:approval|review)\b|需要审核|待审核|等待确认|待确认/i;
+        const isInSheetScope = (el) => {
+          let node = el;
+          for (let depth = 0; depth < 8 && node && node !== document.body; depth++) {
+            const role = node.getAttribute ? (node.getAttribute('role') || '') : '';
+            const cls = (node.className && typeof node.className === 'string') ? node.className : '';
+            if (role === 'dialog' || role === 'alertdialog'
+                || (node.getAttribute && node.getAttribute('aria-modal') === 'true')
+                || /sheet|drawer|approval|permission|panel/i.test(cls)) return true;
+            node = node.parentElement;
+          }
+          return false;
+        };
         const REVIEW_BAR_LABEL_RE = /^(?:a task|this task|task) needs (?:your )?review(?:\s*\(?\d+\)?)?$/i;
         const entryLabelsOf = (el) => [el.getAttribute('aria-label') || '', el.getAttribute('title') || '', getLbl(el)]
           .map((s) => (s + '').replace(/\s+/g, ' ').trim()).filter(Boolean);
         const findReviewEntry = () => {
           if (!isMusePage()) return null;
-          const btns = Array.from(document.querySelectorAll('button, [role="button"]')).filter(isClickable);
+          const btns = Array.from(document.querySelectorAll('button, [role="button"]')).filter(isEntryClickable);
           for (const b of btns) {
             const labels = entryLabelsOf(b);
             if (labels.some((l) => REVIEW_BAR_LABEL_RE.test(l))) return b;
-            if (!labels.some((l) => /^review$/i.test(l))) continue;
+            if (!labels.some((l) => /^review(?:\s*\(?\d+\)?)?$/i.test(l))) continue;
             let parent = b.parentElement;
-            for (let depth = 0; depth < 4 && parent && parent !== document.body; depth++) {
+            for (let depth = 0; depth < 6 && parent && parent !== document.body; depth++) {
               const txt = (parent.innerText || parent.textContent || '').trim();
-              if (txt.length > 400) break;
+              if (txt.length > 600) break;
               if (REVIEW_BAR_RE.test(txt)) return b;
+              // Approvals-panel / sheet row: bare Review, small row,
+              // no Allow/Deny pair (that would be the card itself).
+              if (isInSheetScope(parent)) {
+                const inner = Array.from(parent.querySelectorAll('button, [role="button"]'))
+                  .filter(isEntryClickable);
+                const hasPair = inner.some((x) => SINGLE_APPROVE_BTN_RE.test(getLbl(x))
+                    || REJECT_BTN_RE.test(getLbl(x)));
+                if (!hasPair) return b;
+              }
               parent = parent.parentElement;
             }
           }
@@ -910,10 +959,10 @@ enum MuseScripts {
         // root page and in the sidebar outside any chat. Exact-ish
         // labels only (optional count badge), so "Approval settings"
         // and friends never match.
-        const PANEL_ENTRY_LABEL_RE = /^(?:open\s+)?(?:(?:pending\s+)?approvals?(?:\s*(?:requests?|queue|panel))?|needs review|review approvals?|approval requests?|pending approval requests?)(?:\s*\(?\d+\)?|\s*[,·-]?\s*\d+\s+pending(?:\s+approvals?)?)?$/i;
+        const PANEL_ENTRY_LABEL_RE = /^(?:open\s+)?(?:(?:pending\s+)?approvals?(?:\s*(?:requests?|queue|panel))?|needs (?:your )?review|waiting for review|pending review|review approvals?|approval requests?|pending approval requests?)(?:\s*\(?\d+\)?|\s*[,·-]?\s*\d+\s+pending(?:\s+approvals?)?)?$/i;
         const findApprovalsEntry = () => {
           if (!isMusePage()) return null;
-          const els = Array.from(document.querySelectorAll('button, a, [role="button"], [role="tab"], [role="menuitem"]')).filter(isClickable);
+          const els = Array.from(document.querySelectorAll('button, a, [role="button"], [role="tab"], [role="menuitem"]')).filter(isEntryClickable);
           return els.find((el) => {
             const labels = entryLabelsOf(el);
             if (labels.some((l) => l.length <= 40 && PANEL_ENTRY_LABEL_RE.test(l))) return true;
@@ -1065,6 +1114,8 @@ enum MuseScripts {
         let manualReviewBtn = null;
         let noEntrySince = 0;
         let lastRootReturnAt = 0;
+        let backgroundSince = 0;
+        let lastBackgroundRefreshAt = 0;
         const MANUAL_SUPPRESS_MS = 300000;
         const clearManual = () => {
           manualFingerprint = ''; manualSuppressUntil = 0;
@@ -1095,10 +1146,38 @@ enum MuseScripts {
           location.href = 'https://muse.ai/';
           return false;
         };
+        // Stale background page reload, at most every 2 minutes and
+        // only after 2+ minutes continuously in the background,
+        // with nothing waiting on it (no card/bar/manual sheet/
+        // draft, not working, no group job). The visible page is
+        // never reloaded; sessionStorage stops a reload loop.
+        const maybeRefreshBackground = (now) => {
+          if (window.__museAutoApproveBackground !== true) { backgroundSince = 0; return false; }
+          if (!backgroundSince) { backgroundSince = now; return false; }
+          if (now - backgroundSince < 120000) return false;
+          try {
+            const stored = Number(sessionStorage.getItem('museAaBgRefreshAt')) || 0;
+            if (stored > lastBackgroundRefreshAt) lastBackgroundRefreshAt = stored;
+          } catch (_) {}
+          if (now - lastBackgroundRefreshAt < 120000) return false;
+          if (manualSuppressUntil > now) return false;
+          try {
+            if (typeof window.__museIsWorking === 'function' && window.__museIsWorking()) return false;
+            if (window.__museGroupJobs && Object.keys(window.__museGroupJobs).length) return false;
+          } catch (_) {}
+          if (findReviewEntry() || manualApprovalFingerprint()) return false;
+          const fields = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]'));
+          if (fields.some((f) => ((f.value || f.innerText || f.textContent || '') + '').trim())) return false;
+          lastBackgroundRefreshAt = now;
+          try { sessionStorage.setItem('museAaBgRefreshAt', String(now)); } catch (_) {}
+          location.reload();
+          return true;
+        };
         window.__museScanAutoApprove = () => {
           const mode = autoApproveMode();
           if (mode === 'off') return false;
           const now = Date.now();
+          if (window.__museAutoApproveBackground !== true) backgroundSince = 0;
           const btn = findApprovalTarget();
           if (!btn) {
             // A card is already showing but stays manual: record its
@@ -1146,6 +1225,7 @@ enum MuseScripts {
             }
             if (window.__museAutoApproveBackground !== true) { noEntrySince = 0; return false; }
             if (manualSuppressUntil > now) return false;
+            if (maybeRefreshBackground(now)) return false;
             const panelEntry = findApprovalsEntry();
             if (panelEntry) {
               noEntrySince = 0;

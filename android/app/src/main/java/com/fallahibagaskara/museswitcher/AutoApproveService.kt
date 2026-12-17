@@ -69,11 +69,24 @@ class AutoApproveService : Service() {
 
         fun saveLastUrl(context: Context, accountId: String, url: String?) {
             if (url.isNullOrEmpty() || !url.startsWith("https://")) return
-            val host = try { android.net.Uri.parse(url).host ?: "" } catch (e: Exception) { "" }
+            val uri = try { android.net.Uri.parse(url) } catch (e: Exception) { return }
+            val host = uri.host ?: ""
             if (host != "muse.ai" && !host.endsWith(".muse.ai")) return
+            // Chat pages only: the foreground tick used to save
+            // whatever page was on screen, so leaving a chat for
+            // root/Settings overwrote the last-chat URL with a
+            // page that has no Review bar — the fallback then
+            // navigated nowhere useful.
+            val path = uri.path ?: ""
+            if (!path.startsWith("/chat/") && !path.startsWith("/c/")
+                && !path.startsWith("/thread/")) return
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putString(lastUrlKey(accountId), url).apply()
         }
+
+        fun lastUrl(context: Context, accountId: String): String =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(lastUrlKey(accountId), null) ?: ""
 
         fun start(context: Context) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -246,8 +259,7 @@ class AutoApproveService : Service() {
                         view.onResume()
                         view.resumeTimers()
                         val full = store.account(id)?.autoApproveFull ?: false
-                        val lastChat = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                            .getString(lastUrlKey(id), null) ?: ""
+                        val lastChat = lastUrl(this@AutoApproveService, id)
                         view.evaluateJavascript(
                             "window.__museAutoApprove = true;" +
                             "window.__museAutoApproveFull = $full;" +

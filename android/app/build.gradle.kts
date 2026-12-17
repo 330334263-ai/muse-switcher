@@ -38,8 +38,8 @@ android {
         applicationId = "com.fallahibagaskara.museswitcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 44
-        versionName = "1.8.3"
+        versionCode = 45
+        versionName = "1.8.4"
     }
 
     signingConfigs {

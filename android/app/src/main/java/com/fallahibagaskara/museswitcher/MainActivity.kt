@@ -1,5 +1,6 @@
 package com.fallahibagaskara.museswitcher
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
@@ -14,6 +15,7 @@ import android.net.Uri
 import android.Manifest
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -21,6 +23,9 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.animation.DecelerateInterpolator
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -34,6 +39,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -48,9 +54,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Single-activity app: dashboard, account WebViews, account management,
@@ -71,7 +79,12 @@ class MainActivity : Activity() {
     private lateinit var uiLayer: FrameLayout
 
     private sealed class Screen {
+        /** Bottom tabs: Akun / Monitor / + / Sesi / Pengaturan.
+         *  Dashboard = Akun tab, Groups = Sesi tab. */
         object Dashboard : Screen()
+        object Monitor : Screen()
+        object Settings : Screen()
+        data class AccountDetail(val id: String) : Screen()
         object AddAccount : Screen()
         object Manage : Screen()
         object Tutorial : Screen()
@@ -97,6 +110,14 @@ class MainActivity : Activity() {
     private var chipGroupId: String? = null
 
     private var pendingExport: String? = null
+    private var pendingExportName: String = "muse-switcher-cookies.json"
+    private var pendingExportMime: String = "application/json"
+    private var rootView: FrameLayout? = null
+    /** Where Manage / Proxy return to (Settings, Akun, or Detail). */
+    private var manageReturn: Screen = Screen.Settings
+    private var proxyReturn: Screen = Screen.Manage
+    /** Akun chip filter: false = Semua, true = Aktif (logged in). */
+    private var accountFilterActiveOnly: Boolean = false
     /** Where the proxy tutorial returns to (proxy form or add-account). */
     private var proxyTutorialReturn: Screen = Screen.Manage
     private var webFileCallback: ValueCallback<Array<Uri>>? = null
@@ -219,7 +240,9 @@ class MainActivity : Activity() {
         uiLayer = FrameLayout(this)
         popupLayer = FrameLayout(this).apply { visibility = View.GONE }
         val root = FrameLayout(this)
+        rootView = root
         root.setBackgroundColor(ui.bg)
+        applyAppearanceToWindow()
         root.addView(webLayer, FrameLayout.LayoutParams(ui.match, ui.match))
         root.addView(uiLayer, FrameLayout.LayoutParams(ui.match, ui.match))
         root.addView(popupLayer, FrameLayout.LayoutParams(ui.match, ui.match))
@@ -299,11 +322,26 @@ class MainActivity : Activity() {
         // landscape-sized card never sits clipped in portrait (or
         // vice versa). Other screens (forms, WebViews) are untouched;
         // the account search query survives in its field.
-        if (mainReady && screen == Screen.Dashboard &&
+        if (!mainReady) return
+        // System light/dark flipped while open (uiMode is handled,
+        // not recreated): rebuild the palette when following system.
+        if (Appearance.mode == "system" && ui.dark != Appearance.isDark(this)) {
+            ui = Ui(this)
+            rootView?.setBackgroundColor(ui.bg)
+            applyAppearanceToWindow()
+            // Form screens keep their typed input; the new palette
+            // applies on the next screen build instead.
+            if (screen !is Screen.Account && screen !is Screen.Thread &&
+                screen != Screen.AddAccount && screen !is Screen.Proxy &&
+                screen !is Screen.GroupSettings
+            ) show(screen)
+            return
+        }
+        if ((screen == Screen.Dashboard || screen == Screen.Monitor) &&
             newConfig.screenWidthDp > 0 &&
             newConfig.screenWidthDp != dashboardWidthDp
         ) {
-            show(Screen.Dashboard)
+            show(screen)
         }
     }
 
@@ -326,6 +364,9 @@ class MainActivity : Activity() {
         if (popupId != null) { webViews.closePopup(popupId); return }
         when (val s = screen) {
             Screen.Dashboard -> super.onBackPressed()
+            Screen.Monitor, Screen.Groups, Screen.Settings -> show(Screen.Dashboard)
+            is Screen.AccountDetail -> show(Screen.Dashboard)
+            Screen.Manage -> show(manageReturn)
             is Screen.Account -> {
                 val view = webViews.existing(s.id)
                 if (view != null && view.canGoBack()) view.goBack() else show(Screen.Dashboard)
@@ -334,7 +375,7 @@ class MainActivity : Activity() {
             is Screen.GroupSettings ->
                 if (s.groupId != null) show(Screen.Thread(s.groupId)) else show(Screen.Groups)
             Screen.Tutorial -> show(Screen.AddAccount)
-            is Screen.Proxy -> show(Screen.Manage)
+            is Screen.Proxy -> show(proxyReturn)
             Screen.ProxyTutorial -> show(proxyTutorialReturn)
             else -> show(Screen.Dashboard)
         }
@@ -415,8 +456,11 @@ class MainActivity : Activity() {
         threadChips = null; threadActions = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         uiLayer.removeAllViews()
-        val view = when (s) {
+        val content = when (s) {
             Screen.Dashboard -> dashboardScreen()
+            Screen.Monitor -> monitorScreen()
+            Screen.Settings -> settingsScreen()
+            is Screen.AccountDetail -> accountDetailScreen(s.id)
             Screen.AddAccount -> addAccountScreen()
             Screen.Manage -> manageScreen()
             Screen.Tutorial -> tutorialScreen()
@@ -427,6 +471,20 @@ class MainActivity : Activity() {
             is Screen.Thread -> threadScreen(s.groupId)
             is Screen.GroupSettings -> groupSettingsScreen(s.groupId)
         }
+        // The four tab roots get the bottom tab bar (Akun · Monitor ·
+        // + · Sesi · Pengaturan); pushed screens (account WebView,
+        // thread, forms) stay full-screen like before.
+        val view = if (s == Screen.Dashboard || s == Screen.Monitor ||
+            s == Screen.Groups || s == Screen.Settings
+        ) {
+            val shell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(ui.bg)
+            }
+            shell.addView(content, LinearLayout.LayoutParams(ui.match, 0, 1f))
+            shell.addView(bottomTabBar(s), LinearLayout.LayoutParams(ui.match, ui.wrap))
+            shell
+        } else content
         uiLayer.addView(view, FrameLayout.LayoutParams(ui.match, ui.match))
         refreshAutoApproveWatch()
         syncWebLayer()
@@ -509,7 +567,8 @@ class MainActivity : Activity() {
     private fun refreshSoft() {
         when (val s = screen) {
             is Screen.Thread -> updateThread(s.groupId)
-            Screen.Dashboard -> if (!engine.isRunning) show(Screen.Dashboard)
+            Screen.Dashboard, Screen.Monitor ->
+                if (!engine.isRunning) show(screen)
             else -> { }
         }
         if (engine.isRunning) {
@@ -609,15 +668,20 @@ class MainActivity : Activity() {
         val snap = store.quota[acc.id]
         val col = ui.column()
         if (snap == null) {
-            // iOS quotaSection, unchecked: tinted box, "Open to check quota · last opened …".
-            val box = ui.row()
-            box.background = ui.rounded(ui.line, 12)
-            box.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
-            box.addView(ui.mutedLabel("◉", 15f))
+            // Unchecked: still two rows (Free plan + Additional
+            // tokens), honestly marked not checked yet.
+            for (label in listOf("Free plan", "Additional tokens")) {
+                val r = ui.row()
+                r.addView(ui.label(label, 15f, ui.text, true), ui.lp(0, weight = 1f))
+                r.addView(ui.label("—", 15f, ui.muted, true, translate = false))
+                col.addView(r)
+                col.addView(ui.spacer(6))
+                col.addView(ui.quotaBar(0))
+                col.addView(ui.spacer(12))
+            }
             val text = if (webViews.quota.isRefreshing(acc.id)) "Checking quota…"
             else "Open to check quota" + (acc.lastOpenedAt?.let { " · last opened " + ui.relativeTime(it) } ?: "")
-            box.addView(ui.mutedLabel(text, 15f), ui.lp(0, weight = 1f, start = 8))
-            col.addView(box)
+            col.addView(ui.mutedLabel(text, 13f))
             return col
         }
         // One QuotaMeter per row, like iOS Theme.QuotaMeter: label + "% left"
@@ -646,7 +710,16 @@ class MainActivity : Activity() {
             col.addView(ui.spacer(12))
         }
         addRow(snap.planLabel, snap.planValue, snap.planSubtext, snap.planRemainingPercent)
-        addRow(snap.extraLabel, snap.extraValue, snap.extraSubtext, snap.extraRemainingPercent)
+        // Second row always present, even when the page gave no
+        // additional-token reading for this account.
+        if (snap.extraLabel == null && snap.extraValue == null &&
+            snap.extraRemainingPercent == null
+        ) {
+            addRow("Additional tokens", "—", L10n.tr("Not checked yet"), null)
+        } else {
+            addRow(snap.extraLabel ?: "Additional tokens", snap.extraValue,
+                snap.extraSubtext, snap.extraRemainingPercent)
+        }
         col.addView(ui.mutedLabel(
             "◷ " + (if (webViews.quota.isRefreshing(acc.id)) "Refreshing… · " else "") +
                 "Checked " + ui.relativeTime(snap.checkedAt), 12f
@@ -654,56 +727,192 @@ class MainActivity : Activity() {
         return col
     }
 
+    // ---- Bottom tab bar: Akun · Monitor · + · Sesi · Pengaturan ----
+
+    private fun bottomTabBar(current: Screen): View {
+        val wrap = ui.column()
+        wrap.addView(ui.hairline(ui.line))
+        val bar = ui.row()
+        bar.setBackgroundColor(ui.card)
+        bar.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(8))
+        fun tab(glyph: String, label: String, target: Screen) {
+            val selected = current == target
+            val item = ui.column()
+            item.gravity = Gravity.CENTER_HORIZONTAL
+            val icon = ui.label(glyph, 20f, if (selected) ui.accent else ui.muted, true)
+            icon.gravity = Gravity.CENTER
+            val text = ui.label(label, 11f, if (selected) ui.accent else ui.muted, selected)
+            text.gravity = Gravity.CENTER
+            item.addView(icon)
+            item.addView(text)
+            item.isClickable = true
+            item.contentDescription = L10n.tr(label)
+            item.setOnClickListener { if (current != target) show(target) }
+            bar.addView(item, ui.lp(0, weight = 1f))
+        }
+        tab("⌂", "Accounts", Screen.Dashboard)
+        tab("≋", "Monitor", Screen.Monitor)
+        // Centre + : add account (login / import cookies / import
+        // backup / optional proxy / tutorial — the existing screen).
+        val plusWrap = ui.column()
+        plusWrap.gravity = Gravity.CENTER_HORIZONTAL
+        val plus = TextView(this).apply {
+            text = "+"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = 26f
+            typeface = android.graphics.Typeface.create(
+                android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(ui.accent)
+            }
+            layoutParams = LinearLayout.LayoutParams(ui.dp(52), ui.dp(52))
+            isClickable = true
+            contentDescription = L10n.tr("Add account")
+            setOnClickListener { show(Screen.AddAccount) }
+        }
+        plusWrap.addView(plus)
+        bar.addView(plusWrap, ui.lp(0, weight = 1f))
+        tab("▦", "Sessions", Screen.Groups)
+        tab("⚙", "Settings", Screen.Settings)
+        wrap.addView(bar)
+        return wrap
+    }
+
+    /** Status/navigation bars follow the chosen appearance. */
+    private fun applyAppearanceToWindow() {
+        window.statusBarColor = ui.bg
+        window.navigationBarColor = ui.bg
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = if (ui.dark) 0
+            else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+    }
+
+    private fun setAppearance(mode: String) {
+        if (Appearance.mode == mode) return
+        Appearance.setMode(this, mode)
+        // Fresh palette, same screen: applies immediately, saved in
+        // prefs, account WebViews behind the UI untouched.
+        ui = Ui(this)
+        rootView?.setBackgroundColor(ui.bg)
+        applyAppearanceToWindow()
+        show(Screen.Settings)
+    }
+
+    // ---- Quota two-row renderers (Free plan + Additional tokens,
+    // always separate, never merged into one number) ----
+
+    /** White/dark-on-account-colour quota rows for the big card. */
+    private fun quotaRowsOnColor(acc: MuseAccount, darkText: Boolean): View {
+        val snap = store.quota[acc.id]
+        val col = ui.column()
+        val main = if (darkText) Color.parseColor("#16181F") else Color.WHITE
+        val sub = if (darkText) Color.parseColor("#454A5E")
+            else Color.argb(217, 255, 255, 255)
+        fun addRow(label: String, labelIsUserText: Boolean, value: String?,
+                   subtext: String?, remaining: Int?) {
+            val r = ui.row()
+            r.addView(ui.label(label, 15f, main, true, translate = !labelIsUserText),
+                ui.lp(0, weight = 1f))
+            val right = when {
+                remaining != null -> "$remaining% left"
+                !value.isNullOrEmpty() -> value
+                else -> "—"
+            }
+            r.addView(ui.label(right, 15f, main, true, translate = remaining == null))
+            col.addView(r)
+            col.addView(ui.spacer(6))
+            col.addView(if (darkText) ui.quotaBar(remaining ?: 0)
+                else ui.quotaBarOnColor(remaining ?: 0))
+            val detail = listOfNotNull(
+                if (remaining != null) value?.takeIf { it.isNotBlank() } else null,
+                subtext?.takeIf { it.isNotBlank() }
+            ).joinToString(" · ")
+            // Detail line always present (blank placeholder) so
+            // the row is exactly as tall before quota loads.
+            col.addView(ui.spacer(5))
+            col.addView(ui.label(detail.ifEmpty { " " }, 12f, sub,
+                translate = false).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            col.addView(ui.spacer(12))
+        }
+        addRow(snap?.planLabel ?: "Free plan", snap != null, snap?.planValue,
+            snap?.planSubtext ?: if (snap == null) L10n.tr("Not checked yet") else null,
+            snap?.planRemainingPercent)
+        addRow(snap?.extraLabel ?: "Additional tokens", snap?.extraLabel != null,
+            snap?.extraValue,
+            snap?.extraSubtext ?: if (snap?.extraLabel == null) L10n.tr("Not checked yet") else null,
+            snap?.extraRemainingPercent)
+        return col
+    }
+
+    /** Compact two-quota text for the Semua Kartu grid cell. */
+    private fun quotaCompact(acc: MuseAccount): View {
+        val snap = store.quota[acc.id]
+        val col = ui.column()
+        col.gravity = Gravity.CENTER_HORIZONTAL
+        fun line(s: String, bold: Boolean = false, userText: Boolean = true) {
+            val t = ui.label(s, 11f, if (bold) ui.text else ui.muted, bold,
+                translate = !userText)
+            t.gravity = Gravity.CENTER
+            t.maxLines = 1
+            t.ellipsize = android.text.TextUtils.TruncateAt.END
+            col.addView(t)
+        }
+        val planLabel = snap?.planLabel ?: "Free plan"
+        val planRem = snap?.planRemainingPercent
+        line(if (planRem != null) "$planLabel $planRem% left" else "$planLabel —",
+            userText = snap != null)
+        val extraLabel = snap?.extraLabel ?: "Additional tokens"
+        line(extraLabel, userText = snap?.extraLabel != null)
+        val extraRem = snap?.extraRemainingPercent
+        val extraValue = snap?.extraValue?.takeIf { it.isNotBlank() }
+        line(when {
+            extraRem != null && extraValue != null -> "$extraRem% left · $extraValue"
+            extraRem != null -> "$extraRem% left"
+            extraValue != null -> extraValue
+            else -> "—"
+        }, bold = true)
+        return col
+    }
+
+    // ---- Tab Akun ----
+
     private fun dashboardScreen(): View {
         val col = ui.column()
-        // iOS navigation title + "+" toolbar button.
-        val titleRow = ui.row()
-        titleRow.addView(ui.title("Muse Switcher", 27f), ui.lp(0, weight = 1f))
-        titleRow.addView(ui.button("+", primary = true) { show(Screen.AddAccount) }, ui.lp(ui.wrap))
-        col.addView(titleRow)
+        val n = store.accounts.size
+        val loggedIn = store.accounts.count { it.cookies.isNotEmpty() }
+
+        // Header: logo, Online · n akun, refresh. (Add account is the centre + tab.)
+        val head = ui.row()
+        // Same brand mark as the Mac/Windows app icon
+        // (icons/icon512.png in the repo), not a generic tile.
+        // getIdentifier keeps the no-R.* rule of this codebase.
+        val brandLogo = ImageView(this).apply {
+            val resId = resources.getIdentifier(
+                "brand_logo", "drawable", packageName)
+            if (resId != 0) setImageResource(resId)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(ui.dp(48), ui.dp(48))
+            contentDescription = "Muse Switcher"
+        }
+        head.addView(brandLogo)
+        val headCol = ui.column()
+        headCol.addView(ui.title("Muse Switcher", 22f))
+        headCol.addView(ui.mutedLabel("Online · $n account(s)", 13f))
+        head.addView(headCol, ui.lp(0, weight = 1f, start = 12))
+        val refreshing = store.accounts.any { webViews.quota.isRefreshing(it.id) }
+        val refreshBtn = ui.button(if (refreshing) "…" else "↻") { refreshLiveQuota() }
+        if (refreshing) { refreshBtn.isEnabled = false; refreshBtn.alpha = 0.6f }
+        head.addView(refreshBtn, ui.lp(ui.wrap, end = 8))
+        col.addView(head)
         col.addView(ui.spacer(16))
 
-        // Update banner: only when a strictly newer release is known
-        // and that version was not dismissed with Later. With 1.7.6
-        // installed and v1.7.5 the latest release, updateInfo is null
-        // and nothing is drawn here.
-        updateInfo?.let { info ->
-            col.addView(updateBanner(info))
-            col.addView(ui.spacer(16))
-        }
-
-        // Fixed dashboard order: summary, Check for updates, Group
-        // Chats, search, swipeable account cards, Backup, then
-        // Auto-approve. Feature sections are static full-width cards;
-        // only account cards swipe sideways. Their inners are created
-        // here and populated below, then attached in display order.
-        // Account cards are narrower than the window (page padding
-        // 18dp a side), so one shows in full and the next peeks in.
-        val configWidthDp = resources.configuration.screenWidthDp
-        dashboardWidthDp = configWidthDp
-        val screenDp = if (configWidthDp > 0) configWidthDp.toFloat()
-        else resources.displayMetrics.widthPixels /
-            resources.displayMetrics.density
-        val carouselCardWidth = ui.dp(
-            minOf(340f, (screenDp - 72f).coerceAtLeast(220f)).toInt())
-        val autoApproveInner = ui.column()
-        val groupChatsInner = ui.column()
-        val backupInner = ui.column()
-
-        // ---- Group Chats card (iOS DashboardView.groupChatsCard) ----
-        // Static full-width card under Check for updates.
-        groupChatsInner.addView(ui.label("Group Chats", 17f, ui.text, true))
-        groupChatsInner.addView(ui.spacer(12))
-        val gcRow = ui.row()
-        gcRow.addView(ui.gradientTile("👥", 52, 22f))
-        gcRow.addView(
-            ui.mutedLabel("Your groups, with @mentions, roles, review and A2A relay.", 15f),
-            ui.lp(0, weight = 1f, start = 14))
-        gcRow.addView(ui.label("›", 22f, ui.muted))
-        groupChatsInner.addView(gcRow)
-
         if (store.accounts.isEmpty()) {
-            // iOS emptyState.
             val empty = ui.column()
             empty.gravity = Gravity.CENTER_HORIZONTAL
             empty.addView(ui.gradientTile("👥", 84, 34f, 42))
@@ -716,214 +925,629 @@ class MainActivity : Activity() {
             desc.gravity = Gravity.CENTER
             empty.addView(desc)
             empty.addView(ui.spacer(16))
-            empty.addView(ui.button("+ Add account", primary = true) { show(Screen.AddAccount) }, ui.lp(ui.match))
+            empty.addView(ui.button("+ Add account", primary = true) {
+                show(Screen.AddAccount)
+            }, ui.lp(ui.match))
             empty.addView(ui.spacer(8))
             empty.addView(ui.textButton("Import a backup instead") { pickImportFile() })
             col.addView(ui.cardView(empty))
-            col.addView(ui.spacer(24))
-        } else {
-            // ---- Summary card (iOS DashboardView.summaryCard) ----
-            val n = store.accounts.size
-            val heroInner = ui.column()
-            val headRow = ui.row()
-            val headCol = ui.column()
-            headCol.addView(ui.whiteLabel(if (n == 1) "1 account" else "$n accounts", 20f, bold = true))
-            headCol.addView(ui.spacer(2))
-            val loggedIn = store.accounts.count { it.cookies.isNotEmpty() }
-            val checked = store.accounts.count { store.quota[it.id] != null }
-            headCol.addView(ui.whiteLabel("$loggedIn logged in · $checked quota checked", 15f, alpha = 217))
-            headRow.addView(headCol, ui.lp(0, weight = 1f))
-            if (webViews.liveIds().isNotEmpty()) {
-                val refreshing = store.accounts.any { webViews.quota.isRefreshing(it.id) }
-                val pill = ui.ghostPillButton(if (refreshing) "↻ Refreshing…" else "↻ Quota") { refreshLiveQuota() }
-                if (refreshing) { pill.isEnabled = false; pill.alpha = 0.6f }
-                headRow.addView(pill)
-            }
-            heroInner.addView(headRow)
-            heroInner.addView(ui.spacer(14))
-            heroInner.addView(ui.dividerWhite())
-            heroInner.addView(ui.spacer(14))
-            val best = store.accounts.mapNotNull { acc ->
-                store.quota[acc.id]?.planRemainingPercent?.let { acc to it }
-            }.maxByOrNull { it.second }
-            if (best != null) {
-                val r = ui.row()
-                r.addView(ui.ghostCircle("⚡", 36, 16f))
-                val bestCol = ui.column()
-                bestCol.addView(ui.whiteLabel("Most quota left", 12f, alpha = 217, bold = true))
-                bestCol.addView(ui.spacer(1))
-                bestCol.addView(ui.whiteLabel("${best.first.name} — ${best.second}% left", 17f, bold = true))
-                r.addView(bestCol, ui.lp(0, weight = 1f, start = 12))
-                r.addView(ui.whitePillButton("Open") { show(Screen.Account(best.first.id)) })
-                heroInner.addView(r)
-            } else {
-                val r = ui.row()
-                r.addView(ui.whiteLabel("◉", 15f, alpha = 230))
-                r.addView(ui.whiteLabel(
-                    "Open an account and its quota will show up here.", 15f, alpha = 230),
-                    ui.lp(0, weight = 1f, start = 8))
-                heroInner.addView(r)
-            }
-            col.addView(ui.heroCard(heroInner))
-            col.addView(ui.spacer(24))
+            val page = ui.column(col)
+            page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(24))
+            return ui.scroll(page)
         }
 
-        // Check for updates: static full-width row (the update banner
-        // itself stays at the top when shown).
-        addUpdatesSection(col)
-        col.addView(ui.spacer(24))
-
-        // Group Chats: static full-width card.
-        col.addView(ui.cardView(groupChatsInner) { show(Screen.Groups) })
-        col.addView(ui.spacer(24))
-
-        if (store.accounts.isNotEmpty()) {
-            val n = store.accounts.size
-            // ---- Accounts header (iOS DashboardView.accountsSection) ----
-            val accHead = ui.row()
-            accHead.addView(ui.label("Accounts", 17f, ui.text, true))
-            val accountsCountPill = ui.countPill("$n")
-            accHead.addView(accountsCountPill, ui.lp(ui.wrap, start = 8))
-            // Height must be an explicit 0, never WRAP_CONTENT: spacer() is a
-            // plain View, and a plain View measured AT_MOST takes the whole
-            // spec size (View.getDefaultSize), so lp(0, weight = 1f) — whose
-            // height defaults to WRAP_CONTENT — inflated this row to all the
-            // height left in the viewport whenever the dashboard content was
-            // shorter than the screen (fillViewport remeasure), pushing the
-            // account cards below the fold with no scroll range. With two
-            // accounts the content exceeded the viewport, no remeasure
-            // happened, and the cards appeared — the reported bug.
-            accHead.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
-            accHead.addView(ui.textButton("Manage") { manageSelected.clear(); show(Screen.Manage) })
-            col.addView(accHead)
-            col.addView(ui.spacer(12))
-
-            // Account cards swipe sideways: one card in full, the
-            // next peeking in. Search (above
-            // the row) filters them by name or email, case-insensitive,
-            // in place — visibility toggles only, no dashboard rebuild,
-            // so focus and keyboard stay put. Display only: account
-            // data and order are untouched, Manage/reorder unchanged.
-            val accountsRow = ui.row()
-            accountsRow.gravity = Gravity.TOP
-            accountsRow.clipChildren = false
-            val accountsCarousel = HorizontalScrollView(this).apply {
-                isHorizontalScrollBarEnabled = false
-                clipToPadding = false
-                clipChildren = false
-                setPadding(0, ui.dp(4), 0, ui.dp(4))
-                addView(accountsRow)
+        // Chips: Semua / Aktif + update chip when a release is known.
+        val chipRow = ui.row()
+        chipRow.addView(ui.chip("All ($n)", !accountFilterActiveOnly) {
+            if (accountFilterActiveOnly) {
+                accountFilterActiveOnly = false; show(Screen.Dashboard)
             }
-            val accountCardViews = mutableListOf<Pair<View, String>>()
-            val noSearchResults = ui.mutedLabel("", 14f)
-            noSearchResults.visibility = View.GONE
-            val noSearchSpacer = ui.spacer(12)
-            noSearchSpacer.visibility = View.GONE
-            fun applyAccountSearch() {
-                val query = accountSearchQuery.trim().lowercase()
-                var shown = 0
-                for ((card, haystack) in accountCardViews) {
-                    val match = query.isEmpty() || haystack.contains(query)
-                    card.visibility = if (match) View.VISIBLE else View.GONE
-                    if (match) shown++
-                }
-                accountsCountPill.text = L10n.tr(
-                    if (shown == n) "$n" else "$shown of $n")
-                if (shown == 0 && query.isNotEmpty()) {
-                    noSearchResults.text = L10n.tr(
-                        "No accounts match \"${accountSearchQuery.trim()}\". " +
-                            "Try a different name or email, or clear the search " +
-                            "to see all $n accounts.")
-                    noSearchResults.visibility = View.VISIBLE
-                    noSearchSpacer.visibility = View.VISIBLE
-                } else {
-                    noSearchResults.visibility = View.GONE
-                    noSearchSpacer.visibility = View.GONE
-                }
-                // Back to the first match: a filtered row must never
-                // sit scrolled past its end showing blank space.
-                accountsCarousel.post { accountsCarousel.scrollTo(0, 0) }
+        }, ui.lp(ui.wrap, end = 8))
+        chipRow.addView(ui.chip("Active ($loggedIn)", accountFilterActiveOnly) {
+            if (!accountFilterActiveOnly) {
+                accountFilterActiveOnly = true; show(Screen.Dashboard)
             }
-            val searchRow = ui.row()
-            val searchInput = ui.input("Search accounts by name or email", accountSearchQuery)
-            searchInput.imeOptions = EditorInfo.IME_ACTION_SEARCH
-            searchInput.setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
-                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE)
-                        as InputMethodManager
-                    imm.hideSoftInputFromWindow(searchInput.windowToken, 0)
-                    searchInput.clearFocus()
-                    true
-                } else false
-            }
-            searchInput.addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) {
-                    accountSearchQuery = s?.toString() ?: ""
-                    applyAccountSearch()
+        }, ui.lp(ui.wrap, end = 8))
+        updateInfo?.let { info ->
+            chipRow.addView(ui.chip("Update v${info.version} available", false) {
+                show(Screen.Settings)
+            }, ui.lp(ui.wrap))
+        }
+        col.addView(chipRow)
+        col.addView(ui.spacer(14))
+
+        val visible = store.accounts.filter {
+            !accountFilterActiveOnly || it.cookies.isNotEmpty()
+        }
+        dashboardWidthDp = resources.configuration.screenWidthDp
+
+        // Vertical card deck like the reference: ONE front card with
+        // the top edges of the next two accounts peeking out above
+        // it, swiping UP/DOWN on the card brings the next/previous
+        // account to the front (wrapping). Not a horizontal carousel
+        // and not just a stacked look — the gesture is the
+        // navigation. The deck claims the touch on DOWN
+        // (requestDisallowInterceptTouchEvent) so the page ScrollView
+        // never scrolls under the card; taps on Open / the card and
+        // long-press detail still work because interception only
+        // starts after 16dp of mostly-vertical travel.
+        var deckAccounts = visible
+        var deckIndex = 0
+        var deckAnimating = false
+        val gridCardViews = mutableListOf<Pair<View, String>>()
+        val dotsRow = ui.row()
+        val indicator = ui.mutedLabel("1 / ${visible.size}", 12f, translate = false)
+        var deckOffset = 0f
+        var indicatorShown = -1
+        var indicatorCount = -1
+        fun refreshIndicator() {
+            val shown = if (deckAccounts.isEmpty()) 0
+                else if (deckOffset < -ui.dp(70)) (deckIndex + 1) % deckAccounts.size
+                else if (deckOffset > ui.dp(70))
+                    (deckIndex - 1 + deckAccounts.size) % deckAccounts.size
+                else deckIndex
+            // Called per drag frame: do nothing unless the shown
+            // index actually changed. Rebuilding the dots every
+            // frame was the deck's main jank source.
+            if (shown == indicatorShown &&
+                deckAccounts.size == indicatorCount) return
+            indicatorShown = shown
+            indicatorCount = deckAccounts.size
+            indicator.text = if (deckAccounts.isEmpty()) "0 / 0"
+                else "${shown + 1} / ${deckAccounts.size}"
+            if (dotsRow.childCount != deckAccounts.size) {
+                dotsRow.removeAllViews()
+                deckAccounts.forEach { _ ->
+                    val dot = View(this)
+                    dot.layoutParams = LinearLayout.LayoutParams(
+                        ui.dp(8), ui.dp(8)).apply { marginEnd = ui.dp(6) }
+                    dotsRow.addView(dot)
                 }
+            }
+            for (i in 0 until dotsRow.childCount) {
+                val dot = dotsRow.getChildAt(i)
+                dot.background = ui.rounded(
+                    if (i == shown) ui.accent else ui.line, 4)
+                dot.layoutParams = dot.layoutParams.apply {
+                    width = ui.dp(if (i == shown) 18 else 8)
+                }
+            }
+        }
+
+        fun buildDeckCard(acc: MuseAccount, deckIdx: Int): View {
+            val darkText = ui.isLightColor(acc.colorHex)
+            val inner = ui.column()
+            val top = ui.row()
+            top.gravity = Gravity.TOP
+            val initial = TextView(this).apply {
+                text = acc.name.trim().take(1).uppercase().ifEmpty { "?" }
+                gravity = Gravity.CENTER
+                setTextColor(try { Color.parseColor(acc.colorHex) }
+                    catch (e: Exception) { ui.accent })
+                textSize = 24f
+                typeface = android.graphics.Typeface.create(
+                    android.graphics.Typeface.DEFAULT,
+                    android.graphics.Typeface.BOLD)
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(Color.WHITE)
+                }
+                layoutParams = LinearLayout.LayoutParams(ui.dp(56), ui.dp(56))
+            }
+            top.addView(initial)
+            val names = ui.column()
+            val nameColor = if (darkText) Color.parseColor("#16181F") else Color.WHITE
+            val subColor = if (darkText) Color.parseColor("#454A5E")
+                else Color.argb(217, 255, 255, 255)
+            names.addView(ui.label(acc.name, 20f, nameColor, true,
+                translate = false).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
             })
-            searchRow.addView(searchInput, ui.lp(0, weight = 1f))
-            searchRow.addView(ui.button("✕") {
-                searchInput.setText("")
-            }, ui.lp(ui.wrap, start = 8))
-            col.addView(searchRow)
-            col.addView(ui.spacer(12))
-            col.addView(noSearchResults)
-            col.addView(noSearchSpacer)
-            col.addView(accountsCarousel)
-
-            for (acc in store.accounts) {
-                val inner = ui.column()
-                val r = ui.row()
-                r.addView(ui.avatar(acc.name, acc.colorHex, 52))
-                val names = ui.column()
-                names.addView(ui.label(acc.name, 17f, ui.text, true, translate = false))
-                names.addView(ui.mutedLabel(
-                    acc.email ?: if (acc.cookies.isNotEmpty()) "Logged in" else "Not logged in",
-                    15f, translate = acc.email == null))
-                acc.proxy?.let { proxy ->
-                    names.addView(ui.spacer(4))
-                    names.addView(ui.badge(proxy.badgeText, proxy.enabled),
-                        ui.lp(ui.wrap))
-                }
-                r.addView(names, ui.lp(0, weight = 1f, start = 12))
-                if (webViews.quota.isRefreshing(acc.id)) {
-                    r.addView(ui.mutedLabel("…", 17f))
-                } else {
-                    r.addView(ui.label("›", 22f, ui.muted))
-                }
-                inner.addView(r)
-                if (acc.autoApprove) {
-                    inner.addView(ui.spacer(8))
-                    inner.addView(ui.label(
-                        "🛡 Auto-approve ${acc.autoApproveModeLabel} — tool Allow buttons are clicked automatically",
-                        13f, ui.warn, true))
-                }
-                inner.addView(ui.spacer(14))
-                inner.addView(quotaRows(acc))
-                val accountCard = ui.cardView(inner) { show(Screen.Account(acc.id)) }
-                accountCard.layoutParams = LinearLayout.LayoutParams(
-                    carouselCardWidth, ViewGroup.LayoutParams.MATCH_PARENT
-                ).apply { marginEnd = ui.dp(12) }
-                accountCard.contentDescription = acc.name
-                // Long-press opens the same Manage screen as the
-                // Manage button (rename / reorder / proxy / delete);
-                // a plain tap still opens the account.
-                accountCard.setOnLongClickListener {
-                    manageSelected.clear(); show(Screen.Manage); true
-                }
-                accountsRow.addView(accountCard)
-                accountCardViews.add(Pair(
-                    accountCard,
-                    (acc.name + " " + (acc.email ?: "")).lowercase()))
+            names.addView(ui.label(
+                acc.email ?: if (acc.cookies.isNotEmpty()) "Logged in" else "Not logged in",
+                13f, subColor, translate = acc.email == null).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            top.addView(names, ui.lp(0, weight = 1f, start = 12))
+            val badges = ui.column()
+            badges.gravity = Gravity.END
+            if (acc.autoApprove) {
+                badges.addView(ui.onColorBadge(
+                    if (acc.autoApproveFull) "AUTO-APPROVE FULL" else "AUTO-APPROVE",
+                    Color.parseColor("#16A34A")))
             }
-            applyAccountSearch()
+            if (acc.proxy?.isActive == true) {
+                if (acc.autoApprove) badges.addView(ui.spacer(6))
+                badges.addView(ui.onColorBadge("PROXY",
+                    Color.argb(102, 0, 0, 0)))
+            }
+            top.addView(badges)
+            inner.addView(top)
+            inner.addView(ui.spacer(16))
+            inner.addView(quotaRowsOnColor(acc, darkText))
+            val openRow = ui.row()
+            openRow.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
+            openRow.addView(ui.whitePillButton("↗ Open") {
+                show(Screen.Account(acc.id))
+            }.apply { tag = "deck-open" })
+            inner.addView(openRow)
+            val card = ui.colorCard(inner, acc.colorHex) { show(Screen.Account(acc.id)) }
+            card.contentDescription = acc.name
+            card.setOnLongClickListener { show(Screen.AccountDetail(acc.id)); true }
+            return card
         }
 
-        // ---- Auto-approve audit (populated here, attached last) ----
-        val aaInner = autoApproveInner
+        lateinit var deckContainer: FrameLayout
+        var deckFront: View? = null
+        var deckNext: View? = null
+        var deckNext2: View? = null
+        var deckPrev: View? = null
+        val deckCardHeight = ui.dp(318)
+        var deckAnimator: ValueAnimator? = null
+
+        // One offset drives the whole stack: front follows the
+        // finger 1:1 going up, previous card follows 1:1 coming
+        // from the top going down, behind cards interpolate
+        // scale/offset continuously. No jump on release.
+        fun applyDeckOffset(dy: Float) {
+            deckOffset = dy
+            val h = deckCardHeight
+            val progress = (abs(dy) / (h * 0.6f)).coerceIn(0f, 1f)
+            val up = dy < 0
+            deckNext2?.apply {
+                val sc = if (up) 0.92f + 0.04f * progress else 0.92f - 0.02f * progress
+                scaleX = sc; scaleY = sc
+                translationY = if (up) ui.dp(-20) + ui.dp(10) * progress
+                    else ui.dp(-20) - ui.dp(6) * progress
+                alpha = if (up) 1f else 1f - 0.4f * progress
+            }
+            deckNext?.apply {
+                val sc = if (up) 0.96f + 0.04f * progress else 0.96f - 0.04f * progress
+                scaleX = sc; scaleY = sc
+                translationY = if (up) ui.dp(-10) + ui.dp(10) * progress
+                    else ui.dp(-10) - ui.dp(10) * progress
+            }
+            deckFront?.apply {
+                val sc = if (up) 1f else 1f - 0.04f * progress
+                scaleX = sc; scaleY = sc
+                translationY = if (up) dy else -ui.dp(10) * progress
+            }
+            deckPrev?.apply {
+                visibility = if (dy > 0) View.VISIBLE else View.GONE
+                translationY = dy - h - ui.dp(24)
+            }
+            refreshIndicator()
+        }
+
+        fun showDeck() {
+            deckAnimator?.cancel()
+            deckContainer.removeAllViews()
+            deckFront = null; deckNext = null; deckNext2 = null; deckPrev = null
+            if (deckAccounts.isEmpty()) {
+                deckContainer.visibility = View.GONE
+                deckOffset = 0f
+                refreshIndicator()
+                return
+            }
+            deckContainer.visibility = View.VISIBLE
+            deckIndex = deckIndex.coerceIn(0, deckAccounts.size - 1)
+            val n = deckAccounts.size
+            // Every deck card is exactly deckCardHeight tall from
+            // the first frame (quota placeholder rows included),
+            // so nothing resizes when info loads or cards swap.
+            deckContainer.layoutParams =
+                (deckContainer.layoutParams ?: FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    deckCardHeight + ui.dp(24))).apply {
+                    height = deckCardHeight + ui.dp(24)
+                }
+            fun addCard(idx: Int): View {
+                val card = buildDeckCard(deckAccounts[idx], idx)
+                // Flat: elevation shadows re-render on every
+                // scale/translate frame of the swipe.
+                card.elevation = 0f
+                card.layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    deckCardHeight
+                ).apply { gravity = Gravity.BOTTOM }
+                deckContainer.addView(card)
+                return card
+            }
+            if (n > 2) deckNext2 = addCard((deckIndex + 2) % n)
+            if (n > 1) deckNext = addCard((deckIndex + 1) % n)
+            deckFront = addCard(deckIndex)
+            if (n > 1) deckPrev = addCard((deckIndex - 1 + n) % n)
+            deckPrev?.visibility = View.GONE
+            fun disableTree(v: View) {
+                v.isClickable = false; v.isLongClickable = false
+                if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) disableTree(v.getChildAt(i))
+                }
+            }
+            listOfNotNull(deckNext, deckNext2, deckPrev).forEach { disableTree(it) }
+            deckOffset = 0f
+            indicatorShown = -1
+            applyDeckOffset(0f)
+            refreshIndicator()
+        }
+
+        // After a settle, rotate the existing card views instead
+        // of rebuilding all four: building ~40 TextViews in the
+        // swap frame dropped frames right at the landing. Only
+        // the one card entering the window is built.
+        fun rotateDeck(step: Int) {
+            val n = deckAccounts.size
+            if (n <= 3 || deckFront == null) { showDeck(); return }
+            fun disableTree(v: View) {
+                v.isClickable = false; v.isLongClickable = false
+                if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) disableTree(v.getChildAt(i))
+                }
+            }
+            fun enableTree(v: View, root: Boolean = true) {
+                // Only the card itself and its Open button take
+                // taps; other children must not swallow them.
+                v.isClickable = root || v.tag == "deck-open"
+                v.isLongClickable = root
+                if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) enableTree(v.getChildAt(i), false)
+                }
+            }
+            fun entering(idx: Int): View {
+                val card = buildDeckCard(deckAccounts[idx], idx)
+                card.elevation = 0f
+                card.layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    deckCardHeight
+                ).apply { gravity = Gravity.BOTTOM }
+                deckContainer.addView(card)
+                disableTree(card)
+                return card
+            }
+            if (step > 0) {
+                deckPrev?.let { deckContainer.removeView(it) }
+                deckPrev = deckFront
+                deckFront = deckNext
+                deckNext = deckNext2
+                deckNext2 = entering((deckIndex + 2) % n)
+            } else {
+                deckNext2?.let { deckContainer.removeView(it) }
+                deckNext2 = deckNext
+                deckNext = deckFront
+                deckFront = deckPrev
+                deckPrev = entering((deckIndex - 1 + n) % n)
+            }
+            listOfNotNull(deckNext2, deckNext, deckFront, deckPrev)
+                .forEach { it.bringToFront() }
+            listOfNotNull(deckNext, deckNext2, deckPrev)
+                .forEach { disableTree(it) }
+            deckFront?.let { enableTree(it) }
+            deckPrev?.visibility = View.GONE
+            deckOffset = 0f
+            indicatorShown = -1
+            applyDeckOffset(0f)
+            refreshIndicator()
+        }
+
+        // Animate the drag to completion, then swap the front
+        // account with no animation: the card visible at the end
+        // IS the new front card.
+        fun settleDeck(step: Int) {
+            if (deckAccounts.size <= 1 || deckAnimating) return
+            deckAnimating = true
+            val h = deckCardHeight
+            val target = if (step > 0) -(h + ui.dp(24)).toFloat()
+                else (h + ui.dp(24)).toFloat()
+            deckAnimator = ValueAnimator.ofFloat(deckOffset, target).apply {
+                duration = 280
+                interpolator = DecelerateInterpolator(1.6f)
+                addUpdateListener { applyDeckOffset(it.animatedValue as Float) }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        deckAnimating = false
+                        deckIndex = (deckIndex + step + deckAccounts.size) %
+                            deckAccounts.size
+                        rotateDeck(step)
+                    }
+                })
+                start()
+            }
+        }
+        fun advanceDeck(step: Int) {
+            if (deckOffset == 0f) settleDeck(step)
+        }
+        fun springDeckBack() {
+            deckAnimator = ValueAnimator.ofFloat(deckOffset, 0f).apply {
+                duration = 220
+                interpolator = DecelerateInterpolator(1.6f)
+                addUpdateListener { applyDeckOffset(it.animatedValue as Float) }
+                start()
+            }
+        }
+        deckContainer = object : FrameLayout(this) {
+            private var downX = 0f
+            private var downY = 0f
+            private var claimed = false
+            private var tracker: VelocityTracker? = null
+            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = ev.x; downY = ev.y; claimed = false
+                        tracker?.recycle()
+                        tracker = VelocityTracker.obtain()
+                        tracker?.addMovement(ev)
+                        // Claim before the page ScrollView can move:
+                        // it must never scroll under the deck.
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        tracker?.addMovement(ev)
+                        val dx = ev.x - downX
+                        val dy = ev.y - downY
+                        if (!claimed && abs(dy) > ui.dp(8) && abs(dy) > abs(dx)) {
+                            claimed = true
+                            return true
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                return false
+            }
+            override fun onTouchEvent(ev: MotionEvent): Boolean {
+                tracker?.addMovement(ev)
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> {
+                        if (claimed && !deckAnimating) {
+                            applyDeckOffset(ev.y - downY)
+                        }
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        val dy = ev.y - downY
+                        tracker?.computeCurrentVelocity(1000)
+                        val vy = tracker?.yVelocity ?: 0f
+                        if (claimed && (dy < -ui.dp(70) || vy < -1200f)) {
+                            settleDeck(1)
+                        } else if (claimed && (dy > ui.dp(70) || vy > 1200f)) {
+                            settleDeck(-1)
+                        } else if (claimed) {
+                            springDeckBack()
+                        }
+                        claimed = false
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        if (claimed) springDeckBack()
+                        claimed = false
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                }
+                return true
+            }
+        }
+        deckContainer.clipChildren = true
+        deckContainer.clipToPadding = true
+        showDeck()
+        col.addView(deckContainer)
+        if (visible.isEmpty()) {
+            col.addView(ui.cardView(ui.mutedLabel(
+                "No active accounts yet. Open an account and sign in, or switch to All.", 14f)))
+            col.addView(ui.spacer(8))
+        }
+        col.addView(ui.spacer(8))
+        val indRow = ui.row()
+        indRow.addView(dotsRow, ui.lp(0, weight = 1f))
+        indRow.addView(indicator)
+        // Same navigation as the swipe: down = previous, up = next.
+        indRow.addView(ui.textButton("⌄") { advanceDeck(-1) },
+            ui.lp(ui.wrap, start = 8))
+        indRow.addView(ui.textButton("⌃") { advanceDeck(1) },
+            ui.lp(ui.wrap))
+        col.addView(indRow)
+        col.addView(ui.spacer(14))
+
+        // Search filters big cards + grid in place (focus/keyboard
+        // untouched, same as the old dashboard).
+        val noSearchResults = ui.mutedLabel("", 14f)
+        noSearchResults.visibility = View.GONE
+        val allCardsTitle = ui.label("All cards (${visible.size})", 15f, ui.text, true)
+        fun applyAccountSearch() {
+            val query = accountSearchQuery.trim().lowercase()
+            deckAccounts = visible.filter { acc ->
+                query.isEmpty() ||
+                    (acc.name + " " + (acc.email ?: "")).lowercase().contains(query)
+            }
+            deckIndex = 0
+            showDeck()
+            val shown = deckAccounts.size
+            for ((card, haystack) in gridCardViews) {
+                val match = query.isEmpty() || haystack.contains(query)
+                card.visibility = if (match) View.VISIBLE else View.GONE
+            }
+            allCardsTitle.text = L10n.tr("All cards ($shown)")
+            if (shown == 0 && query.isNotEmpty()) {
+                noSearchResults.text = L10n.tr(
+                    "No accounts match \"${accountSearchQuery.trim()}\". " +
+                        "Try a different name or email, or clear the search " +
+                        "to see all $n accounts.")
+                noSearchResults.visibility = View.VISIBLE
+            } else {
+                noSearchResults.visibility = View.GONE
+            }
+        }
+        val searchRow = ui.row()
+        val searchInput = ui.input("Search accounts…", accountSearchQuery)
+        searchInput.imeOptions = EditorInfo.IME_ACTION_SEARCH
+        searchInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE)
+                    as InputMethodManager
+                imm.hideSoftInputFromWindow(searchInput.windowToken, 0)
+                searchInput.clearFocus()
+                true
+            } else false
+        }
+        searchInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                accountSearchQuery = s?.toString() ?: ""
+                applyAccountSearch()
+            }
+        })
+        searchRow.addView(searchInput, ui.lp(0, weight = 1f))
+        searchRow.addView(ui.button("✕") { searchInput.setText("") },
+            ui.lp(ui.wrap, start = 8))
+        col.addView(searchRow)
+        col.addView(ui.spacer(10))
+        col.addView(noSearchResults)
+        col.addView(ui.spacer(6))
+
+        // Grid Semua Kartu: tap opens, long-press = detail.
+        val gridHead = ui.row()
+        gridHead.addView(allCardsTitle, ui.lp(0, weight = 1f))
+        gridHead.addView(ui.mutedLabel("Tap to open · long-press for details", 11f))
+        col.addView(gridHead)
+        col.addView(ui.spacer(10))
+        var gridRow: LinearLayout? = null
+        visible.forEachIndexed { index, acc ->
+            if (index % 3 == 0) {
+                gridRow = ui.row()
+                gridRow!!.gravity = Gravity.TOP
+                col.addView(gridRow)
+                col.addView(ui.spacer(10))
+            }
+            val cellInner = ui.column()
+            cellInner.gravity = Gravity.CENTER_HORIZONTAL
+            val avatar = ui.avatar(acc.name, acc.colorHex, 36)
+            avatar.layoutParams = LinearLayout.LayoutParams(ui.dp(36), ui.dp(36))
+                .apply { gravity = Gravity.CENTER_HORIZONTAL }
+            cellInner.addView(avatar)
+            val dot = ui.label("●", 8f,
+                if (acc.cookies.isNotEmpty()) Color.parseColor("#22C55E") else ui.muted,
+                translate = false)
+            dot.gravity = Gravity.CENTER
+            cellInner.addView(dot)
+            val name = ui.label(acc.name, 14f, ui.text, true, translate = false)
+            name.gravity = Gravity.CENTER
+            name.maxLines = 1
+            name.ellipsize = android.text.TextUtils.TruncateAt.END
+            cellInner.addView(name)
+            cellInner.addView(ui.spacer(4))
+            cellInner.addView(quotaCompact(acc))
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = ui.rounded(ui.card, 18, ui.line)
+                setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(12))
+                elevation = ui.dp(1).toFloat()
+                addView(cellInner)
+                isClickable = true
+                setOnClickListener { show(Screen.Account(acc.id)) }
+                setOnLongClickListener { show(Screen.AccountDetail(acc.id)); true }
+                contentDescription = acc.name
+            }
+            cell.layoutParams = LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                if (index % 3 != 2) marginEnd = ui.dp(10)
+            }
+            gridRow!!.addView(cell)
+            gridCardViews.add(Pair(cell,
+                (acc.name + " " + (acc.email ?: "")).lowercase()))
+            if (index == visible.size - 1 && index % 3 != 2) {
+                // Pad the last row so cells keep their third width.
+                repeat(2 - index % 3) {
+                    gridRow!!.addView(ui.spacer(0),
+                        LinearLayout.LayoutParams(0, 0, 1f))
+                }
+            }
+        }
+        applyAccountSearch()
+        refreshIndicator()
+
+        val page = ui.column(col)
+        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(24))
+        return ui.scroll(page)
+    }
+
+    // ---- Tab Monitor ----
+
+    private fun monitorScreen(): View {
+        val col = ui.column()
+        val head = ui.row()
+        head.addView(ui.title("Monitor", 24f), ui.lp(0, weight = 1f))
+        val refreshing = store.accounts.any { webViews.quota.isRefreshing(it.id) }
+        val refreshBtn = ui.button(if (refreshing) "…" else "↻") { refreshLiveQuota() }
+        if (refreshing) { refreshBtn.isEnabled = false; refreshBtn.alpha = 0.6f }
+        head.addView(refreshBtn, ui.lp(ui.wrap))
+        col.addView(head)
+        col.addView(ui.spacer(6))
+        col.addView(ui.mutedLabel(
+            "Sorted by Free plan remaining. Additional tokens are shown separately per account, never merged into one number.", 13f))
+        col.addView(ui.spacer(16))
+
+        // Most quota left (old dashboard hero, now Monitor summary).
+        val best = store.accounts.mapNotNull { acc ->
+            store.quota[acc.id]?.planRemainingPercent?.let { acc to it }
+        }.maxByOrNull { it.second }
+        if (best != null) {
+            val heroInner = ui.column()
+            val r = ui.row()
+            r.addView(ui.ghostCircle("⚡", 36, 16f))
+            val bestCol = ui.column()
+            bestCol.addView(ui.whiteLabel("Most quota left", 12f, alpha = 217, bold = true))
+            bestCol.addView(ui.spacer(1))
+            bestCol.addView(ui.whiteLabel(
+                "${best.first.name} — ${best.second}% left", 17f, bold = true))
+            r.addView(bestCol, ui.lp(0, weight = 1f, start = 12))
+            r.addView(ui.whitePillButton("Open") { show(Screen.Account(best.first.id)) })
+            heroInner.addView(r)
+            col.addView(ui.heroCard(heroInner))
+            col.addView(ui.spacer(20))
+        } else if (store.accounts.isNotEmpty()) {
+            col.addView(ui.cardView(ui.mutedLabel(
+                "No quota checked yet. Open an account once and its quota fills in here.", 14f)))
+            col.addView(ui.spacer(20))
+        }
+
+        // Per account: two quota rows, Free plan order.
+        val sorted = store.accounts.sortedByDescending {
+            store.quota[it.id]?.planRemainingPercent ?: -1
+        }
+        for (acc in sorted) {
+            val inner = ui.column()
+            val r = ui.row()
+            r.addView(ui.avatar(acc.name, acc.colorHex, 40))
+            val names = ui.column()
+            names.addView(ui.label(acc.name, 16f, ui.text, true, translate = false))
+            names.addView(ui.mutedLabel(
+                acc.email ?: if (acc.cookies.isNotEmpty()) "Logged in" else "Not logged in",
+                13f, translate = acc.email == null))
+            r.addView(names, ui.lp(0, weight = 1f, start = 12))
+            if (acc.autoApprove) {
+                r.addView(ui.badge("AUTO-APPROVE ${acc.autoApproveModeLabel.uppercase()}",
+                    true), ui.lp(ui.wrap, end = 6))
+            }
+            if (acc.proxy?.isActive == true) {
+                r.addView(ui.badge("PROXY", true), ui.lp(ui.wrap))
+            }
+            inner.addView(r)
+            inner.addView(ui.spacer(12))
+            inner.addView(quotaRows(acc))
+            val card = ui.cardView(inner) { show(Screen.Account(acc.id)) }
+            card.setOnLongClickListener { show(Screen.AccountDetail(acc.id)); true }
+            col.addView(card)
+            col.addView(ui.spacer(12))
+        }
+        if (store.accounts.isEmpty()) {
+            col.addView(ui.mutedLabel("No accounts yet."))
+            col.addView(ui.spacer(12))
+        }
+
+        // Auto-approve status + background service + log (moved
+        // verbatim from the old dashboard card).
+        val aaInner = ui.column()
         aaInner.addView(ui.label("Auto-approve", 17f, ui.text, true))
         aaInner.addView(ui.spacer(12))
         aaInner.addView(ui.mutedLabel(
@@ -958,6 +1582,14 @@ class MainActivity : Activity() {
             aaInner.addView(ui.spacer(6))
             aaInner.addView(ui.mutedLabel(
                 "No account has auto-approve on yet — turn it on per account in Manage first.", 13f))
+        } else {
+            aaInner.addView(ui.spacer(6))
+            for (acc in aaAccounts) {
+                aaInner.addView(ui.label(
+                    "🛡 Auto-approve ${acc.autoApproveModeLabel} — ${acc.name}",
+                    13f, ui.warn, true))
+                aaInner.addView(ui.spacer(4))
+            }
         }
         if (store.autoApproveLog.isEmpty()) {
             aaInner.addView(ui.spacer(8))
@@ -971,40 +1603,294 @@ class MainActivity : Activity() {
                     13f, ui.text, translate = false))
             }
         }
+        col.addView(ui.cardView(aaInner))
 
-        // ---- Backup (iOS DashboardView.backupSection; Android's dialog covers export + import) ----
-        // Static full-width card above Auto-approve.
-        val bkInner = backupInner
-        bkInner.addView(ui.label("Backup", 17f, ui.text, true))
-        bkInner.addView(ui.spacer(12))
-        val bkRow = ui.row()
-        bkRow.addView(ui.colorTile("⇪", "#007AFF", 36, 18f, 9))
-        val bkCol = ui.column()
-        bkCol.addView(ui.label("Export / Import backup", 15f, ui.text, true))
-        bkCol.addView(ui.mutedLabel("Plain cookies backup (JSON)", 12f))
-        bkRow.addView(bkCol, ui.lp(0, weight = 1f, start = 12))
-        bkRow.addView(ui.label("›", 22f, ui.muted))
-        bkInner.addView(bkRow)
-        bkInner.addView(ui.spacer(8))
-        bkInner.addView(ui.mutedLabel(
-            "The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, " +
-                "so you can move accounts between devices. Proxy settings and passwords are not included.", 12f))
-
-        // Backup, then Auto-approve last: both static full-width.
-        // (With no accounts, Group Chats already added the 24dp gap.)
-        if (store.accounts.isNotEmpty()) col.addView(ui.spacer(24))
-        col.addView(ui.cardView(backupInner) { backupMenu() })
-        col.addView(ui.spacer(24))
-        col.addView(ui.cardView(autoApproveInner))
-        col.addView(ui.spacer(24))
-        col.addView(languageCard())
-
-        col.addView(ui.spacer(12))
-        col.addView(ui.mutedLabel(
-            "Muse Switcher ${currentVersion ?: ""} · Android", 11f))
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(24))
         return ui.scroll(page)
+    }
+
+    // ---- Detail akun (long-press grid / big card) ----
+
+    private fun accountDetailScreen(id: String): View {
+        val acc = store.account(id) ?: return dashboardScreen()
+        val col = ui.column()
+        col.addView(header("Account details") { show(Screen.Dashboard) })
+        col.addView(ui.spacer(16))
+        val r = ui.row()
+        r.addView(ui.avatar(acc.name, acc.colorHex, 56))
+        val names = ui.column()
+        names.addView(ui.label(acc.name, 20f, ui.text, true, translate = false))
+        names.addView(ui.mutedLabel(
+            acc.email ?: if (acc.cookies.isNotEmpty()) "Logged in" else "Not logged in",
+            14f, translate = acc.email == null))
+        acc.proxy?.let { proxy ->
+            names.addView(ui.spacer(4))
+            names.addView(ui.badge(proxy.badgeText, proxy.enabled), ui.lp(ui.wrap))
+        }
+        if (acc.autoApprove) {
+            names.addView(ui.spacer(6))
+            names.addView(ui.label(
+                "🛡 Auto-approve ${acc.autoApproveModeLabel} — tool Allow buttons are clicked automatically",
+                13f, ui.warn, true))
+        }
+        r.addView(names, ui.lp(0, weight = 1f, start = 14))
+        col.addView(r)
+        col.addView(ui.spacer(18))
+        col.addView(ui.cardView(quotaRows(acc)))
+        col.addView(ui.spacer(16))
+        col.addView(ui.button("↗ Open", primary = true) {
+            show(Screen.Account(acc.id))
+        }, ui.lp(ui.match))
+        col.addView(ui.spacer(10))
+        col.addView(ui.button(
+            if (acc.autoApprove) "Auto-approve ${acc.autoApproveModeLabel} — change…"
+            else "Turn on auto-approve…"
+        ) { toggleAutoApprove(acc, Screen.AccountDetail(acc.id)) }, ui.lp(ui.match))
+        col.addView(ui.spacer(10))
+        col.addView(ui.button("Proxy") {
+            proxyReturn = Screen.AccountDetail(acc.id)
+            show(Screen.Proxy(acc.id))
+        }, ui.lp(ui.match))
+        col.addView(ui.spacer(10))
+        col.addView(ui.button("Manage accounts") {
+            manageReturn = Screen.AccountDetail(acc.id)
+            manageSelected.clear()
+            show(Screen.Manage)
+        }, ui.lp(ui.match))
+        val page = ui.column(col)
+        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(24))
+        return ui.scroll(page)
+    }
+
+    // ---- Tab Pengaturan ----
+
+    private fun settingsScreen(): View {
+        val col = ui.column()
+        col.addView(ui.title("Settings", 24f))
+        col.addView(ui.spacer(4))
+        col.addView(ui.mutedLabel("Muse Switcher v${currentVersion ?: ""} · Android", 13f))
+        col.addView(ui.spacer(18))
+
+        updateInfo?.let { info ->
+            col.addView(updateBanner(info))
+            col.addView(ui.spacer(16))
+        }
+
+        col.addView(languageCard())
+        col.addView(ui.spacer(16))
+        col.addView(appearanceCard())
+        col.addView(ui.spacer(16))
+
+        col.addView(ui.label("Updates", 17f, ui.text, true))
+        col.addView(ui.spacer(8))
+        col.addView(updateCheckCard())
+        col.addView(ui.spacer(16))
+
+        // Encrypted backup (.musebackup, desktop format).
+        val encInner = ui.column()
+        encInner.addView(ui.label("Encrypted backup", 17f, ui.text, true))
+        encInner.addView(ui.spacer(4))
+        encInner.addView(ui.mutedLabel(
+            "Password-protected backup, same format as Mac/Windows. Auto-approve and proxy settings stay on this phone and are not included.", 13f))
+        encInner.addView(ui.spacer(10))
+        val encRow = ui.row()
+        encRow.addView(ui.button("Export .musebackup…", primary = true) {
+            exportEncryptedDialog()
+        }, ui.lp(0, weight = 1f, end = 8))
+        encRow.addView(ui.button("Import .musebackup…") { pickImportFile() },
+            ui.lp(0, weight = 1f))
+        encInner.addView(encRow)
+        col.addView(ui.cardView(encInner))
+        col.addView(ui.spacer(16))
+
+        // Plain JSON backup (existing format, kept as its own choice).
+        val plainInner = ui.column()
+        plainInner.addView(ui.label("Backup cookies (JSON)", 17f, ui.text, true))
+        plainInner.addView(ui.spacer(4))
+        plainInner.addView(ui.mutedLabel(
+            "Plain, unprotected backup. Treat the file like a password.", 13f))
+        plainInner.addView(ui.spacer(10))
+        val plainRow = ui.row()
+        plainRow.addView(ui.button("Export all") { exportBackup() },
+            ui.lp(0, weight = 1f, end = 8))
+        plainRow.addView(ui.button("Import file…") { pickImportFile() },
+            ui.lp(0, weight = 1f))
+        plainInner.addView(plainRow)
+        col.addView(ui.cardView(plainInner))
+        col.addView(ui.spacer(16))
+
+        // Kelola akun.
+        val manageInner = ui.column()
+        val manageRow = ui.row()
+        val manageCol = ui.column()
+        manageCol.addView(ui.label("Manage accounts", 17f, ui.text, true))
+        manageCol.addView(ui.mutedLabel("Sort, select, delete accounts", 13f))
+        manageRow.addView(manageCol, ui.lp(0, weight = 1f))
+        manageRow.addView(ui.label("›", 22f, ui.muted))
+        manageInner.addView(manageRow)
+        col.addView(ui.cardView(manageInner) {
+            manageReturn = Screen.Settings
+            manageSelected.clear()
+            show(Screen.Manage)
+        })
+        col.addView(ui.spacer(16))
+
+        // Tentang & lisensi.
+        val aboutInner = ui.column()
+        aboutInner.addView(ui.label("About & licence", 17f, ui.text, true))
+        aboutInner.addView(ui.spacer(4))
+        aboutInner.addView(ui.mutedLabel(
+            "Open-source fork · MIT · upstream credited", 13f))
+        aboutInner.addView(ui.spacer(8))
+        aboutInner.addView(ui.mutedLabel(
+            "Muse Switcher is an open-source fork of lucaisgrowing/muse-switcher (MIT licence, original copyright kept). This fork adds per-account proxy, auto-approve modes, Bahasa Indonesia, and the Android/iOS apps.", 13f))
+        aboutInner.addView(ui.spacer(10))
+        aboutInner.addView(ui.button("Open GitHub repository") {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://github.com/fallahibagaskara/muse-switcher")))
+            } catch (e: Exception) { toast("No browser found on this device.") }
+        }, ui.lp(ui.match))
+        col.addView(ui.cardView(aboutInner))
+
+        val page = ui.column(col)
+        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(24))
+        return ui.scroll(page)
+    }
+
+    private fun appearanceCard(): View {
+        val inner = ui.column()
+        inner.addView(ui.label("Appearance", 17f, ui.text, true))
+        inner.addView(ui.spacer(4))
+        inner.addView(ui.mutedLabel(
+            "Follow the phone's light/dark setting, or force one. Applies immediately and is saved on this phone.", 13f))
+        inner.addView(ui.spacer(10))
+        val row = ui.row()
+        row.addView(ui.chip("Light", Appearance.mode == "light") {
+            setAppearance("light")
+        }, ui.lp(0, weight = 1f, end = 8))
+        row.addView(ui.chip("Dark", Appearance.mode == "dark") {
+            setAppearance("dark")
+        }, ui.lp(0, weight = 1f, end = 8))
+        row.addView(ui.chip("System", Appearance.mode == "system") {
+            setAppearance("system")
+        }, ui.lp(0, weight = 1f))
+        inner.addView(row)
+        // Preview: first account's colour + its two quota rows.
+        val previewAcc = store.accounts.firstOrNull()
+        inner.addView(ui.spacer(14))
+        inner.addView(ui.mutedLabel("Preview", 12f))
+        inner.addView(ui.spacer(6))
+        if (previewAcc != null) {
+            val previewInner = ui.column()
+            val darkText = ui.isLightColor(previewAcc.colorHex)
+            previewInner.addView(ui.label(previewAcc.name, 16f,
+                if (darkText) Color.parseColor("#16181F") else Color.WHITE,
+                true, translate = false))
+            previewInner.addView(ui.spacer(10))
+            previewInner.addView(quotaRowsOnColor(previewAcc, darkText))
+            inner.addView(ui.colorCard(previewInner, previewAcc.colorHex))
+        } else {
+            inner.addView(ui.cardView(ui.mutedLabel("No accounts yet.", 13f)))
+        }
+        return ui.cardView(inner)
+    }
+
+    // ---- Encrypted backup dialogs (.musebackup) ----
+
+    private fun exportEncryptedDialog() {
+        if (store.accounts.isEmpty()) { toast("No accounts to export yet."); return }
+        val password = ui.passwordInput("Backup password")
+        val confirmPw = ui.passwordInput("Repeat password")
+        val includeGroups = ui.check("Include group chats", true)
+        val box = ui.column(
+            ui.mutedLabel(
+                "Password-protected backup, same format as Mac/Windows. Auto-approve and proxy settings stay on this phone and are not included.", 13f),
+            ui.spacer(10), password, ui.spacer(10), confirmPw,
+            ui.spacer(6), includeGroups)
+        box.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(4))
+        AlertDialog.Builder(this).setTitle(L10n.tr("Export encrypted backup"))
+            .setView(box)
+            .setNegativeButton(L10n.tr("Cancel"), null)
+            .setPositiveButton(L10n.tr("Export .musebackup…")) { _, _ ->
+                val pass = password.text.toString()
+                if (pass != confirmPw.text.toString()) {
+                    toast("Passwords do not match.")
+                    return@setPositiveButton
+                }
+                exportEncryptedBackup(pass, includeGroups.isChecked)
+            }.show()
+    }
+
+    private fun exportEncryptedBackup(password: String, includeGroups: Boolean) {
+        var live = 0
+        for (acc in store.accounts) if (webViews.syncMirror(acc.id)) live++
+        toast("Working…")
+        scope.launch {
+            try {
+                val payload = EncryptedBackup.buildPayload(store, includeGroups)
+                // PBKDF2 150k off the main thread.
+                val text = withContext(Dispatchers.Default) {
+                    EncryptedBackup.encrypt(payload, password)
+                }
+                pendingExport = text
+                pendingExportName = "muse-switcher-backup.musebackup"
+                pendingExportMime = "application/octet-stream"
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = pendingExportMime
+                    putExtra(Intent.EXTRA_TITLE, pendingExportName)
+                }
+                if (live > 0) toast("Read live cookies for $live account(s).")
+                try { startActivityForResult(intent, REQ_EXPORT_FILE) }
+                catch (e: Exception) { toast("No file picker on this device.") }
+            } catch (e: EncryptedBackup.BackupException) {
+                alert("Encrypted backup", e.message ?: "Backup file data is corrupted")
+            }
+        }
+    }
+
+    private fun importEncryptedDialog(text: String) {
+        val password = ui.passwordInput("Backup password")
+        val box = ui.column(
+            ui.mutedLabel(
+                "Enter the backup password. Accounts already on this phone (same name or email) are skipped; auto-approve and proxy stay as set on this phone.", 13f),
+            ui.spacer(10), password)
+        box.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(4))
+        AlertDialog.Builder(this).setTitle(L10n.tr("Import encrypted backup"))
+            .setView(box)
+            .setNegativeButton(L10n.tr("Cancel"), null)
+            .setPositiveButton(L10n.tr("Import")) { _, _ ->
+                importEncryptedBackup(text, password.text.toString())
+            }.show()
+    }
+
+    private fun importEncryptedBackup(text: String, password: String) {
+        toast("Working…")
+        scope.launch {
+            try {
+                val payload = withContext(Dispatchers.Default) {
+                    EncryptedBackup.decrypt(text, password)
+                }
+                val result = EncryptedBackup.mergePayload(store, payload)
+                store.saveAccounts(); store.saveGroups(); store.saveQuota()
+                var accepted = 0; var expired = 0; var rejected = 0
+                for (acc in result.added + result.updated) {
+                    if (acc.cookies.isEmpty()) continue
+                    val r = webViews.importCookies(acc.id, acc.cookies)
+                    accepted += r.accepted; expired += r.expired.size
+                    rejected += r.rejected.size
+                }
+                alert("Backup imported",
+                    "${result.added.size} account(s) added, ${result.updated.size} updated, " +
+                        "${result.skipped} duplicate(s) skipped, ${result.groupsAdded} group(s) added. " +
+                        "$accepted cookies accepted, $expired already expired, $rejected rejected by WebView.")
+                show(Screen.Dashboard)
+            } catch (e: EncryptedBackup.BackupException) {
+                alert("Encrypted backup", e.message ?: "Backup file data is corrupted")
+            }
+        }
     }
 
     // ---- Language (English / Bahasa Indonesia, L10n in Ui.kt) ----
@@ -1032,9 +1918,9 @@ class MainActivity : Activity() {
         L10n.setLanguage(this, lang)
         // A result line worded in the previous language would linger.
         updateCheckMessage = null
-        // Rebuild the dashboard in place: no process restart, and the
-        // account WebViews behind the UI are not touched.
-        show(Screen.Dashboard)
+        // Rebuild the current screen in place: no process restart,
+        // and the account WebViews behind the UI are not touched.
+        show(screen)
         toast(if (lang == "id") "Language set to Bahasa Indonesia"
             else "Language set to English")
     }
@@ -1087,26 +1973,16 @@ class MainActivity : Activity() {
             }
             if (after?.version != override) manualUpdateOverride = null
             updateInfo = after
-            if (after != before && screen == Screen.Dashboard) show(Screen.Dashboard)
+            if (after != before &&
+                (screen == Screen.Dashboard || screen == Screen.Settings)) show(screen)
         }
     }
 
     /**
-     * "Updates" heading + manual-check card as its own full-width
-     * row on the dashboard. Deliberately outside the swipeable
-     * cards row: this one never moves sideways.
-     */
-    private fun addUpdatesSection(col: LinearLayout) {
-        col.addView(ui.label("Updates", 17f, ui.text, true))
-        col.addView(ui.spacer(8))
-        col.addView(updateCheckCard())
-    }
-
-    /**
-     * Dashboard "Check for updates" card: installed version, the
+     * Settings "Check for updates" card: installed version, the
      * button, and the last manual result. The button/status views
      * are kept in fields so a check can update them in place —
-     * rebuilding the whole dashboard would reset the scroll
+     * rebuilding the whole screen would reset the scroll
      * position and take this row (and its result) off screen.
      */
     private fun updateCheckCard(): View {
@@ -1176,23 +2052,25 @@ class MainActivity : Activity() {
                         updateInfo = result.info
                         manualUpdateOverride = result.info.version
                         updateCheckMessage =
-                            "Update v${result.info.version} available — see the banner above."
+                            "Update v${result.info.version} available — see the Accounts tab."
                         toast("Update v${result.info.version} available")
-                        // The banner lives at the top: rebuild so it
-                        // is actually on screen.
-                        if (screen == Screen.Dashboard) show(Screen.Dashboard)
+                        // Banner is on this Settings screen; the chip
+                        // appears on the Akun tab. Rebuild either.
+                        if (screen == Screen.Settings || screen == Screen.Dashboard) {
+                            show(screen)
+                        }
                     }
                     UpdateCheck.ManualResult.UpToDate -> {
                         updateInfo = null
                         manualUpdateOverride = null
                         updateCheckMessage =
                             "You're on the latest version (v${currentVersion ?: "?"})"
-                        if (screen != Screen.Dashboard) toast(updateCheckMessage!!)
+                        if (screen != Screen.Settings) toast(updateCheckMessage!!)
                     }
                     UpdateCheck.ManualResult.Failed -> {
                         updateCheckMessage =
                             "Couldn't check for updates. Check your connection and try again."
-                        if (screen != Screen.Dashboard) toast(updateCheckMessage!!)
+                        if (screen != Screen.Settings) toast(updateCheckMessage!!)
                     }
                     UpdateCheck.ManualResult.Busy -> {
                         updateCheckMessage =
@@ -1201,7 +2079,7 @@ class MainActivity : Activity() {
                 }
             } finally {
                 updateChecking = false
-                if (screen == Screen.Dashboard) refreshUpdateCheckRow()
+                if (screen == Screen.Settings) refreshUpdateCheckRow()
             }
         }
     }
@@ -1223,7 +2101,7 @@ class MainActivity : Activity() {
         if (manualUpdateOverride == info.version) manualUpdateOverride = null
         if (updateInfo?.version == info.version) updateInfo = null
         toast("Update v${info.version} hidden. The next version will show again.")
-        if (screen == Screen.Dashboard) show(Screen.Dashboard)
+        if (screen == Screen.Dashboard || screen == Screen.Settings) show(screen)
     }
 
     private fun canInstallPackages(): Boolean =
@@ -1245,7 +2123,7 @@ class MainActivity : Activity() {
                 DownloadManager.STATUS_PAUSED -> {
                     updateDownloading = true
                     toast("Update v${info.version} is already downloading\u2026")
-                    if (screen == Screen.Dashboard) show(Screen.Dashboard)
+                    if (screen == Screen.Dashboard || screen == Screen.Settings) show(screen)
                     return
                 }
                 else -> {
@@ -1329,7 +2207,7 @@ class MainActivity : Activity() {
             Log.d(UpdateCheck.TAG,
                 "decision=update-download-started version=${info.version}")
             toast("Downloading update v${info.version}\u2026")
-            if (screen == Screen.Dashboard) show(Screen.Dashboard)
+            if (screen == Screen.Dashboard || screen == Screen.Settings) show(screen)
         } catch (e: Exception) {
             updateDownloading = false
             toast("Update download could not start \u2014 opening the release page.")
@@ -1423,7 +2301,7 @@ class MainActivity : Activity() {
                 UpdateCheck.clearPendingDownload(this)
                 updateDownloading = false
                 toast("Update download failed \u2014 opening the release page.")
-                if (screen == Screen.Dashboard) show(Screen.Dashboard)
+                if (screen == Screen.Dashboard || screen == Screen.Settings) show(screen)
                 updateInfo?.let { openReleasePage(it) }
             }
         }
@@ -1447,7 +2325,7 @@ class MainActivity : Activity() {
         // cancelling the installer does not re-offer it on resume.
         if (!UpdateCheck.claimPendingDownload(this, id)) return
         updateDownloading = false
-        if (screen == Screen.Dashboard) show(Screen.Dashboard)
+        if (screen == Screen.Dashboard || screen == Screen.Settings) show(screen)
         if (uri == null) {
             toast("Downloaded update could not be opened \u2014 opening the release page.")
             openReleasePage(info)
@@ -1534,7 +2412,7 @@ class MainActivity : Activity() {
         if (AutoApproveService.isEnabled(this)) {
             AutoApproveService.stop(this)
             toast("Background auto-approve off.")
-            show(Screen.Dashboard)
+            show(Screen.Monitor)
             return
         }
         if (store.accounts.none { it.autoApprove }) {
@@ -1568,7 +2446,7 @@ class MainActivity : Activity() {
                 }
             }
         }
-        show(Screen.Dashboard)
+        show(Screen.Monitor)
     }
 
     private fun refreshLiveQuota() {
@@ -1594,7 +2472,7 @@ class MainActivity : Activity() {
             toast("$skipped account(s) skipped: open the account to refresh its quota " +
                 "through its own proxy.")
         }
-        show(Screen.Dashboard)
+        if (screen == Screen.Dashboard || screen == Screen.Monitor) show(screen)
     }
 
     // ---- Account WebView + quick switch ----
@@ -1651,13 +2529,17 @@ class MainActivity : Activity() {
     }
 
     private fun quickSwitch(currentId: String) {
-        val names = store.accounts.map { acc ->
+        // Dashboard first (iOS switcher parity), then every account.
+        // show() swaps the whole screen, so the tapped account really
+        // replaces the open one — no navigation stack to fight.
+        val names = listOf("Dashboard") + store.accounts.map { acc ->
             val q = store.quota[acc.id]?.planRemainingPercent?.let { " · $it% left" } ?: ""
             (if (acc.id == currentId) "● " else "") + acc.name + q
-        }.toTypedArray()
+        }
         AlertDialog.Builder(this).setTitle(L10n.tr("Switch account"))
             .setItems(names.map { L10n.tr(it) }.toTypedArray()) { _, which ->
-                show(Screen.Account(store.accounts[which].id))
+                if (which == 0) show(Screen.Dashboard)
+                else show(Screen.Account(store.accounts[which - 1].id))
             }
             .setNegativeButton(L10n.tr("Cancel"), null).show()
     }
@@ -1764,7 +2646,9 @@ class MainActivity : Activity() {
         r.addView(ui.button("How do I get cookies?") { show(Screen.Tutorial) }, ui.lp(0, weight = 1f))
         col.addView(r)
         col.addView(ui.spacer(10))
-        col.addView(ui.mutedLabel("A file can be a Muse Switcher plain backup (all accounts, duplicates skipped) or one account's cookies."))
+        col.addView(ui.button("Import a backup file…") { pickImportFile() }, ui.lp(ui.match))
+        col.addView(ui.spacer(10))
+        col.addView(ui.mutedLabel("A file can be an encrypted .musebackup (Mac/Windows/Android), a plain Muse Switcher backup (all accounts, duplicates skipped), or one account's cookies."))
         val page = ui.column(col)
         page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
         return ui.scroll(page)
@@ -1799,7 +2683,7 @@ class MainActivity : Activity() {
 
     private fun manageScreen(): View {
         val col = ui.column()
-        col.addView(header("Manage accounts") { show(Screen.Dashboard) })
+        col.addView(header("Manage accounts") { show(manageReturn) })
         col.addView(ui.spacer(8))
         col.addView(ui.mutedLabel("Rename, set a dedicated proxy, move accounts up or down, or tick several and delete them together. Deleting wipes that account's isolated profile on this phone; the Muse account itself is untouched."))
         col.addView(ui.spacer(14))
@@ -1851,7 +2735,9 @@ class MainActivity : Activity() {
             inner.addView(ui.spacer(8))
             val r2 = ui.row()
             r2.addView(ui.button("Rename") { renameAccount(acc) }, ui.lp(0, weight = 1f, end = 8))
-            r2.addView(ui.button("Proxy") { show(Screen.Proxy(acc.id)) }, ui.lp(0, weight = 1f, end = 8))
+            r2.addView(ui.button("Proxy") {
+                proxyReturn = Screen.Manage; show(Screen.Proxy(acc.id))
+            }, ui.lp(0, weight = 1f, end = 8))
             r2.addView(ui.button("Delete", dangerBtn = true) {
                 confirm("Delete ${acc.name}?",
                     "Its saved session on this phone is wiped. The Muse account itself stays.",
@@ -1867,7 +2753,7 @@ class MainActivity : Activity() {
         return ui.scroll(page)
     }
 
-    private fun toggleAutoApprove(acc: MuseAccount) {
+    private fun toggleAutoApprove(acc: MuseAccount, returnTo: Screen = Screen.Manage) {
         val items = if (acc.autoApprove) {
             arrayOf("Filtered — danger cards stay manual",
                 "Full — allow everything", "Turn off")
@@ -1907,7 +2793,7 @@ class MainActivity : Activity() {
                     }
                 }
                 refreshAutoApproveWatch()
-                show(Screen.Manage)
+                show(returnTo)
             }
             .setNegativeButton(L10n.tr("Cancel"), null)
             .show()
@@ -1960,7 +2846,7 @@ class MainActivity : Activity() {
         var type = existing?.type ?: ProxyType.HTTP
 
         val col = ui.column()
-        col.addView(header("Proxy \u2014 ${acc.name}") { show(Screen.Manage) })
+        col.addView(header("Proxy \u2014 ${acc.name}") { show(proxyReturn) })
         col.addView(ui.spacer(10))
         col.addView(ui.mutedLabel(
             "Only this account uses this proxy \u2014 sign-in, chats, quota, downloads and " +
@@ -2173,7 +3059,7 @@ class MainActivity : Activity() {
                 } else {
                     "Proxy removed. The account uses your normal connection."
                 })
-            show(Screen.Manage)
+            show(proxyReturn)
         }, ui.lp(ui.match))
         if (existing != null) {
             col.addView(ui.spacer(10))
@@ -2192,7 +3078,7 @@ class MainActivity : Activity() {
                     store.saveAccounts()
                     webViews.onProxySaved(acc)
                     toast("Proxy removed.")
-                    show(Screen.Manage)
+                    show(proxyReturn)
                 }
             }, ui.lp(ui.match))
         }
@@ -2208,24 +3094,18 @@ class MainActivity : Activity() {
 
     // ---- Backup / files ----
 
-    private fun backupMenu() {
-        AlertDialog.Builder(this).setTitle(L10n.tr("Plain cookies backup (JSON)"))
-            .setMessage(L10n.tr("The same format as the Mac and iOS apps. Treat the file like a password: whoever holds it is logged in. Proxy settings and passwords are not included."))
-            .setPositiveButton(L10n.tr("Export all")) { _, _ -> exportBackup() }
-            .setNeutralButton(L10n.tr("Import file…")) { _, _ -> pickImportFile() }
-            .setNegativeButton(L10n.tr("Cancel"), null).show()
-    }
-
     private fun exportBackup() {
         if (store.accounts.isEmpty()) { toast("No accounts to export yet."); return }
         var live = 0
         for (acc in store.accounts) if (webViews.syncMirror(acc.id)) live++
         pendingExport = CookieLogic.exportBackup(store.accounts)
         val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        pendingExportName = "muse-switcher-cookies-$stamp.json"
+        pendingExportMime = "application/json"
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/json"
-            putExtra(Intent.EXTRA_TITLE, "muse-switcher-cookies-$stamp.json")
+            type = pendingExportMime
+            putExtra(Intent.EXTRA_TITLE, pendingExportName)
         }
         toast(if (live > 0) "Read live cookies for $live account(s)."
               else "WebView gave no live cookies; exporting the saved mirror.")
@@ -2244,11 +3124,15 @@ class MainActivity : Activity() {
 
     private fun handleImportedText(text: String) {
         val trimmed = text.trim()
+        if (EncryptedBackup.isEnvelope(trimmed)) {
+            importEncryptedDialog(trimmed)
+            return
+        }
         if (trimmed.startsWith("{")) {
             val result = CookieLogic.importBackup(trimmed, store.accounts)
             if (!result.valid) {
                 alert("Not a backup file",
-                    "That JSON has no accounts list. A Muse Switcher plain backup, or one account's cookies, works here. The encrypted .musebackup file does not.")
+                    "That JSON has no accounts list. A Muse Switcher plain backup, an encrypted .musebackup, or one account's cookies works here.")
                 return
             }
             store.accounts.addAll(result.added); store.saveAccounts()
@@ -2316,7 +3200,9 @@ class MainActivity : Activity() {
                 if (resultCode != RESULT_OK || uri == null || text == null) return
                 try {
                     contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-                    toast("Backup saved. Keep it like a password, delete copies you do not need.")
+                    toast(if (pendingExportName.endsWith(".musebackup"))
+                        "Encrypted backup saved. Keep the password safe — without it the file cannot be opened."
+                    else "Backup saved. Keep it like a password, delete copies you do not need.")
                 } catch (e: Exception) { toast("The backup could not be written.") }
             }
             REQ_WEB_FILE -> {
@@ -2361,7 +3247,7 @@ class MainActivity : Activity() {
         step(2, "Find “Plain cookies backup (JSON)” and click “Export all cookies”. Save the file.")
         step(3, "Move that file to your own phone.")
         step(4, "Back here, tap “Choose a file…” and pick it. Every account in the file is added, and accounts you already have are skipped.")
-        note("Do not paste a backup file into the text box — always use “Choose a file…”. The encrypted .musebackup file does not work in this app; you need the plain JSON one, so treat the file like a password and delete it when you are done.")
+        note("Do not paste a backup file into the text box — always use “Choose a file…”. Note: the encrypted .musebackup file also works here — use “Choose a file…” and enter its password. The plain JSON file is unprotected, so treat it like a password and delete it when you are done.")
 
         section("From a desktop browser")
         step(1, "On your computer, open muse.ai in your browser and log in. Check that your chats load. Make sure it is the account you want.")
@@ -2480,9 +3366,13 @@ class MainActivity : Activity() {
 
     private fun groupsScreen(): View {
         val col = ui.column()
-        col.addView(header("Group chats") { show(Screen.Dashboard) })
+        col.addView(ui.title("Sessions", 24f))
+        col.addView(ui.spacer(4))
+        col.addView(ui.label("Group chats", 17f, ui.text, true))
         col.addView(ui.spacer(8))
         col.addView(ui.mutedLabel("One prompt to several accounts, answers side by side. Prompts go into each account's chat that is already open, like the Mac app — a group does not start new muse.ai chats. At most ${GroupEngine.MAX_CONCURRENT} accounts run at once; the rest queue."))
+        col.addView(ui.spacer(8))
+        col.addView(ui.mutedLabel("Mention @all for everyone, @Name for one member, or @Muse to let the app pick the account with the most quota left."))
         col.addView(ui.spacer(14))
         col.addView(ui.button("+ New group", primary = true) {
             if (store.accounts.isEmpty()) toast("Add at least one account first.")

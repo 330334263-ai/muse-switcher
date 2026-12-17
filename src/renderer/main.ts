@@ -1002,10 +1002,12 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             <div class="acc-name-row">
               ${pinBadge}
               <span class="acc-name">${esc(acc.alias)}</span>
+              ${idx < 9 ? `<span class="kbd">${modKeyLabel()}${idx + 1}</span>` : ""}
+            </div>
+            <div class="acc-badge-row">
               ${autoApprovePill}
               ${warmPill}
               <span class="compact-expiry ${expiry.tone}">${esc(compactExpiry)}</span>
-              ${idx < 9 ? `<span class="kbd">${modKeyLabel()}${idx + 1}</span>` : ""}
             </div>
             ${
               needsAuth
@@ -1056,7 +1058,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       ${pageErr ? `<div class="msg-err">${esc(pageErr.message)}</div>` : ""}
       ${quotaHtml}
 
-      <div class="acc-meta-row">
+      <div class="acc-meta-row acc-badge-row">
         ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">Not signed in</span>`}
         ${proxyBadgeHtml(acc)}
         ${autoApproveModeOf(acc) !== "off" ? `<span class="badge warn" title="Auto-approve ${autoApproveModeOf(acc) === "full" ? "FULL: every standard one-time Allow card is clicked automatically" : "Filtered: ordinary tool Allow buttons are clicked automatically; payment, pure deletes, passwords and sending to people stay manual"}">Auto-approve: ${autoApproveModeOf(acc) === "full" ? "FULL" : "Filtered"}</span>` : ""}
@@ -1226,6 +1228,8 @@ function renderSidebar(): string {
                 <div class="acc-card ${active ? "active" : ""}" data-select-group="${esc(g.id)}">
                   <div class="acc-name-row">
                     <span class="acc-name">${esc(g.name)}</span>
+                  </div>
+                  <div class="acc-badge-row">
                     <span class="badge">${modeLabel}</span>
                     <span class="badge muted">${g.members.length} members</span>
                   </div>
@@ -1400,7 +1404,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} Migrate a legacy extension backup</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>Current version v${esc(snapshot?.appVersion || "1.8.3")}</span>
+                <span>Current version v${esc(snapshot?.appVersion || "1.8.4")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">Check for updates</button>
                 <span>·</span>
