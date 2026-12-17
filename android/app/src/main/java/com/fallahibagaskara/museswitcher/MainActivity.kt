@@ -1389,17 +1389,24 @@ class MainActivity : Activity() {
                 true
             } else false
         }
+        // Clear (✕) only while there is text to clear (iOS parity:
+        // its xmark shows only when the query is non-empty).
+        val clearSearchBtn = ui.button("✕") { searchInput.setText("") }
+        clearSearchBtn.visibility =
+            if (accountSearchQuery.isEmpty()) View.GONE else View.VISIBLE
         searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 accountSearchQuery = s?.toString() ?: ""
+                clearSearchBtn.visibility =
+                    if (accountSearchQuery.isEmpty()) View.GONE
+                    else View.VISIBLE
                 applyAccountSearch()
             }
         })
         searchRow.addView(searchInput, ui.lp(0, weight = 1f))
-        searchRow.addView(ui.button("✕") { searchInput.setText("") },
-            ui.lp(ui.wrap, start = 8))
+        searchRow.addView(clearSearchBtn, ui.lp(ui.wrap, start = 8))
         col.addView(searchRow)
         col.addView(ui.spacer(10))
         col.addView(noSearchResults)
@@ -1448,8 +1455,17 @@ class MainActivity : Activity() {
                 setOnLongClickListener { show(Screen.AccountDetail(acc.id)); true }
                 contentDescription = acc.name
             }
+            // Height must be WRAP_CONTENT, never MATCH_PARENT: in a
+            // wrap-height horizontal LinearLayout, Android defers
+            // MATCH_PARENT-height children and sizes them to the
+            // tallest non-MATCH_PARENT sibling — here only the 0dp
+            // padding spacer — so every grid cell measured 0 tall
+            // and "All cards" rendered as empty space (emulator
+            // screenshot 2026-12-17). Content is fixed-shape
+            // (avatar + 1-line name + 3 quota lines), so wrap
+            // heights match across the row.
             cell.layoutParams = LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 if (index % 3 != 2) marginEnd = ui.dp(10)
             }
             gridRow!!.addView(cell)

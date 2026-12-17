@@ -490,6 +490,10 @@ check("akun: search in place + Semua Kartu grid two quota, tap/long-press",
           "card.visibility = if (match) View.VISIBLE else View.GONE",
           '"All cards (${visible.size})"', "quotaCompact(acc)",
           "index % 3 == 0", '"No accounts match')))
+check("akun: grid cell height WRAP (MATCH_PARENT collapses to 0), X only with text",
+      "ViewGroup.LayoutParams.WRAP_CONTENT, 1f" in main_kt
+      and "ViewGroup.LayoutParams.MATCH_PARENT, 1f" not in main_kt
+      and "clearSearchBtn.visibility" in main_kt)
 check("quota: two rows everywhere, never merged",
       all(x in main_kt for x in (
           'listOf("Free plan", "Additional tokens")',
