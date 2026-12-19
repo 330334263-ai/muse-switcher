@@ -1560,7 +1560,7 @@ const ID_REGEX_RULES: Array<[RegExp, string]> = [
   [/^Imported (\d+) shared capabilities$/, "$1 kemampuan bersama diimpor"],
   [/^Synced to (\d+)$/, "Tersinkron ke $1"],
   [/^(\d+) pending$/, "$1 menunggu"],
-  [/^Save applies immediately — the account reloads through the new proxy.*Windows note:.*$/, "Simpan langsung berlaku — akun dimuat ulang lewat proxy baru (login tetap, popup ditutup), tanpa restart aplikasi, dan badge-nya menampilkan IP keluar terverifikasi. Proxy mati menampilkan error, bukan diam-diam memakai IP aslimu. Catatan Windows: WebView2 tidak bisa mengirim nama pengguna/kata sandi proxy, jadi proxy terautentikasi akan gagal di tampilan akun walau Tes koneksi (yang memakai kredensial) bilang terjangkau — pakai proxy whitelist IP atau tanpa auth di Windows."],
+  [/^Save applies immediately — the account reloads through the new proxy.*Windows note:.*$/, "Simpan langsung berlaku — akun dimuat ulang lewat proxy baru (login tetap, popup ditutup), tanpa restart aplikasi, dan badge-nya menampilkan IP keluar terverifikasi. Proxy mati menampilkan error, bukan diam-diam memakai IP aslimu. Di Windows, proxy dengan username/password dilewatkan relay loopback lokal, jadi proxy HTTP/SOCKS5 terautentikasi juga jalan di tampilan akun."],
   [/^Save applies immediately — the account reloads through the new proxy.*$/, "Simpan langsung berlaku — akun dimuat ulang lewat proxy baru (login tetap, popup ditutup), tanpa restart aplikasi, dan badge-nya menampilkan IP keluar terverifikasi. Proxy mati menampilkan error, bukan diam-diam memakai IP aslimu."],
 ];
 

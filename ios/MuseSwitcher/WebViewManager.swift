@@ -1348,6 +1348,16 @@ enum AutoApproveScript {
     let suppressedReviewSig = null;
     let suppressedPanelSig = null;
     let suppressedFull = null;
+    // Suppression is TIME-BOUNDED, like desktop (5-minute manual
+    // suppress, then one recheck). It used to last while the bar
+    // signature was unchanged — on a hidden iOS page whose sheet
+    // rendered slowly (or not at all while occluded), one empty
+    // sheet suppressed that task forever and outside-chat
+    // auto-approve silently died until the user opened the chat.
+    let suppressedReviewUntil = 0;
+    let suppressedPanelUntil = 0;
+    const MANUAL_SUPPRESS_MS = 300000;
+    const EMPTY_SHEET_SUPPRESS_MS = 60000;
     // Fingerprints (hash only, never card text) of manual cards
     // already inspected, so the same card is recognised if its
     // sheet is seen again.
@@ -1538,10 +1548,23 @@ enum AutoApproveScript {
     // itself, not the bar. A bare "Review" button elsewhere in the
     // UI (no needs-review context) never qualifies.
     const NEEDS_REVIEW_RE = /\bneeds? (?:your )?review\b|\bwaiting for (?:your )?(?:review|approval|confirmation)\b|\bawaiting (?:your )?(?:review|approval)\b|\bpending (?:approval|review)\b|\breview (?:needed|required)\b|需要审核|待审核|等待确认|待确认/i;
+    const entryLabelsOf = (el) => [el.getAttribute('aria-label') || '', el.getAttribute('title') || '', getLbl(el)]
+      .map((x) => (x + '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+    const REVIEW_BAR_LABEL_RE = /^(?:a task|this task|task) needs (?:your )?review(?:\s*\(?\d+\)?)?$/i;
     const findReviewBar = () => {
       const btns = Array.from(document.querySelectorAll('button, [role="button"]'))
-        .filter((b) => isEntryClickable(b) && /^review(?:\s*\(?\d+\)?)?$/i.test(getLbl(b)));
+        .filter((b) => isEntryClickable(b)
+          && entryLabelsOf(b).some((l) => /^review(?:\s*\(?\d+\)?)?$/i.test(l)
+            || REVIEW_BAR_LABEL_RE.test(l)));
       for (const btn of btns) {
+        // The bar button itself can carry the whole label
+        // ("A task needs review") with no separate Review text —
+        // desktop matches this, mobile used to miss it entirely.
+        if (entryLabelsOf(btn).some((l) => REVIEW_BAR_LABEL_RE.test(l))) {
+          const sig = (location.pathname || '/') + '|'
+            + entryLabelsOf(btn).join(' ').toLowerCase();
+          return { btn, sig };
+        }
         let parent = btn.parentElement;
         for (let depth = 0; depth < 6 && parent && parent !== document.body; depth++) {
           const txt = normText(parent.innerText || parent.textContent || '');
@@ -1661,7 +1684,7 @@ enum AutoApproveScript {
         const cls = (el.className && typeof el.className === 'string') ? el.className : '';
         if (role === 'dialog' || role === 'alertdialog'
             || (el.getAttribute && el.getAttribute('aria-modal') === 'true')
-            || /sheet|drawer|approval|permission/i.test(cls)) return true;
+            || /sheet|drawer|approval|permission|panel/i.test(cls)) return true;
         el = el.parentElement;
       }
       return false;
@@ -1732,7 +1755,8 @@ enum AutoApproveScript {
       } catch (_) {}
     };
     const manualFpsNow = () => new Set(findManualCards().map((c) => c.fp));
-    const isSuppressed = (sig, suppressedSig) => sig !== null && sig === suppressedSig
+    const isSuppressed = (sig, suppressedSig, until) => sig !== null && sig === suppressedSig
+      && Date.now() < (until || 0)
       && suppressedFull === (window.__museAutoApproveFull === true);
     // Open the Review sheet for the per-chat bar. Visible page
     // included: the account is ON, and without this the card behind
@@ -1742,7 +1766,7 @@ enum AutoApproveScript {
     const maybeOpenReviewBar = (now) => {
       const bar = findReviewBar();
       if (!bar) return false;
-      if (isSuppressed(bar.sig, suppressedReviewSig)) return false;
+      if (isSuppressed(bar.sig, suppressedReviewSig, suppressedReviewUntil)) return false;
       if (!openerCooldownOk(now)) return false;
       lastPanelOpenAt = now;
       weOpened = { kind: 'review', sig: bar.sig, at: now, clickedAt: 0, manualBefore: manualFpsNow() };
@@ -1792,7 +1816,7 @@ enum AutoApproveScript {
       const target = findApprovalsPanelEntry();
       if (!target) return false;
       const sig = panelEntrySig(target);
-      if (isSuppressed(sig, suppressedPanelSig)) return false;
+      if (isSuppressed(sig, suppressedPanelSig, suppressedPanelUntil)) return false;
       lastPanelOpenAt = now;
       weOpened = { kind: 'panel', sig, at: now, clickedAt: 0, manualBefore: manualFpsNow() };
       target.click();
@@ -1828,7 +1852,7 @@ enum AutoApproveScript {
       // A manual panel card suppresses navigation only while the
       // entry signature (label/badge) is unchanged; a changed
       // badge is a new task and must not be stranded either.
-      if (panelEntry && isSuppressed(panelEntrySig(panelEntry), suppressedPanelSig)) return false;
+      if (panelEntry && isSuppressed(panelEntrySig(panelEntry), suppressedPanelSig, suppressedPanelUntil)) return false;
       if (!rootNoPanelSince) { rootNoPanelSince = now; return false; }
       if (now - rootNoPanelSince < 20000) return false;
       // sessionStorage survives the reload a last-chat navigation
@@ -1919,7 +1943,9 @@ enum AutoApproveScript {
         if (stored > lastHiddenRefreshAt) lastHiddenRefreshAt = stored;
       } catch (_) {}
       if (now - lastHiddenRefreshAt < 120000) return false;
-      if (weOpened || suppressedReviewSig !== null || suppressedPanelSig !== null) return false;
+      if (weOpened) return false;
+      if ((suppressedReviewSig !== null && now < suppressedReviewUntil)
+          || (suppressedPanelSig !== null && now < suppressedPanelUntil)) return false;
       if (findReviewBar() || findManualCards().length || findOpenSheet()) return false;
       const fields = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]'));
       if (fields.some((f) => ((f.value || f.innerText || f.textContent || '') + '').trim())) return false;
@@ -1943,6 +1969,8 @@ enum AutoApproveScript {
         suppressedReviewSig = null;
         suppressedPanelSig = null;
         suppressedFull = null;
+        suppressedReviewUntil = 0;
+        suppressedPanelUntil = 0;
       }
       lastSeenFull = full;
       const btn = findApprovalTarget();
@@ -1984,13 +2012,16 @@ enum AutoApproveScript {
         const bar = findReviewBar();
         if (weOpened && weOpened.kind === 'review') {
           suppressedReviewSig = weOpened.sig;
+          suppressedReviewUntil = now + MANUAL_SUPPRESS_MS;
           suppressedFull = full;
         } else if (bar) {
           suppressedReviewSig = bar.sig;
+          suppressedReviewUntil = now + MANUAL_SUPPRESS_MS;
           suppressedFull = full;
         }
         if (weOpened && weOpened.kind === 'panel') {
           suppressedPanelSig = weOpened.sig;
+          suppressedPanelUntil = now + MANUAL_SUPPRESS_MS;
           suppressedFull = full;
         }
         if (weOpened && weOpened.kind === 'review' && weOpened.panelSig) {
@@ -1998,6 +2029,7 @@ enum AutoApproveScript {
           // panel entry too, or the panel reopens every cooldown
           // only to re-find this same manual card.
           suppressedPanelSig = weOpened.panelSig;
+          suppressedPanelUntil = now + MANUAL_SUPPRESS_MS;
           suppressedFull = full;
         }
         panelMisses = 0;
@@ -2023,7 +2055,7 @@ enum AutoApproveScript {
         // card is then vetted on the next scan like any other.
         if (weOpened.kind === 'panel' && !weOpened.clickedAt) {
           const rowBar = findReviewBar();
-          if (rowBar && !isSuppressed(rowBar.sig, suppressedReviewSig)) {
+          if (rowBar && !isSuppressed(rowBar.sig, suppressedReviewSig, suppressedReviewUntil)) {
             const panelSig = weOpened.sig;
             weOpened = { kind: 'review', sig: rowBar.sig, panelSig,
               at: now, clickedAt: 0, manualBefore: manualFpsNow() };
@@ -2044,10 +2076,11 @@ enum AutoApproveScript {
           }
           return false;
         }
-        if (waited >= 5000) {
+        if (waited >= 12000) {
           if (sheet) { try { closeOpenSheet(); } catch (_) {} }
           if (sheet && weOpened.kind === 'review') {
             suppressedReviewSig = weOpened.sig;
+            suppressedReviewUntil = now + EMPTY_SHEET_SUPPRESS_MS;
             suppressedFull = full;
           }
           if (weOpened.kind === 'panel') {
@@ -2069,7 +2102,7 @@ enum AutoApproveScript {
       }
       // Bar gone and nothing open: the pending card was resolved,
       // so a later identical bar is a new card — lift suppression.
-      if (!findReviewBar()) suppressedReviewSig = null;
+      if (!findReviewBar()) { suppressedReviewSig = null; suppressedReviewUntil = 0; }
       // One opener per tick, specific before general: the chat's
       // own Review bar, then (hidden only) the Approvals panel,
       // then (hidden root only) the last-chat fallback. All share

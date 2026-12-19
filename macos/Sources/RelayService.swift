@@ -419,6 +419,23 @@ final class RelayService: @unchecked Sendable {
     return diff == 0
   }
 
+  private func allowedCorsOrigin(_ rawOrigin: String?) -> String? {
+    guard let o = rawOrigin?.trimmingCharacters(in: .whitespacesAndNewlines), !o.isEmpty,
+          let u = URL(string: o),
+          let host = u.host?.lowercased() else { return nil }
+    if host == "fallahibagaskara.github.io" || host == "localhost" || host == "127.0.0.1" {
+      return o
+    }
+    let parts = host.split(separator: ".").compactMap { Int($0) }
+    if parts.count == 4 && parts.allSatisfy({ $0 >= 0 && $0 <= 255 }) {
+      let (a, b) = (parts[0], parts[1])
+      if a == 10 || a == 127 || (a == 192 && b == 168) || (a == 172 && (16...31).contains(b)) || (a == 100 && (64...127).contains(b)) {
+        return o
+      }
+    }
+    return nil
+  }
+
   private func routeHttpRequest(
     conn: NWConnection,
     method: String,
@@ -426,14 +443,16 @@ final class RelayService: @unchecked Sendable {
     headers: [String: String],
     body: Data
   ) {
+    let corsOrigin = allowedCorsOrigin(headers["origin"])
+
     if method == "OPTIONS" {
-      sendHttp(conn: conn, status: "204 No Content", contentType: "text/plain", body: Data())
+      sendHttp(conn: conn, status: "204 No Content", contentType: "text/plain", body: Data(), corsOrigin: corsOrigin)
       return
     }
 
     if path == "/api/health" {
       let json = Data("{\"ok\":true,\"service\":\"muse-switcher-lan\"}".utf8)
-      sendHttp(conn: conn, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
+      sendHttp(conn: conn, status: "200 OK", contentType: "application/json; charset=utf-8", body: json, corsOrigin: corsOrigin)
       return
     }
 
@@ -442,7 +461,7 @@ final class RelayService: @unchecked Sendable {
       let expected = "Bearer \(config.token)"
       guard constantTimeEquals(auth, expected) else {
         let errJson = Data("{\"ok\":false,\"error\":\"Unauthorized or pairing token has been reset\"}".utf8)
-        sendHttp(conn: conn, status: "401 Unauthorized", contentType: "application/json; charset=utf-8", body: errJson)
+        sendHttp(conn: conn, status: "401 Unauthorized", contentType: "application/json; charset=utf-8", body: errJson, corsOrigin: corsOrigin)
         return
       }
       guard
@@ -450,7 +469,7 @@ final class RelayService: @unchecked Sendable {
         let rpcMethod = obj["method"] as? String
       else {
         let errJson = Data("{\"ok\":false,\"error\":\"Invalid request JSON format\"}".utf8)
-        sendHttp(conn: conn, status: "400 Bad Request", contentType: "application/json; charset=utf-8", body: errJson)
+        sendHttp(conn: conn, status: "400 Bad Request", contentType: "application/json; charset=utf-8", body: errJson, corsOrigin: corsOrigin)
         return
       }
       let rpcParams = (obj["params"] as? [String: Any]) ?? [:]
@@ -465,42 +484,65 @@ final class RelayService: @unchecked Sendable {
         if let e = res.error { payload["error"] = e }
         let outData = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"ok\":false,\"error\":\"Serialization failed\"}".utf8)
         self.queue.async {
-          self.sendHttp(conn: conn, status: "200 OK", contentType: "application/json; charset=utf-8", body: outData)
+          self.sendHttp(conn: conn, status: "200 OK", contentType: "application/json; charset=utf-8", body: outData, corsOrigin: corsOrigin)
         }
       }
       return
     }
 
-    // Serve static Mobile PWA files
+    // Serve static Mobile PWA files with canonical symlink-resolved prefix verification
     if method == "GET" {
       let cleanPath = path == "/" ? "index.html" : String(path.dropFirst())
-      if cleanPath.contains("..") || cleanPath.contains("\\") {
-        sendHttp(conn: conn, status: "403 Forbidden", contentType: "text/plain", body: Data("Forbidden".utf8))
+      let lowerPath = cleanPath.lowercased()
+      if cleanPath.isEmpty
+        || cleanPath.hasPrefix("/")
+        || cleanPath.contains("..")
+        || cleanPath.contains("\\")
+        || cleanPath.contains(":")
+        || lowerPath.contains("%2e")
+        || lowerPath.contains("%5c")
+        || lowerPath.contains("%00")
+        || cleanPath.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f })
+      {
+        sendHttp(conn: conn, status: "403 Forbidden", contentType: "text/plain", body: Data("Forbidden".utf8), corsOrigin: corsOrigin)
         return
       }
-      let fileUrl = mobileDistDir.appendingPathComponent(cleanPath)
-      if FileManager.default.fileExists(atPath: fileUrl.path), let fileData = try? Data(contentsOf: fileUrl) {
-        sendHttp(conn: conn, status: "200 OK", contentType: Self.mimeType(for: fileUrl.pathExtension), body: fileData)
+      let resolvedRoot = mobileDistDir.standardizedFileURL.resolvingSymlinksInPath()
+      let rootPrefix = resolvedRoot.path.hasSuffix("/") ? resolvedRoot.path : (resolvedRoot.path + "/")
+      let resolvedFile = mobileDistDir.appendingPathComponent(cleanPath).standardizedFileURL.resolvingSymlinksInPath()
+      guard resolvedFile.path.hasPrefix(rootPrefix) else {
+        sendHttp(conn: conn, status: "403 Forbidden", contentType: "text/plain", body: Data("Forbidden".utf8), corsOrigin: corsOrigin)
+        return
+      }
+      var isDir: ObjCBool = false
+      if FileManager.default.fileExists(atPath: resolvedFile.path, isDirectory: &isDir),
+         !isDir.boolValue,
+         let fileData = try? Data(contentsOf: resolvedFile) {
+        sendHttp(conn: conn, status: "200 OK", contentType: Self.mimeType(for: resolvedFile.pathExtension), body: fileData, corsOrigin: corsOrigin)
         return
       }
       // Fallback SPA index.html
-      let indexUrl = mobileDistDir.appendingPathComponent("index.html")
+      let indexUrl = resolvedRoot.appendingPathComponent("index.html")
       if FileManager.default.fileExists(atPath: indexUrl.path), let indexData = try? Data(contentsOf: indexUrl) {
-        sendHttp(conn: conn, status: "200 OK", contentType: "text/html; charset=utf-8", body: indexData)
+        sendHttp(conn: conn, status: "200 OK", contentType: "text/html; charset=utf-8", body: indexData, corsOrigin: corsOrigin)
         return
       }
-      sendHttp(conn: conn, status: "404 Not Found", contentType: "text/plain; charset=utf-8", body: Data("Mobile UI bundle not found".utf8))
+      sendHttp(conn: conn, status: "404 Not Found", contentType: "text/plain; charset=utf-8", body: Data("Mobile UI bundle not found".utf8), corsOrigin: corsOrigin)
       return
     }
 
-    sendHttp(conn: conn, status: "405 Method Not Allowed", contentType: "text/plain", body: Data("Method Not Allowed".utf8))
+    sendHttp(conn: conn, status: "405 Method Not Allowed", contentType: "text/plain", body: Data("Method Not Allowed".utf8), corsOrigin: corsOrigin)
   }
 
-  private func sendHttp(conn: NWConnection, status: String, contentType: String, body: Data) {
+  private func sendHttp(conn: NWConnection, status: String, contentType: String, body: Data, corsOrigin: String? = nil) {
     var head = "HTTP/1.1 \(status)\r\n"
     head += "Content-Type: \(contentType)\r\n"
     head += "Content-Length: \(body.count)\r\n"
-    head += "Access-Control-Allow-Origin: *\r\n"
+    if let orig = corsOrigin {
+      head += "Access-Control-Allow-Origin: \(orig)\r\n"
+      head += "Vary: Origin\r\n"
+    }
+    head += "X-Content-Type-Options: nosniff\r\n"
     head += "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
     head += "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
     head += "Cache-Control: no-cache\r\n"
@@ -680,7 +722,8 @@ final class RelayService: @unchecked Sendable {
 
     // Step 3: Real WebSocket handshake + ping/pong
     let diagRoom = "diag\(generateRandomHex(6))"
-    guard let wsUrl = URL(string: "\(norm.wsBase)/ws?room=\(diagRoom)&role=host") else {
+    let diagToken = generateRandomHex(16)
+    guard let wsUrl = URL(string: "\(norm.wsBase)/ws?room=\(diagRoom)&role=host&token=\(diagToken)") else {
       steps.append(["id": "ws", "label": "Live encrypted channel handshake (WebSocket)", "ok": false, "detail": "Invalid WebSocket address"])
       return ["ok": false, "normalizedUrl": norm.wsBase, "summary": "WebSocket channel unavailable", "hint": "Check the address format", "steps": steps]
     }
@@ -790,7 +833,16 @@ final class RelayService: @unchecked Sendable {
       wsBase = "ws://" + wsBase.dropFirst(7)
     }
     while wsBase.hasSuffix("/") { wsBase.removeLast() }
-    guard let url = URL(string: "\(wsBase)/ws?room=\(config.roomId)&role=host") else {
+    let hostToken: String = {
+      if let rawKey = Self.decodeBase64Url(config.e2eeKey), rawKey.count == 32 {
+        var payload = Data("muse-relay-host:".utf8)
+        payload.append(rawKey)
+        let digest = SHA256.hash(data: payload)
+        return digest.map { String(format: "%02x", $0) }.joined()
+      }
+      return config.token
+    }()
+    guard let url = URL(string: "\(wsBase)/ws?room=\(config.roomId)&role=host&token=\(hostToken)") else {
       state.error = "Invalid public relay address format"
       return
     }

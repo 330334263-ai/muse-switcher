@@ -1,3 +1,4 @@
+use crate::proxy_relay::{parse_authenticated_upstream, ProxyRelay};
 use crate::models::{
   now_ms, BackupEnvelope, BackupPayload, BackupSummary, CookieSpec, ProxyTestResult, WebDavConfig,
   WebDavPushResult, WebDavTestResult,
@@ -428,7 +429,10 @@ pub fn decrypt_backup_envelope(raw: &[u8], passphrase: &str) -> Result<BackupPay
   let mut combined = Vec::with_capacity(ct.len() + tag.len());
   combined.extend_from_slice(&ct);
   combined.extend_from_slice(&tag);
-  let iters = env.iterations.max(10_000);
+  if env.iterations < 10_000 || env.iterations > 1_000_000 {
+    return Err("Backup encryption iteration count outside the safe range (10,000-1,000,000)".to_string());
+  }
+  let iters = env.iterations;
 
   let try_decrypt = |pw: &str| -> Result<Vec<u8>, ()> {
     let mut key = [0u8; 32];
@@ -519,10 +523,34 @@ pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
       };
     }
   };
-  let mut builder = reqwest::Client::builder()
-    .timeout(Duration::from_secs(10))
-    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+  // Authenticated proxies are
+  // tested through a temporary loopback relay so the measurement
+  // covers the whole path the webview will actually use:
+  // relay -> [front] -> upstream -> muse.ai.
+  let mut relay: Option<ProxyRelay> = None;
+  let mut effective: Option<String> = norm.clone();
   if let Some(p) = &norm {
+    if let Some(upstream) = parse_authenticated_upstream(p) {
+      match ProxyRelay::start(upstream, p.clone()).await {
+        Ok(r) => {
+          effective = Some(format!("socks5://127.0.0.1:{}", r.port));
+          relay = Some(r);
+        }
+        Err(e) => {
+          return ProxyTestResult {
+            ok: false,
+            status_code: None,
+            latency_ms: start.elapsed().as_millis() as i64,
+            message: format!("Could not start the local proxy relay: {e}"),
+          };
+        }
+      }
+    }
+  }
+  let mut builder = reqwest::Client::builder()
+    .timeout(Duration::from_secs(20))
+    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+  if let Some(p) = &effective {
     match reqwest::Proxy::all(p) {
       Ok(px) => builder = builder.proxy(px),
       Err(e) => {
@@ -543,16 +571,12 @@ pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
       message: "创建网络客户端失败".into(),
     };
   };
-  match client.get("https://muse.ai/").send().await {
+  let result = match client.get("https://muse.ai/").send().await {
     Ok(resp) => {
       let code = resp.status().as_u16() as i32;
       let ms = start.elapsed().as_millis() as i64;
       let ok = code < 500;
-      let auth_warning = norm
-        .as_deref()
-        .filter(|p| proxy_has_credentials(p))
-        .map(|_| " — warning: this test uses your proxy username/password, but Windows WebView2 cannot send proxy credentials, so the account view will fail through this proxy. Use an IP-whitelisted or no-auth proxy on Windows.")
-        .unwrap_or("");
+      let auth_warning = "";
       ProxyTestResult {
         ok,
         status_code: Some(code),
@@ -570,7 +594,11 @@ pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
       latency_ms: start.elapsed().as_millis() as i64,
       message: "Proxy unavailable (connection failed)".to_string(),
     },
+  };
+  if let Some(r) = relay {
+    r.stop();
   }
+  result
 }
 
 fn webdav_remote_url(cfg: &WebDavConfig) -> Result<String, String> {

@@ -46,6 +46,21 @@ export default {
   },
 };
 
+function constantTimeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function sha256Hex(str) {
+  const bytes = new TextEncoder().encode(str);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export class RelayRoom {
   constructor(state) {
     this.state = state;
@@ -55,10 +70,27 @@ export class RelayRoom {
     const url = new URL(request.url);
     const role = url.searchParams.get("role") === "host" ? "host" : "client";
 
+    // Authenticate desktop host registration (persisting SHA-256 hash of host token in DO storage)
+    if (role === "host") {
+      const token = (url.searchParams.get("token") || "").trim();
+      if (token.length < 16 || token.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(token)) {
+        return new Response("Forbidden: host token required", { status: 403, headers: CORS_HEADERS });
+      }
+      const tokenHash = await sha256Hex(token);
+      const storedHash = await this.state.storage.get("hostTokenHash");
+      if (storedHash) {
+        if (!constantTimeEqual(tokenHash, storedHash)) {
+          return new Response("Forbidden: invalid host token", { status: 403, headers: CORS_HEADERS });
+        }
+      } else {
+        await this.state.storage.put("hostTokenHash", tokenHash);
+      }
+    }
+
     const pair = new WebSocketPair();
     const [clientSide, serverSide] = Object.values(pair);
 
-    // If a new desktop host connects, replace stale host sockets in this room
+    // If the authenticated desktop host reconnects, replace stale host sockets in this room
     if (role === "host") {
       for (const oldHost of this.state.getWebSockets("host")) {
         try {

@@ -33,6 +33,8 @@ const api: MuseDesktopApi = createNativeMuseApi();
 let snapshot: ManagerSnapshot | null = null;
 let localToast: { text: string; isError: boolean } | null = null;
 let dismissedSnapshotNotice: string | null = null;
+let lastSeenSnapshotNotice: string | null = null;
+let snapshotNoticeTimer: number | null = null;
 let toastTimer: number | null = null;
 
 // Local UI state
@@ -1404,7 +1406,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} Migrate a legacy extension backup</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>Current version v${esc(snapshot?.appVersion || "1.8.4")}</span>
+                <span>Current version v${esc(snapshot?.appVersion || "1.8.5")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">Check for updates</button>
                 <span>·</span>
@@ -1954,14 +1956,26 @@ function renderSkillsPluginsStage(): string {
   `;
 }
 
+function renderSubViewNotice(): string {
+  if (localToast) {
+    return `<div class="notice-bar ${localToast.isError ? "error" : ""}" style="margin:0">
+      <span class="notice-bar-text">${esc(localToast.text)}</span>
+      <button class="notice-bar-close" id="btn-dismiss-notice" title="Dismiss">${ICO.close}</button>
+    </div>`;
+  }
+  if (snapshot?.notice && snapshot.notice !== dismissedSnapshotNotice) {
+    return `<div class="notice-bar" style="margin:0">
+      <span class="notice-bar-text">${esc(snapshot.notice)}</span>
+      <button class="notice-bar-close" id="btn-dismiss-notice" title="Dismiss">${ICO.close}</button>
+    </div>`;
+  }
+  return "";
+}
+
 function renderSyncStage(): string {
   if (!snapshot) return `<main class="stage"></main>`;
   const wd = snapshot.settings.webdav;
-  const noticeHtml = localToast
-    ? `<div class="notice-bar ${localToast.isError ? "error" : ""}" style="margin:0">${esc(localToast.text)}</div>`
-    : snapshot.notice
-      ? `<div class="notice-bar" style="margin:0">${esc(snapshot.notice)}</div>`
-      : "";
+  const noticeHtml = renderSubViewNotice();
 
   return `
     <main class="stage">
@@ -2044,11 +2058,7 @@ function renderSettingsStage(): string {
   const isUpdating = upd?.status === "downloading" || upd?.status === "installing";
   const pct = Math.round((upd?.progress || 0) * 100);
 
-  const noticeHtml = localToast
-    ? `<div class="notice-bar ${localToast.isError ? "error" : ""}" style="margin:0">${esc(localToast.text)}</div>`
-    : snapshot.notice
-      ? `<div class="notice-bar" style="margin:0">${esc(snapshot.notice)}</div>`
-      : "";
+  const noticeHtml = renderSubViewNotice();
 
   return `
     <main class="stage">
@@ -2457,6 +2467,7 @@ function renderModal(): string {
               }
             `
             }
+            <div class="hint-text" style="margin-top:10px;font-size:11.5px;opacity:.85">Safety note: pairing credentials live in the QR link and phone local storage. After screen-sharing or changing phones, use “Reset pairing key” below to invalidate old tokens immediately.</div>
           </div>
           <div class="modal-foot" style="justify-content:space-between">
             <button class="btn sm" id="btn-reset-relay-secrets" title="Immediately invalidate the old QR code and paired phones">Reset pairing key</button>
@@ -2630,7 +2641,7 @@ function renderModal(): string {
                 <button class="btn sm" id="btn-test-proxy">Test connection</button>
               </div>
               ${modal.proxyTestMsg ? `<div class="hint-text">${esc(modal.proxyTestMsg)}</div>` : ""}
-              <div class="hint-text">Save applies immediately — the account reloads through the new proxy (login kept, popups closed), no app restart, and its badge shows the verified exit IP. A dead proxy shows an error instead of silently using your real IP.${snapshot?.platform === "win32" ? " Windows note: WebView2 cannot send a proxy username/password, so an authenticated proxy will fail in the account view even when Test connection (which does use the credentials) says reachable — use an IP-whitelisted or no-auth proxy on Windows." : ""}</div>
+              <div class="hint-text">Save applies immediately — the account reloads through the new proxy (login kept, popups closed), no app restart, and its badge shows the verified exit IP. A dead proxy shows an error instead of silently using your real IP.${snapshot?.platform === "win32" ? " On Windows, a proxy with username/password is routed through a local loopback relay, so authenticated HTTP/SOCKS5 proxies work in the account view too." : ""}</div>
             </div>
             <div class="field">
               <label>Custom time zone (optional, e.g. America/Los_Angeles, Asia/Shanghai)</label>
@@ -3270,6 +3281,29 @@ function render(): void {
   applyDynamicAvatarAccent();
   const root = document.getElementById("app");
   if (!root || !snapshot) return;
+
+  const curNotice = snapshot.notice || null;
+  if (curNotice !== lastSeenSnapshotNotice) {
+    lastSeenSnapshotNotice = curNotice;
+    if (snapshotNoticeTimer !== null) {
+      window.clearTimeout(snapshotNoticeTimer);
+      snapshotNoticeTimer = null;
+    }
+    if (curNotice) {
+      if (dismissedSnapshotNotice === curNotice) {
+        dismissedSnapshotNotice = null;
+      }
+      snapshotNoticeTimer = window.setTimeout(() => {
+        snapshotNoticeTimer = null;
+        if (snapshot?.notice === curNotice) {
+          dismissedSnapshotNotice = curNotice;
+          render();
+        }
+      }, 5000);
+    } else {
+      dismissedSnapshotNotice = null;
+    }
+  }
 
   if (appLocked && privacyPin) {
     lastRenderedShellHtml = "";

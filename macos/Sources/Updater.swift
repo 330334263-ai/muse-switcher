@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 
 private let GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/fallahibagaskara/muse-switcher/releases/latest"
@@ -280,18 +281,53 @@ private func downloadViaCurlFallback(
   }.value
 }
 
+private func isTrustedMacReleaseUrl(_ url: URL) -> Bool {
+  guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
+  return host == "github.com"
+    || host == "objects.githubusercontent.com"
+    || host == "release-assets.githubusercontent.com"
+}
+
+private func fetchExpectedZipSha256(downloadUrl: String, currentVersion: String) async throws -> String {
+  guard let shaUrl = URL(string: "\(downloadUrl).sha256"), isTrustedMacReleaseUrl(shaUrl) else {
+    throw AppError("Invalid SHA-256 checksum file URL")
+  }
+  var req = URLRequest(url: shaUrl)
+  req.timeoutInterval = 20
+  req.setValue("MuseSwitcher/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+  let cfg = URLSessionConfiguration.ephemeral
+  cfg.timeoutIntervalForRequest = 20
+  let session = URLSession(configuration: cfg)
+  defer { session.finishTasksAndInvalidate() }
+  let (data, resp) = try await session.data(for: req)
+  let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+  guard code == 200 else {
+    throw AppError("This release has no official .sha256 checksum file (HTTP \(code)); auto-update stopped for safety, download manually from GitHub")
+  }
+  let text = String(data: data, encoding: .utf8) ?? ""
+  let first = text.split(whereSeparator: { $0.isWhitespace }).first.map { String($0).lowercased() } ?? ""
+  let hexSet = CharacterSet(charactersIn: "0123456789abcdef")
+  guard first.count == 64 && first.unicodeScalars.allSatisfy({ hexSet.contains($0) }) else {
+    throw AppError("Official .sha256 checksum file is malformed; auto-update stopped")
+  }
+  return first
+}
+
 func downloadAndPrepareAutoUpdate(
   downloadUrl: String,
   expectedSize: Int64?,
   currentVersion: String,
   onProgress: @escaping @Sendable (String, Double, String) -> Void
 ) async throws -> (scriptArgs: [String], targetAppPath: String) {
-  guard let url = URL(string: downloadUrl) else {
-    throw AppError("Invalid download URL")
+  guard let url = URL(string: downloadUrl), isTrustedMacReleaseUrl(url) else {
+    throw AppError("Update download URL is not a trusted GitHub release URL; blocked")
   }
   guard downloadUrl.lowercased().hasSuffix(".zip") else {
     throw AppError("This release only provides a non-ZIP package. Click \"Go to GitHub\" to install it manually")
   }
+
+  onProgress("downloading", 0.03, "Fetching official SHA-256 checksum…")
+  let expectedSha256 = try await fetchExpectedZipSha256(downloadUrl: downloadUrl, currentVersion: currentVersion)
 
   let workDir = FileManager.default.temporaryDirectory
     .appendingPathComponent("muse-switcher-update-\(UUID().uuidString.prefix(8))", isDirectory: true)
@@ -352,7 +388,15 @@ func downloadAndPrepareAutoUpdate(
     }
   }
 
-  onProgress("installing", 0.86, "Extracting update package…")
+  onProgress("installing", 0.84, "Verifying update package SHA-256…")
+  let zipData = try Data(contentsOf: zipFile, options: .mappedIfSafe)
+  let actualSha256 = SHA256.hash(data: zipData).map { String(format: "%02x", $0) }.joined()
+  guard actualSha256 == expectedSha256 else {
+    try? FileManager.default.removeItem(at: workDir)
+    throw AppError("Update package SHA-256 check failed (expected  \(expectedSha256.prefix(12))…, got  \(actualSha256.prefix(12))…); the file may be damaged or tampered with")
+  }
+
+  onProgress("installing", 0.86, "SHA-256 verified, extracting update package…")
   let ditto = Process()
   ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
   ditto.arguments = ["-xk", zipFile.path, extractDir.path]
@@ -433,15 +477,25 @@ func spawnSwapAndRelaunchHelper(scriptArgs: [String]) throws {
   try innerScript.write(to: helperScript, atomically: true, encoding: .utf8)
   try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helperScript.path)
 
+  // Write updater log to user-private ~/Library/Logs/MuseSwitcher instead of world-writable /tmp
+  let logDir = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Logs/MuseSwitcher", isDirectory: true)
+  try? FileManager.default.createDirectory(
+    at: logDir,
+    withIntermediateDirectories: true,
+    attributes: [.posixPermissions: 0o700]
+  )
+  let logFile = logDir.appendingPathComponent("updater.log")
+
   // Launch truly detached via nohup so parent app termination never interrupts the swap/relaunch
   let launcher = Process()
   launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
   launcher.arguments = [
     "-c",
-    "nohup /bin/sh \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" </dev/null >/tmp/muse-switcher-updater.log 2>&1 &",
+    "nohup /bin/sh \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" </dev/null >>\"$6\" 2>&1 &",
     "muse-updater-launcher",
     helperScript.path,
-  ] + scriptArgs
+  ] + scriptArgs + [logFile.path]
   launcher.standardInput = FileHandle.nullDevice
   launcher.standardOutput = FileHandle.nullDevice
   launcher.standardError = FileHandle.nullDevice

@@ -99,6 +99,27 @@ to its authors.
 - **Release safety** — CI builds for every platform, and a release check
   that refuses to ship stale or wrong-version assets.
 
+### New in v1.8.5
+
+- **Windows authenticated proxy** — HTTP/SOCKS5 proxies with
+  username/password now work on Windows through a local loopback relay
+  (WebView2 itself cannot send proxy credentials); no IP whitelist
+  needed. If the relay cannot start, the account is not opened direct.
+- **Windows HttpOnly cookies** — cookie import/export and encrypted
+  backup sync on Windows now use the native WebView2 cookie store, so
+  HttpOnly session cookies are included.
+- **Security hardening (upstream v1.8.0–v1.8.2, cherry-picked and
+  credited)** — updater downloads are restricted to trusted GitHub
+  release URLs and verified against the official SHA-256 checksum
+  before installing; webhook targets must be public HTTPS; relay
+  CORS/token handling tightened; stronger backup key derivation.
+- **Auto-approve outside chat (iOS & Android)** — approval/Review
+  cards are now detected and handled without opening the chat,
+  matching desktop: entries labelled only via accessibility text are
+  recognised, and a slow-rendering sheet no longer suppresses the
+  task indefinitely. Filtered danger cards stay manual and
+  "Always allow" is still never auto-clicked.
+
 ### New in v1.8.4
 
 - **Mobile redesign (iOS & Android)** — bottom tabs Accounts / Monitor / + /

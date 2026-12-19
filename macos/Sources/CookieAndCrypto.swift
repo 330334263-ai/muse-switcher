@@ -620,6 +620,9 @@ struct EncryptedBackupEnvelope: Codable {
 }
 
 private func pbkdf2Sha256(password: String, salt: Data, iterations: Int) throws -> SymmetricKey {
+  guard (10_000...1_000_000).contains(iterations) else {
+    throw AppError("Backup encryption iteration count outside the safe range (10,000-1,000,000)")
+  }
   var derived = Data(count: 32)
   let pwData = Data(password.utf8)
   let status = derived.withUnsafeMutableBytes { outPtr in
@@ -686,7 +689,10 @@ func decryptBackupEnvelope(_ rawData: Data, passphrase: String) throws -> Backup
         let ct = Data(base64Encoded: env.ciphertext) else {
     throw AppError("Backup file data is corrupted")
   }
-  let key = try pbkdf2Sha256(password: pass, salt: salt, iterations: max(10_000, env.iterations))
+  guard (10_000...1_000_000).contains(env.iterations) else {
+    throw AppError("Backup encryption iteration count outside the safe range (10,000-1,000,000)")
+  }
+  let key = try pbkdf2Sha256(password: pass, salt: salt, iterations: env.iterations)
   do {
     let box = try AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: iv), ciphertext: ct, tag: tag)
     let plain = try AES.GCM.open(box, using: key)

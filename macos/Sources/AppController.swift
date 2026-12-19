@@ -3003,7 +3003,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return try toJsonObj(persistAndEmit())
 
     case "reloadActiveMuse":
-      if let id = activeAccountId { warmPool[id]?.webView.reload() }
+      if let id = activeAccountId { warmPool[id]?.webView.reloadFromOrigin() }
       return true
 
     case "navigateActiveMuse":

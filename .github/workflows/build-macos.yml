@@ -38,11 +38,8 @@ jobs:
         run: npm run build:app
 
       - name: Build branded DMG
-        # hdiutil + Finder styling run headless on the macOS runner; the
-        # script already tolerates a missing Finder session (osascript || true).
-        # Keep the job green if DMG creation fails: the .app/.zip are the
-        # primary artifacts.
-        continue-on-error: true
+        # No continue-on-error: a failed DMG used to stay green and the
+        # release silently shipped without the x86_64 dmg.
         run: bash scripts/build-dmg.sh
 
       - name: Package .app zip and checksums
@@ -51,11 +48,13 @@ jobs:
           ARCH=$(uname -m)
           mkdir -p dist-release
           ditto -c -k --keepParent "dist/Muse Switcher.app" "dist-release/Muse-Switcher-${VER}-macOS-${ARCH}.zip"
-          if [ -f "dist/release-${VER}/Muse-Switcher-${VER}-macOS-${ARCH}.dmg" ]; then
-            cp "dist/release-${VER}/Muse-Switcher-${VER}-macOS-${ARCH}.dmg" dist-release/
-          fi
+          test -f "dist/release-${VER}/Muse-Switcher-${VER}-macOS-${ARCH}.dmg"
+          cp "dist/release-${VER}/Muse-Switcher-${VER}-macOS-${ARCH}.dmg" dist-release/
           cd dist-release
-          shasum -a 256 * > SHA256SUMS-${VER}.txt
+          # The updater verifies the zip against this per-file checksum
+          # before installing; SHA256SUMS is regenerated complete at
+          # release closing, never uploaded partial from here.
+          shasum -a 256 "Muse-Switcher-${VER}-macOS-${ARCH}.zip" > "Muse-Switcher-${VER}-macOS-${ARCH}.zip.sha256"
           ls -la
 
       - name: Upload macOS artifacts
@@ -81,5 +80,11 @@ jobs:
             echo "Release $TAG does not exist yet; skipping release upload (download from workflow artifacts instead)."
             exit 0
           fi
-          gh release upload "$TAG" dist-release/* --clobber
+          VER=$(node -p "require('./package.json').version")
+          ARCH=$(uname -m)
+          gh release upload "$TAG" \
+            "dist-release/Muse-Switcher-${VER}-macOS-${ARCH}.dmg" \
+            "dist-release/Muse-Switcher-${VER}-macOS-${ARCH}.zip" \
+            "dist-release/Muse-Switcher-${VER}-macOS-${ARCH}.zip.sha256" \
+            --clobber
           echo "Uploaded macOS artifacts to GitHub Release $TAG"
