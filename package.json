@@ -12,7 +12,7 @@
     "build:dmg": "bash scripts/build-dmg.sh",
     "build:win": "npm run audit:gate && npm run build:ui && npm run build:mobile && cd windows && npx --yes @tauri-apps/cli@2 build --bundles nsis",
     "start": "npm run build:app && open \"dist/Muse Switcher.app\"",
-    "test": "tsc -p tsconfig.tests.json && node --test dist-tests/tests/*.test.js"
+    "test": "tsc -p tsconfig.tests.json && node --test dist-tests/tests/account-network.test.js dist-tests/tests/core.test.js dist-tests/tests/group-v19.test.js dist-tests/tests/relay.test.js dist-tests/tests/usage.test.js"
   },
   "keywords": [
     "muse",
