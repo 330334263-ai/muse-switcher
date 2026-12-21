@@ -154,7 +154,9 @@ func testAccountProxy(_ rawProxy: String?) async throws -> ProxyTestResult {
   if let p = proxyUrl {
     // Test through the exact ProxyConfiguration (including credentials)
     // the account web view will use. The old connectionProxyDictionary
-    // path carried no username/password at all.
+    // path carried no username/password at all. Fail closed if the
+    // proxy cannot be represented: never test direct and call it the
+    // proxy's result.
     guard let proxyCfg = makeProxyConfiguration(from: p) else {
       return ProxyTestResult(ok: false, latencyMs: 0, statusCode: nil, targetHost: targetHost, usedProxy: true, message: "Proxy unavailable (the host or port is not usable)")
     }
@@ -165,20 +167,102 @@ func testAccountProxy(_ rawProxy: String?) async throws -> ProxyTestResult {
   defer { session.invalidateAndCancel() }
   var req = URLRequest(url: URL(string: "https://muse.ai/")!)
   req.httpMethod = "HEAD"
+  var result: ProxyTestResult
   do {
     let (_, resp) = try await session.data(for: req)
     let ms = Int(Date().timeIntervalSince(start) * 1000)
     let code = (resp as? HTTPURLResponse)?.statusCode
     if proxyUrl == nil {
-      return ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: false, message: "Direct connection OK · \(ms) ms (HTTP \(code ?? 200))")
+      result = ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: false, message: "Direct connection OK · \(ms) ms (HTTP \(code ?? 200))")
+    } else {
+      result = ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: true, message: "Proxy reachable · \(ms) ms (HTTP \(code ?? 200))")
     }
-    return ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: true, message: "Proxy reachable · \(ms) ms (HTTP \(code ?? 200))")
   } catch {
     let ms = Int(Date().timeIntervalSince(start) * 1000)
     if proxyUrl == nil {
-      return ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: false, message: "Connection failed (\(error.localizedDescription), took \(ms) ms)")
+      result = ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: false, message: "Connection failed (\(error.localizedDescription), took \(ms) ms)")
+    } else {
+      result = ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: true, message: "Proxy unavailable (\(error.localizedDescription), took \(ms) ms)")
     }
-    return ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: true, message: "Proxy unavailable (\(error.localizedDescription), took \(ms) ms)")
+  }
+  // Same session, so the same proxy (credentials included, via the exact
+  // ProxyConfiguration the account web view uses) — see lookupExitIp.
+  // Runs after the latency above was captured and even when muse.ai
+  // failed, since "proxy works, muse.ai doesn't" needs a different fix
+  // than "proxy is down". Only when a proxy is configured: without one
+  // there is no proxy exit to report and asking would send the real IP
+  // to a third party the user never asked to involve.
+  if proxyUrl != nil {
+    let exit = await lookupExitIp(session: session)
+    result.exitIp = exit.ip
+    result.exitCountry = exit.country
+    result.exitIpError = exit.error
+  }
+  return result
+}
+
+/// Cloudflare's trace endpoint echoes back the address it saw the request
+/// come from (`ip=`) plus that address's country (`loc=`), as plain
+/// `key=value` lines. One HTTPS request, no API key, no new dependency.
+/// `colo=` is ignored on purpose: it's the Cloudflare data centre that
+/// answered, not where the exit is.
+private let exitIpTraceUrl = URL(string: "https://www.cloudflare.com/cdn-cgi/trace")!
+
+private func parseCloudflareTrace(_ body: String) -> (ip: String, country: String?)? {
+  var ip: String?
+  var country: String?
+  for line in body.split(separator: "\n") {
+    guard let eq = line.firstIndex(of: "=") else { continue }
+    let key = line[line.startIndex..<eq].trimmingCharacters(in: .whitespacesAndNewlines)
+    let value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
+    switch key {
+    case "ip":
+      // Validate it as an address rather than trusting the text, so a
+      // captive portal or a hijacked response can't put its own text in
+      // the UI as if it were an IP.
+      var v4 = in_addr()
+      var v6 = in6_addr()
+      if inet_pton(AF_INET, value, &v4) == 1 || inet_pton(AF_INET6, value, &v6) == 1 {
+        ip = value
+      }
+    case "loc":
+      // loc is a country code, but Cloudflare also sends XX (unknown) and
+      // T1 (Tor). Only surface a real two-letter code.
+      if value.count == 2, value.allSatisfy({ $0.isASCII && $0.isLetter }) {
+        let code = value.uppercased()
+        if code != "XX" { country = code }
+      }
+    default:
+      break
+    }
+  }
+  guard let ip else { return nil }
+  return (ip, country)
+}
+
+/// Look up the exit IP through the session the caller configured for the
+/// proxy. Taking that session is the whole point: there is no second
+/// session and no retry without the proxy, because a direct fallback would
+/// both expose the machine's real IP and report it as if it were the
+/// proxy's. The no-proxy case never calls this at all.
+private func lookupExitIp(session: URLSession) async -> (ip: String?, country: String?, error: String?) {
+  var req = URLRequest(url: exitIpTraceUrl)
+  req.httpMethod = "GET"
+  req.timeoutInterval = 10
+  do {
+    let (data, resp) = try await session.data(for: req)
+    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+    guard code == 200 else { return (nil, nil, "Lookup endpoint returned HTTP \(code)") }
+    guard data.count <= 8 * 1024 else { return (nil, nil, "Lookup endpoint response too large; not parsed") }
+    guard let parsed = parseCloudflareTrace(String(decoding: data, as: UTF8.self)) else {
+      return (nil, nil, "No valid exit IP in the response")
+    }
+    return (parsed.ip, parsed.country, nil)
+  } catch {
+    // The session may hold proxy credentials (ProxyConfiguration), but
+    // URLSession errors do not echo them; only the localized description
+    // is surfaced.
+    return (nil, nil, error.localizedDescription)
   }
 }
 
@@ -194,21 +278,42 @@ func renderMacroTemplate(_ template: String, input: String, account: String, url
     .replacingOccurrences(of: "{{date}}", with: dateStr)
 }
 
+func isValidGroupImageDataUrl(_ raw: String) -> Bool {
+  let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+  guard s.count >= 32, s.count <= 6_000_000 else { return false }
+  let lower = s.lowercased()
+  return lower.hasPrefix("data:image/png;base64,")
+    || lower.hasPrefix("data:image/jpeg;base64,")
+    || lower.hasPrefix("data:image/jpg;base64,")
+    || lower.hasPrefix("data:image/webp;base64,")
+    || lower.hasPrefix("data:image/gif;base64,")
+}
+
 func executeOpenAiApiTurn(
   agent: ExternalAgentRecord,
   systemPrompt: String,
   userPrompt: String,
+  attachments: [GroupChatAttachment] = [],
   onProgress: @escaping @Sendable (String) -> Void
 ) async throws -> String {
   let cleanBase = agent.baseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
   let endpointStr = cleanBase.hasSuffix("/chat/completions") ? cleanBase : "\(cleanBase)/chat/completions"
   guard let endpoint = URL(string: endpointStr) else { throw AppError("Invalid API Base URL") }
 
-  var messages: [[String: String]] = []
+  var messages: [[String: Any]] = []
   if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
     messages.append(["role": "system", "content": systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)])
   }
-  messages.append(["role": "user", "content": userPrompt])
+  let validAttachments = attachments.filter { isValidGroupImageDataUrl($0.dataUrl) }
+  if validAttachments.isEmpty {
+    messages.append(["role": "user", "content": userPrompt])
+  } else {
+    var parts: [[String: Any]] = [["type": "text", "text": userPrompt]]
+    for att in validAttachments {
+      parts.append(["type": "image_url", "image_url": ["url": att.dataUrl]])
+    }
+    messages.append(["role": "user", "content": parts])
+  }
 
   let bodyObj: [String: Any] = ["model": agent.model, "stream": true, "messages": messages]
   var req = URLRequest(url: endpoint)
@@ -251,6 +356,7 @@ func executeOpenAiApiTurn(
   var acc = ""
   var lastEmit = Date.distantPast
   for try await rawLine in bytes.lines {
+    if Task.isCancelled { throw CancellationError() }
     let line = rawLine.trimmingCharacters(in: .whitespaces)
     guard line.hasPrefix("data:") else { continue }
     let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
@@ -282,87 +388,147 @@ func executeLocalCliTurn(
   fullPrompt: String,
   onProgress: @escaping @Sendable (String) -> Void
 ) async throws -> String {
-  try await withCheckedThrowingContinuation { cont in
-    DispatchQueue.global(qos: .userInitiated).async {
-      let proc = Process()
-      let usesPlaceholder = agent.args.contains(where: { $0.contains("{prompt}") })
-      let finalArgs = usesPlaceholder ? agent.args.map { $0.replacingOccurrences(of: "{prompt}", with: fullPrompt) } : agent.args
-      proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-      proc.arguments = [agent.command] + finalArgs
-      if let wd = agent.workdir, !wd.isEmpty {
-        proc.currentDirectoryURL = URL(fileURLWithPath: wd)
-      }
-      var env = ProcessInfo.processInfo.environment
-      let home = NSHomeDirectory()
-      let extras = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "\(home)/.local/bin", "\(home)/.npm-global/bin", "\(home)/.cargo/bin"]
-      env["PATH"] = ([env["PATH"] ?? ""] + extras).filter { !$0.isEmpty }.joined(separator: ":")
-      proc.environment = env
+  final class ProcBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var proc: Process?
+    private var cancelled = false
 
-      let outPipe = Pipe()
-      let errPipe = Pipe()
-      let inPipe = Pipe()
-      proc.standardOutput = outPipe
-      proc.standardError = errPipe
-      if !usesPlaceholder { proc.standardInput = inPipe }
-
-      var stdoutData = Data()
-      var stderrData = Data()
-      let lock = NSLock()
-
-      outPipe.fileHandleForReading.readabilityHandler = { fh in
-        let chunk = fh.availableData
-        guard !chunk.isEmpty else { return }
-        lock.lock()
-        stdoutData.append(chunk)
-        let str = String(data: stdoutData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        lock.unlock()
-        if !str.isEmpty { onProgress(str) }
-      }
-      errPipe.fileHandleForReading.readabilityHandler = { fh in
-        let chunk = fh.availableData
-        guard !chunk.isEmpty else { return }
-        lock.lock()
-        if stderrData.count < 4096 { stderrData.append(chunk) }
-        lock.unlock()
-      }
-
-      do {
-        try proc.run()
-      } catch {
-        cont.resume(throwing: AppError("Failed to start local CLI \"\(agent.command)\": \(error.localizedDescription)"))
-        return
-      }
-
-      if !usesPlaceholder {
-        if let d = fullPrompt.data(using: .utf8) { try? inPipe.fileHandleForWriting.write(contentsOf: d) }
-        try? inPipe.fileHandleForWriting.close()
-      }
-
-      let deadline = DispatchTime.now() + .seconds(120)
-      let waitGroup = DispatchGroup()
-      waitGroup.enter()
-      DispatchQueue.global().async { proc.waitUntilExit(); waitGroup.leave() }
-      if waitGroup.wait(timeout: deadline) == .timedOut {
-        proc.terminate()
-        cont.resume(throwing: AppError("Local CLI timed out (120 seconds)"))
-        return
-      }
-      outPipe.fileHandleForReading.readabilityHandler = nil
-      errPipe.fileHandleForReading.readabilityHandler = nil
-
+    func attach(_ p: Process) -> Bool {
       lock.lock()
-      let outText = (String(data: stdoutData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      let errText = (String(data: stderrData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      lock.unlock()
+      defer { lock.unlock() }
+      if cancelled { return false }
+      proc = p
+      return true
+    }
 
-      if !outText.isEmpty {
-        onProgress(outText)
-        cont.resume(returning: outText)
-      } else {
-        let msg = errText.isEmpty ? "Local CLI exited with code \(proc.terminationStatus) and produced no valid output" : String(errText.prefix(240))
-        cont.resume(throwing: AppError(msg))
+    func cancel() {
+      lock.lock()
+      cancelled = true
+      let p = proc
+      lock.unlock()
+      if let p, p.isRunning { p.terminate() }
+    }
+
+    var isCancelled: Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      return cancelled
+    }
+  }
+  let box = ProcBox()
+  return try await withTaskCancellationHandler {
+    try await withCheckedThrowingContinuation { cont in
+      DispatchQueue.global(qos: .userInitiated).async {
+        let proc = Process()
+        let usesPlaceholder = agent.args.contains(where: { $0.contains("{prompt}") })
+        let finalArgs = usesPlaceholder ? agent.args.map { $0.replacingOccurrences(of: "{prompt}", with: fullPrompt) } : agent.args
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        proc.arguments = ["--", agent.command] + finalArgs
+        if let wd = agent.workdir, !wd.isEmpty {
+          proc.currentDirectoryURL = URL(fileURLWithPath: wd)
+        }
+        var env = ProcessInfo.processInfo.environment
+        let home = NSHomeDirectory()
+        let extras = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "\(home)/.local/bin", "\(home)/.npm-global/bin", "\(home)/.cargo/bin"]
+        env["PATH"] = ([env["PATH"] ?? ""] + extras).filter { !$0.isEmpty }.joined(separator: ":")
+        proc.environment = env
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        let inPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        if !usesPlaceholder { proc.standardInput = inPipe }
+
+        var stdoutData = Data()
+        var stderrData = Data()
+        let lock = NSLock()
+
+        let maxCliStdoutBytes = 4 * 1024 * 1024
+        outPipe.fileHandleForReading.readabilityHandler = { fh in
+          let chunk = fh.availableData
+          guard !chunk.isEmpty else { return }
+          lock.lock()
+          if stdoutData.count < maxCliStdoutBytes {
+            let remaining = maxCliStdoutBytes - stdoutData.count
+            stdoutData.append(chunk.prefix(remaining))
+          }
+          let str = String(data: stdoutData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+          lock.unlock()
+          if !str.isEmpty { onProgress(str) }
+        }
+        errPipe.fileHandleForReading.readabilityHandler = { fh in
+          let chunk = fh.availableData
+          guard !chunk.isEmpty else { return }
+          lock.lock()
+          if stderrData.count < 4096 { stderrData.append(chunk) }
+          lock.unlock()
+        }
+
+        if box.isCancelled {
+          outPipe.fileHandleForReading.readabilityHandler = nil
+          errPipe.fileHandleForReading.readabilityHandler = nil
+          cont.resume(throwing: CancellationError())
+          return
+        }
+
+        do {
+          try proc.run()
+        } catch {
+          outPipe.fileHandleForReading.readabilityHandler = nil
+          errPipe.fileHandleForReading.readabilityHandler = nil
+          cont.resume(throwing: AppError("Failed to start local CLI \"\(agent.command)\": \(error.localizedDescription)"))
+          return
+        }
+
+        if !box.attach(proc) {
+          if proc.isRunning { proc.terminate() }
+          outPipe.fileHandleForReading.readabilityHandler = nil
+          errPipe.fileHandleForReading.readabilityHandler = nil
+          cont.resume(throwing: CancellationError())
+          return
+        }
+
+        if !usesPlaceholder {
+          if let d = fullPrompt.data(using: .utf8) { try? inPipe.fileHandleForWriting.write(contentsOf: d) }
+          try? inPipe.fileHandleForWriting.close()
+        }
+
+        let deadline = DispatchTime.now() + .seconds(120)
+        let waitGroup = DispatchGroup()
+        waitGroup.enter()
+        DispatchQueue.global().async { proc.waitUntilExit(); waitGroup.leave() }
+        if waitGroup.wait(timeout: deadline) == .timedOut {
+          outPipe.fileHandleForReading.readabilityHandler = nil
+          errPipe.fileHandleForReading.readabilityHandler = nil
+          proc.terminate()
+          cont.resume(throwing: AppError("Local CLI timed out (120 seconds)"))
+          return
+        }
+        outPipe.fileHandleForReading.readabilityHandler = nil
+        errPipe.fileHandleForReading.readabilityHandler = nil
+
+        if box.isCancelled {
+          cont.resume(throwing: CancellationError())
+          return
+        }
+
+        lock.lock()
+        let outText = (String(data: stdoutData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let errText = (String(data: stderrData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.unlock()
+
+        if !outText.isEmpty {
+          onProgress(outText)
+          cont.resume(returning: outText)
+        } else {
+          let msg = errText.isEmpty ? "Local CLI exited with code \(proc.terminationStatus) and produced no valid output" : String(errText.prefix(240))
+          cont.resume(throwing: AppError(msg))
+        }
       }
     }
+  } onCancel: {
+    box.cancel()
   }
 }
 
@@ -391,34 +557,137 @@ private func escapeJsonStringInner(_ s: String) -> String {
     .replacingOccurrences(of: "\r", with: "\\r")
 }
 
+private func isForbiddenIPv4Bytes(_ o: (UInt8, UInt8, UInt8, UInt8)) -> Bool {
+  let (a, b, c, _) = o
+  if a == 0 || a == 10 || a == 127 { return true }
+  if a == 169 && b == 254 { return true }
+  if a == 172 && (16...31).contains(b) { return true }
+  if a == 192 && b == 168 { return true }
+  if a == 100 && (64...127).contains(b) { return true }
+  if a == 198 && (b == 18 || b == 19) { return true }
+  if a == 192 && b == 0 && c == 0 { return true }
+  if a == 192 && b == 0 && c == 2 { return true }
+  if a == 198 && b == 51 && c == 100 { return true }
+  if a == 203 && b == 0 && c == 113 { return true }
+  if a >= 224 { return true }
+  return false
+}
+
+private func isForbiddenSockaddr(_ sa: UnsafePointer<sockaddr>) -> Bool {
+  let family = Int32(sa.pointee.sa_family)
+  if family == AF_INET {
+    return sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sin in
+      let ip = UInt32(bigEndian: sin.pointee.sin_addr.s_addr)
+      let bytes = (
+        UInt8((ip >> 24) & 0xff),
+        UInt8((ip >> 16) & 0xff),
+        UInt8((ip >> 8) & 0xff),
+        UInt8(ip & 0xff)
+      )
+      return isForbiddenIPv4Bytes(bytes)
+    }
+  }
+  if family == AF_INET6 {
+    return sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { sin6 in
+      var addr = sin6.pointee.sin6_addr
+      let bytes = withUnsafeBytes(of: &addr) { Array($0) }
+      guard bytes.count == 16 else { return true }
+      // Unspecified :: or loopback ::1
+      let allZeroPrefix15 = bytes[0..<15].allSatisfy { $0 == 0 }
+      if allZeroPrefix15 && (bytes[15] == 0 || bytes[15] == 1) { return true }
+      // IPv4-mapped ::ffff:a.b.c.d
+      if bytes[0..<10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xff && bytes[11] == 0xff {
+        return isForbiddenIPv4Bytes((bytes[12], bytes[13], bytes[14], bytes[15]))
+      }
+      // NAT64 well-known prefix 64:ff9b::/96
+      if bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xff && bytes[3] == 0x9b && bytes[4..<12].allSatisfy({ $0 == 0 }) {
+        return isForbiddenIPv4Bytes((bytes[12], bytes[13], bytes[14], bytes[15]))
+      }
+      // ULA fc00::/7, link-local fe80::/10, multicast ff00::/8
+      if (bytes[0] & 0xfe) == 0xfc { return true }
+      if bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 { return true }
+      if bytes[0] == 0xff { return true }
+      return false
+    }
+  }
+  return true
+}
+
 private func isForbiddenWebhookHost(_ host: String) -> Bool {
   let h = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-  if h.isEmpty || h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") || h.hasSuffix(".internal") || h == "::1" || h == "0:0:0:0:0:0:0:1" {
+  if h.isEmpty || h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") || h.hasSuffix(".internal") {
     return true
   }
-  let parts = h.split(separator: ".").compactMap { Int($0) }
-  if parts.count == 4 && parts.allSatisfy({ $0 >= 0 && $0 <= 255 }) {
-    let (a, b) = (parts[0], parts[1])
-    if a == 0 || a == 10 || a == 127 { return true }
-    if a == 169 && b == 254 { return true }
-    if a == 172 && (16...31).contains(b) { return true }
-    if a == 192 && b == 168 { return true }
-    if a == 100 && (64...127).contains(b) { return true }
+  // Check numeric IP literals via inet_pton first
+  var v4 = in_addr()
+  if inet_pton(AF_INET, h, &v4) == 1 {
+    let ip = UInt32(bigEndian: v4.s_addr)
+    return isForbiddenIPv4Bytes((UInt8((ip >> 24) & 0xff), UInt8((ip >> 16) & 0xff), UInt8((ip >> 8) & 0xff), UInt8(ip & 0xff)))
   }
-  if h.hasPrefix("fc") || h.hasPrefix("fd") || h.hasPrefix("fe80") {
-    return true
+  var v6 = in6_addr()
+  if inet_pton(AF_INET6, h, &v6) == 1 {
+    var sin6 = sockaddr_in6()
+    sin6.sin6_family = sa_family_t(AF_INET6)
+    sin6.sin6_addr = v6
+    return withUnsafePointer(to: &sin6) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { isForbiddenSockaddr($0) }
+    }
   }
   return false
 }
 
+private func validateResolvedWebhookHost(_ host: String, port: Int) throws {
+  let cleanHost = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+  if isForbiddenWebhookHost(cleanHost) {
+    throw AppError("For SSRF safety, webhooks only allow public HTTPS URLs")
+  }
+  var hints = addrinfo()
+  hints.ai_socktype = SOCK_STREAM
+  hints.ai_family = AF_UNSPEC
+  var res: UnsafeMutablePointer<addrinfo>?
+  let rc = getaddrinfo(cleanHost, String(port), &hints, &res)
+  guard rc == 0, let head = res else {
+    throw AppError("Webhook host name resolution failed; request rejected")
+  }
+  defer { freeaddrinfo(head) }
+  var resolvedCount = 0
+  var cursor: UnsafeMutablePointer<addrinfo>? = head
+  while let info = cursor {
+    if let sa = info.pointee.ai_addr {
+      resolvedCount += 1
+      if isForbiddenSockaddr(sa) {
+        throw AppError("For SSRF safety, the webhook resolves to a private or reserved address; request rejected")
+      }
+    }
+    cursor = info.pointee.ai_next
+  }
+  if resolvedCount == 0 {
+    throw AppError("Webhook did not resolve to any public address")
+  }
+}
+
 func executePluginWebhook(action: PluginWebhookAction, input: String, account: String, url: String) async throws -> String {
-  let renderedUrlStr = renderMacroTemplate(action.url, input: input, account: account, url: url)
+  // Reject template placeholders inside the scheme/authority portion of action.url
+  guard let templateBase = URL(string: action.url.replacingOccurrences(of: "{{", with: "x").replacingOccurrences(of: "}}", with: "x")),
+        templateBase.scheme?.lowercased() == "https",
+        let templateHost = templateBase.host,
+        !action.url.prefix(while: { $0 != "/" && $0 != "?" && $0 != "#" }).contains("{{") else {
+    throw AppError("For SSRF safety, webhooks only allow a fixed public HTTPS host")
+  }
+  let encodedInput = input.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+  let encodedAccount = account.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+  let encodedUrl = url.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+  let renderedUrlStr = renderMacroTemplate(action.url, input: encodedInput, account: encodedAccount, url: encodedUrl)
   guard let endpoint = URL(string: renderedUrlStr),
         endpoint.scheme?.lowercased() == "https",
         let host = endpoint.host,
-        !isForbiddenWebhookHost(host) else {
+        host.lowercased() == templateHost.lowercased() else {
     throw AppError("For SSRF safety, webhooks only allow public HTTPS URLs")
   }
+  let port = endpoint.port ?? 443
+  try await Task.detached(priority: .userInitiated) {
+    try validateResolvedWebhookHost(host, port: port)
+  }.value
   var req = URLRequest(url: endpoint)
   req.httpMethod = action.method
   req.timeoutInterval = 30

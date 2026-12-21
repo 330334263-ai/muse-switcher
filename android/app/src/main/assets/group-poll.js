@@ -1,10 +1,238 @@
 (() => {
   try {
-    const adapter = __MUSE_ADAPTER_JSON__;
-    const jobId = __MUSE_JOB_JSON__;
-    const memberAlias = (__MUSE_ALIAS_JSON__ || '').trim();
+    const __args = {"adapter":__MUSE_ADAPTER_JSON__,"jobId":__MUSE_JOB_JSON__,"memberAlias":__MUSE_ALIAS_JSON__,"boundThreadUrl":__MUSE_BOUND_JSON__,"expectedNewThread":__MUSE_EXPECTED_NEW__};
+    const adapter = __args.adapter;
+    const jobId = __args.jobId;
+    const memberAlias = (__args.memberAlias || '').trim();
     const job = window.__museGroupJobs && window.__museGroupJobs[jobId];
     if (!job) return JSON.stringify({ state: 'error', text: '', error: 'The page was refreshed or the task context was lost.' });
+
+    // v6.1: lock polling to the bound dedicated thread. The account
+    // WebView is shared with the user's manual browsing, so reading
+    // whatever chat is currently displayed lets another chat replace
+    // the group reply. On URL mismatch we preserve the last valid
+    // candidate and never sample the other chat. Navigating back via
+    // location.href would reload the page and destroy this job, so we
+    // wait for the user/SPA to return; a long-stable preserved final
+    // may still complete the turn (see mismatchDoneMs below).
+    const normPath = (raw) => {
+      try {
+        const u = new URL(raw, location.href);
+        return u.pathname.replace(/\/+$/, '') || '/';
+      } catch (_) { return ''; }
+    };
+    const boundPath = __args.boundThreadUrl ? normPath(__args.boundThreadUrl) : '';
+    const expectedPathRaw = boundPath || job.lockedThreadPath || '';
+    const currentPath = normPath(location.href);
+    // v6.2: compare by thread id, not exact SPA path. Aliases
+    // (/thread/<id> vs /c/<id> vs /chat/<id> vs /s/<id>), trailing
+    // slash, query/hash and percent-encoding are the same thread;
+    // exact-path mismatch early-returned before the anchor check and
+    // the final reply was never sampled.
+    const isPlaceholderThreadId = (id) => /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(id || '');
+    const threadIdFromPath = (path) => {
+      const m = String(path || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/);
+      if (!m) return '';
+      let id = m[1];
+      try { id = decodeURIComponent(m[1]); } catch (_) {}
+      return isPlaceholderThreadId(id) ? '' : id;
+    };
+    const expectedPath = threadIdFromPath(expectedPathRaw) ? expectedPathRaw : '';
+    const expectedThreadId = threadIdFromPath(expectedPath);
+    const currentThreadId = threadIdFromPath(currentPath);
+    const rawUrlMatch = expectedPath
+      ? (expectedThreadId
+          ? currentThreadId === expectedThreadId
+          : currentPath === expectedPath)
+      : null;
+    // Anchor precheck before any mismatch early return: a page that
+    // provably contains this turn's prompt (marker/needle/head count
+    // above baseline) is the dispatch thread even when the stored
+    // binding was stale or aliased. This only reads prompt anchors,
+    // never busy words from reply prose.
+    const countOccurrences = (hay, needle) => {
+      if (!hay || !needle) return 0;
+      return hay.split(needle).length - 1;
+    };
+    let anchorPreconfirmed = false;
+    let anchorPreEvidence = 'none';
+    try {
+      const endMarkerPre = '（请直接回答「当前问题」，不要复述上方方括号标题）';
+      // Strict: the full end marker alone, or needle AND head
+      // together. A sidebar chat title containing the question line
+      // must not override the URL lock in another chat.
+      // v6.4: also scan textContent (virtualised/hidden nodes that
+      // innerText omits) and a whitespace-normalised copy (React may
+      // re-wrap the prompt), so a rendered-but-unmeasured prompt in
+      // the bound thread still overrides a stale binding. Counts are
+      // compared per-source against the same baseline, never summed.
+      const normWsPre = (t) => String(t || '').replace(/\s+/g, ' ');
+      // v6.5: never scan the whole body. The unsent prompt in the
+      // composer and sidebar chat titles contain the same anchor
+      // text, so body-wide counts falsely proved delivery while
+      // the UI still showed 仍在傳送中 and no new chat existed.
+      // Only chat-column text outside chrome/composer counts, and
+      // even that is medium evidence until a user-turn node or the
+      // full end marker in the message column confirms delivery.
+      const chatTextExcludingChrome = () => {
+        const parts = [];
+        try {
+          const walker = document.createTreeWalker(document.body, 4);
+          let n;
+          while ((n = walker.nextNode())) {
+            const v = n.nodeValue;
+            if (!v || !v.trim()) continue;
+            const el = n.parentElement;
+            if (!el || (el.closest && el.closest('nav, aside, header, footer, form, button, a, textarea, input, [contenteditable="true"], [role="textbox"], script, style'))) continue;
+            parts.push(v.trim());
+          }
+        } catch (_) {}
+        return parts.join('\n');
+      };
+      const chatOnlyText = chatTextExcludingChrome();
+      const sources = [chatOnlyText];
+      for (const rawSrc of sources) {
+        for (const src of [rawSrc, normWsPre(rawSrc)]) {
+          const needle = normWsPre(job.promptNeedle || '');
+          const head = normWsPre(job.promptHead || '');
+          const srcNorm = src === rawSrc ? null : src;
+          const hay = srcNorm || src;
+          const ndl = srcNorm ? needle : (job.promptNeedle || '');
+          const hd = srcNorm ? head : (job.promptHead || '');
+          if (countOccurrences(hay, srcNorm ? normWsPre(endMarkerPre) : endMarkerPre) > (job.baselineMarkerCount || 0)) {
+            anchorPreconfirmed = true;
+            anchorPreEvidence = 'precheck_end_marker';
+            break;
+          }
+          if (ndl && hd
+              && countOccurrences(hay, ndl) > (job.baselineNeedleCount || 0)
+              && countOccurrences(hay, hd) > (job.baselineHeadCount || 0)) {
+            anchorPreconfirmed = true;
+            anchorPreEvidence = 'precheck_needle_head';
+            break;
+          }
+        }
+        if (anchorPreconfirmed) break;
+      }
+    } catch (_) {}
+    // v6.6 pollution guard: the end marker is generic text present
+    // in every group prompt, so another dedicated chat the user
+    // switched to also contains it. Anchor evidence may override
+    // the URL lock only when no bound thread id is known yet
+    // (fresh thread not captured); with a known bound id, a
+    // different current thread id is always a mismatch and its
+    // DOM must never replace the group candidate.
+    const anchorOverride = rawUrlMatch === false && anchorPreEvidence === 'precheck_end_marker' && !expectedThreadId && !job.lastText && !job.boundProvenThreadId && !job.sampledThreadId;
+    if (anchorOverride && currentThreadId) job.lockedThreadPath = currentPath;
+    let urlMatch = anchorOverride ? true : rawUrlMatch;
+    // v6.9: once a candidate was sampled from a thread, switching
+    // to a different formal thread is a mismatch even if the
+    // manager bound URL was never captured (expectedPath empty).
+    const sampledThreadId = job.sampledThreadId || job.boundProvenThreadId || '';
+    const switchedFromSampledThread = Boolean(sampledThreadId && currentThreadId && currentThreadId !== sampledThreadId);
+    if (switchedFromSampledThread) urlMatch = false;
+    const hashText = (txt) => {
+      let h = 2166136261;
+      const str = txt || '';
+      for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return (h >>> 0).toString(16);
+    };
+    const maskThreadId = (id) => id ? (id.slice(0, 4) + '…' + id.slice(-2)) : '';
+    const diagState = { stillUnsent: null, candidateAllowed: null, mismatchReason: '', generating: null, composerHasPrompt: null, anchorEvidence: anchorPreEvidence, userTurnFound: false, newThreadCreated: Boolean(currentThreadId && (!job.startThreadId || currentThreadId !== job.startThreadId)), statusTextKind: 'none', sendStage: 'poll', deliveryEvidence: 'none', pollutionGuard: anchorOverride ? 'anchor_override_no_bound_id' : 'thread_id_lock', candidateSourceThreadIdMasked: '', boundStale: false, captureRejectedReason: '', recoveryStage: 'none', blockedStreamingUpdate: false, assistantTurnPresent: false, sendingStatusMs: 0, lastCandidateProgressMs: 0 };
+    const makeDiag = (signals, stableMs, anchorConfirmed) => ({
+      urlMatch,
+      urlMismatch: urlMatch === false,
+      rawUrlMismatch: rawUrlMatch === false,
+      anchorOverride,
+      threadIdMatch: expectedThreadId ? currentThreadId === expectedThreadId : null,
+      currentThreadIdMasked: maskThreadId(currentThreadId),
+      boundThreadIdMasked: maskThreadId(expectedThreadId),
+      // v6.7: WebView2's native wv.url() can stay on root `/`
+      // after an SPA pushState into the new dedicated thread, so
+      // manager-side capture reading only wv.url() never stored
+      // bound_thread_url and the anti-pollution lock never armed.
+      // Return the JS-side location for capture fallback; manager
+      // strips these full-id fields from user-visible diag.
+      locationHref: location.href,
+      currentThreadUrl: currentThreadId ? (location.origin + currentPath) : '',
+      jsThreadId: currentThreadId,
+      anchorConfirmed: Boolean(anchorConfirmed),
+      jsUrlMismatch: urlMatch === false,
+      stillUnsent: diagState.stillUnsent,
+      candidateAllowed: diagState.candidateAllowed,
+      generating: diagState.generating,
+      composerHasPrompt: diagState.composerHasPrompt,
+      anchorEvidence: diagState.anchorEvidence,
+      userTurnFound: diagState.userTurnFound,
+      newThreadCreated: diagState.newThreadCreated,
+      expectedNewThread: Boolean(__args.expectedNewThread),
+      statusTextKind: diagState.statusTextKind,
+      formalThreadPresent: Boolean(currentThreadId),
+      mismatchReason: diagState.mismatchReason,
+      signals: signals || [],
+      stableMs: Math.round(stableMs || 0),
+      candidateLength: (job.lastText || '').length,
+      candidateHash: job.lastText ? hashText(job.lastText) : '',
+      sendStage: diagState.sendStage,
+      deliveryEvidence: diagState.deliveryEvidence,
+      pollutionGuard: diagState.pollutionGuard,
+      candidateSourceThreadIdMasked: diagState.candidateSourceThreadIdMasked || maskThreadId(expectedThreadId || currentThreadId),
+      boundStale: Boolean(diagState.boundStale),
+      captureRejectedReason: diagState.captureRejectedReason || '',
+      recoveryStage: diagState.recoveryStage || 'none',
+      blockedStreamingUpdate: Boolean(diagState.blockedStreamingUpdate),
+      // v7.1 sending-stall diag: distinguishes a fake-generating
+      // 仍在傳送中 stall (no assistant turn, no candidate progress
+      // for the whole sending window) from true generation.
+      assistantTurnPresent: Boolean(diagState.assistantTurnPresent),
+      sendingStatusMs: Math.round(diagState.sendingStatusMs || (job.sendingStatusSince ? (Date.now() - job.sendingStatusSince) : 0)),
+      lastCandidateProgressMs: Math.round(diagState.lastCandidateProgressMs || (job.lastCandidateProgressAt ? (Date.now() - job.lastCandidateProgressAt) : (Date.now() - (job.startedAt || Date.now())))),
+    });
+    // v6.8 stale-bound check: expected a fresh dedicated thread,
+    // bound id differs from the current JS formal thread, and the
+    // chat column contains prompt anchor text. Do not early-return
+    // on weak precheck evidence alone (Anna diag only ever showed
+    // precheck_end_marker); fall through to the full user-turn
+    // detection below, which rebinds only on strong evidence and
+    // otherwise returns the same mismatch diag without sampling.
+    const expectedNewThreadArg = Boolean(__args.expectedNewThread);
+    const boundStaleCheck = urlMatch === false && expectedNewThreadArg
+      && Boolean(currentThreadId) && Boolean(expectedThreadId)
+      && currentThreadId !== expectedThreadId && anchorPreconfirmed
+      && !job.boundProvenThreadId && !job.sampledThreadId && !job.lastText;
+    if (boundStaleCheck) {
+      diagState.boundStale = true;
+      diagState.recoveryStage = 'checking_current_thread_strong_anchor';
+      diagState.pollutionGuard = 'stale_bound_checking_strong_anchor';
+    }
+    if (urlMatch === false && !boundStaleCheck) {
+      // v6.4: explicit diag values on the mismatch path instead of
+      // nulls, so a timeout diag shows the gate that blocked
+      // sampling (candidateAllowed=false; stillUnsent was never
+      // evaluated because this return precedes that check).
+      diagState.candidateAllowed = false;
+      diagState.stillUnsent = null;
+      diagState.generating = null;
+      diagState.composerHasPrompt = null;
+      diagState.mismatchReason = 'url_mismatch_early_return';
+      diagState.pollutionGuard = 'blocked_streaming_update';
+      diagState.blockedStreamingUpdate = true;
+      diagState.sendStage = 'poll_mismatch_preserve';
+      diagState.candidateSourceThreadIdMasked = maskThreadId(expectedThreadId || sampledThreadId);
+      const nowMs = Date.now();
+      const stableMs = nowMs - (job.lastChangedAt || job.startedAt || nowMs);
+      const isAsync = Boolean(adapter.asyncAgent);
+      const mismatchDoneMs = isAsync
+        ? ((job.lastText || '').length < 80 ? 45000 : 30000)
+        : 22000;
+      const diag = makeDiag(['url_mismatch'], stableMs, false);
+      if (job.lastText && stableMs >= mismatchDoneMs) {
+        if (job.observer) { try { job.observer.disconnect(); } catch (_) {} }
+        delete window.__museGroupJobs[jobId];
+        return JSON.stringify({ state: 'done', text: job.lastText, error: '', diag });
+      }
+      return JSON.stringify({ state: 'streaming', text: job.lastText || '', transient: true, error: '', diag });
+    }
 
     const isVis = (el, minW = 16, minH = 12) => {
       if (!el || !el.isConnected) return false;
@@ -39,7 +267,7 @@
     const sendBtns = Array.from(document.querySelectorAll('button, [role="button"]')).filter((b) => {
       if (!isInteractiveBtn(b)) return false;
       const t = (b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || b.getAttribute('data-testid') || '').trim();
-      return /^(发送|发送消息|Send|Send message)$/i.test(t);
+      return /^(发送|发送消息|傳送|傳送訊息|送出|Send|Send message)$/i.test(t);
     });
     const overlapsSendBtn = (el) => {
       if (!el || !sendBtns.length) return false;
@@ -54,20 +282,25 @@
     const adapterStops = Array.isArray(adapter.stopButtonSelectors) ? adapter.stopButtonSelectors.filter(Boolean) : [];
     const baseStopSelector = 'button[aria-label*="Stop" i], button[aria-label*="停止"], button[data-testid*="stop" i]';
     const stopSelector = adapterStops.length ? adapterStops.join(', ') + ', ' + baseStopSelector : baseStopSelector;
-    let domGenerating = false;
+    // v6.1: strong signals (a real stop control) may block done;
+    // weak signals (status-chrome busy words, resident
+    // spinner/progressbar, disabled composer) must not block forever.
+    let strongGenerating = false;
+    let weakGenerating = false;
+    const genSignals = [];
     let stopEls = [];
     try { stopEls = document.querySelectorAll(stopSelector); } catch (_) { stopEls = document.querySelectorAll(baseStopSelector); }
     for (const sEl of stopEls) {
       if (sEl.closest && sEl.closest('nav, aside, header')) continue;
       if (!isInteractiveBtn(sEl) || overlapsSendBtn(sEl)) continue;
-      domGenerating = true;
+      strongGenerating = true; genSignals.push('stop_selector');
       break;
     }
-    if (!domGenerating) {
+    if (!strongGenerating) {
       for (const b of document.querySelectorAll('button, [role="button"]')) {
         if (!isInteractiveBtn(b) || overlapsSendBtn(b)) continue;
         const txt = (b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim();
-        if (/^(停止|停止生成|Stop|Stop generating)$/i.test(txt)) { domGenerating = true; break; }
+        if (/^(停止|停止生成|停止產生|停止回覆|停止回應|取消生成|取消產生|Stop|Stop generating|Stop response)$/i.test(txt)) { strongGenerating = true; genSignals.push('stop_label'); break; }
       }
     }
 
@@ -117,7 +350,7 @@
     const composerBar = resolveComposerBar(activeComposer, chatCol);
     const colRect = (chatCol && chatCol !== document.body) ? chatCol.getBoundingClientRect() : (job.chatColRect || null);
 
-    if (!domGenerating && composerBar && composerVal === '') {
+    if (!strongGenerating && composerBar && composerVal === '') {
       for (const b of composerBar.querySelectorAll('button, [role="button"]')) {
         if (!isInteractiveBtn(b) || overlapsSendBtn(b)) continue;
         const rectSvg = b.querySelector('svg rect');
@@ -125,14 +358,55 @@
           const rRect = rectSvg.getBoundingClientRect();
           const rw = parseFloat(rectSvg.getAttribute('width') || '0') || rRect.width;
           const rh = parseFloat(rectSvg.getAttribute('height') || '0') || rRect.height;
-          if (rw >= 6 && rw <= 20 && rh >= 6 && Math.abs(rw - rh) <= 2) { domGenerating = true; break; }
+          if (rw >= 6 && rw <= 20 && rh >= 6 && Math.abs(rw - rh) <= 2) { strongGenerating = true; genSignals.push('composer_stop_icon'); break; }
         }
       }
     }
 
-    const busyRe = /Researching\s+\w+|Searching\s+for\b|正在搜索|正在联网搜索|正在检索|正在读取|正在解析|正在加载|正在生成|正在处理|努力思考中|努力工作中/gi;
-    const curBodyBusyCount = ((document.body && document.body.innerText) ? (document.body.innerText.match(busyRe) || []).length : 0);
-    if (curBodyBusyCount > (job.baselineBodyBusyCount || 0)) domGenerating = true;
+    // v6.1 busyRe trap fix: never scan document.body / reply prose
+    // for busy words. A technical final answer routinely contains
+    // 工作中/執行中/子代理/背景工作, and a body-wide count then stays
+    // above baseline forever. Only explicit status phrases inside
+    // status/composer chrome count, as a weak signal. Noun-like
+    // generic words (子代理/背景工作/工作中/執行中 alone) are removed.
+    const statusBusyRe = /^(?:Researching\s+\w+|Searching\s+for\b|正在搜索|正在搜尋|正在联网搜索|正在聯網搜尋|正在检索|正在檢索|正在读取|正在讀取|正在解析|正在加载|正在載入|正在生成|正在產生|正在处理|正在處理|正在执行|正在執行|仍在发送中|仍在傳送中|傳送中|送出中|正在傳送|正在送出|正在發送|努力思考中|努力工作中|工具调用中|工具呼叫中|Thinking|Working|Generating|Processing)[….\s]*$/i;
+    const countStatusBusyWords = () => {
+      const seen = new Set();
+      let count = 0;
+      const consider = (raw) => {
+        for (const line of String(raw || '').split(/\r?\n/)) {
+          const t = line.trim();
+          if (!t || t.length > 64 || seen.has(t)) continue;
+          seen.add(t);
+          if (statusBusyRe.test(t)) count++;
+        }
+      };
+      try {
+        const statusEls = document.querySelectorAll('[role="status"], [aria-live="polite"], [aria-live="assertive"], [data-testid*="status" i], [data-testid*="thinking" i], [data-testid*="progress" i]');
+        for (const el of statusEls) {
+          if (el.closest && el.closest('nav, aside, header, footer, article, [data-message-author-role], [data-role], [class*="markdown" i], [class*="prose" i]')) continue;
+          if (isVis(el, 8, 8)) consider(el.innerText || el.textContent || '');
+        }
+      } catch (_) {}
+      if (composerBar) consider(composerBar.innerText || '');
+      return count;
+    };
+    const curStatusBusyCount = countStatusBusyWords();
+    if (curStatusBusyCount > (job.baselineStatusBusyCount || 0)) { weakGenerating = true; genSignals.push('status_busy_words'); }
+    {
+      const busyScopes = [chatCol, composerBar].filter(Boolean);
+      for (const scope of busyScopes) {
+        const busyEls = scope.querySelectorAll('[aria-busy="true"], [role="progressbar"], [data-testid*="loading" i], [data-testid*="spinner" i], [class*="spinner" i], [class*="loading" i]');
+        for (const el of busyEls) {
+          if (el.closest && el.closest('nav, aside, header, footer')) continue;
+          if (isVis(el, 8, 8)) { weakGenerating = true; genSignals.push('aria_busy_or_spinner'); break; }
+        }
+        if (weakGenerating) break;
+      }
+    }
+    if (activeComposer && (activeComposer.disabled || activeComposer.getAttribute('aria-disabled') === 'true' || activeComposer.getAttribute('aria-busy') === 'true')) {
+      weakGenerating = true; genSignals.push('composer_busy');
+    }
 
     const extraWords = Array.isArray(adapter.transientStatusWords) ? adapter.transientStatusWords.map((w) => String(w || '').trim()).filter(Boolean) : [];
     const extraIdleRe = /^(?:空闲中|已连接|已阅读|消息|检查下载|Idle|Connected|Muse)$/i;
@@ -144,12 +418,33 @@
       if (!t) return false;
       if (memberAlias && t.toLowerCase() === memberAlias.toLowerCase()) return true;
       if (extraWords.some((w) => t === w || t === ('Muse\n' + w))) return true;
-      return /^(?:(?:Muse)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)[….\s]*|(?:Muse)[ \t\r\n]*|(?:正在预热|预热中|空闲中|已连接|连接中|正在连接|仍在发送中|发送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜索网页|正在联网搜索|搜索中|正在检索|检索中|正在回复|回复中|正在分析|分析中|正在查询|查询中|正在处理|处理中|正在生成|生成中|正在准备|准备中|加载中|待命中|已阅读|消息|检查下载|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)[….\s]*)+$/i.test(t);
+      return /^(?:(?:Muse)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)[….\s]*|(?:Muse)[ \t\r\n]*|(?:正在预热|预热中|空闲中|已连接|连接中|正在连接|仍在发送中|发送中|仍在傳送中|傳送中|送出中|正在傳送|正在送出|正在發送|仍在發送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜尋|正在搜索网页|正在搜尋網頁|正在联网搜索|正在聯網搜尋|搜索中|搜尋中|正在检索|正在檢索|检索中|檢索中|正在回复|正在回覆|回复中|回覆中|正在分析|分析中|正在查询|正在查詢|查询中|查詢中|正在处理|正在處理|处理中|處理中|正在生成|正在產生|生成中|產生中|正在准备|正在準備|准备中|準備中|加载中|載入中|执行中|執行中|正在执行|正在執行|待命中|已阅读|消息|检查下载|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)[….\s]*)+$/i.test(t);
+    };
+    const isPreambleProgressOnly = (txt) => {
+      const s = (txt || '').trim();
+      if (!s || s.length > 180) return false;
+      const lines = s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      if (lines.length === 0 || lines.length > 2) return false;
+      const joined = lines.join(' ');
+      if (/(?:成功了|完成了|已完成|結論是|结论是|答案是|結果是|结果是|可以|不行|是|否)[。！？.!?]?$/.test(joined) && joined.length <= 40) return false;
+      if (/^-?\d+(?:[.,]\d+)?(?:\s*(?:元|%|秒|分鐘|分钟|小時|小时))?[。！？.!?]?$/.test(joined)) return false;
+      return /^(?:我先|我來|我来|讓我先|让我先|先來|先来)[^。！？!?]{2,120}(?:再|然後|然后|接著|接着|之後|之后|並|并|，|,)[^。！？!?]{2,100}[。！？.!?]?$/.test(joined)
+        || /^(?:我先|我來|我来|讓我先|让我先)(?:對照|对照|查看|檢查|检查|確認|确认|分析|整理|搜尋|搜索|查詢|查询|讀取|读取|閱讀|阅读|處理|处理|核對|核对|審查|审查|研究|比較|比较)[^。！？!?]{2,140}[。！？.!?]?$/.test(joined)
+        || /^(?:Let me first|I'll first|I will first|First,? let me)\b[^.!?]{4,160}(?:then|and then|before)\b[^.!?]{2,120}[.!?]?$/i.test(joined);
+    };
+    const stripLeadingPreamble = (txt) => {
+      const s = (txt || '').trim();
+      const lines = s.split(/\r?\n/);
+      if (lines.length < 2) return s;
+      const first = (lines[0] || '').trim();
+      const rest = lines.slice(1).join('\n').trim();
+      return (rest.length >= 40 && isPreambleProgressOnly(first)) ? rest : s;
     };
     const isTransientProgressOnly = (txt) => {
       const s = (txt || '').trim();
       if (!s) return false;
       if (isTransientStatusText(s)) return !isIdleOnlyStatus(s) && (!memberAlias || s.toLowerCase() !== memberAlias.toLowerCase());
+      if (isPreambleProgressOnly(s)) return true;
       const lines = s.split(/\r?\n/).map((l) => l.trim().replace(/[。….\s]+$/g, '')).filter(Boolean);
       if (lines.length === 0 || lines.length > 3 || s.length > 100) return false;
       return lines.every((l) =>
@@ -167,11 +462,12 @@
       let s = (txt || '')
         .replace(/(\r?\n\s*(复制|Copy|Copy code|Regenerate|重新生成|重试|Retry|Share|分享|Edit|编辑|Like|Dislike)\s*)+$/gi, '')
         .trim();
+      s = stripLeadingPreamble(s);
       if (isTransientProgressOnly(s)) { statusBusy = true; if (!progressText) progressText = s; return ''; }
       if (isTransientStatusText(s)) { if (!isIdleOnlyStatus(s) && !extraIdleRe.test(s)) statusBusy = true; return ''; }
-      const leadStatusRe = /^(?:(?:Muse)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought for \d+s?)\s*\r?\n+)+/i;
+      const leadStatusRe = /^(?:(?:Muse)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|仍在傳送中|傳送中|送出中|正在傳送|正在送出|正在發送|仍在發送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought for \d+s?)\s*\r?\n+)+/i;
       s = s.replace(leadStatusRe, '').trim();
-      const tailRe = /(?:(?:Muse)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)(?:[ \t\r\n]+消息)?)+$|(?:\r?\n|\s|^)(?:Muse|已连接|连接中|正在连接|正在预热|预热中|空闲中|仍在发送中|发送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜索网页|搜索中|正在检索|检索中|正在回复|回复中|正在分析|分析中|正在查询|查询中|正在处理|处理中|正在生成|生成中|正在准备|准备中|加载中|待命中|消息|检查下载|停止|发送|Sending|已阅读|附加文件|开始听写|添加附件|发送消息|留下心情|共享页面|更多选项|\d{1,2}:\d{2})$/i;
+      const tailRe = /(?:(?:Muse)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)(?:[ \t\r\n]+消息)?)+$|(?:\r?\n|\s|^)(?:Muse|已连接|连接中|正在连接|正在预热|预热中|空闲中|仍在发送中|发送中|仍在傳送中|傳送中|送出中|正在傳送|正在送出|正在發送|仍在發送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜索网页|搜索中|正在检索|检索中|正在回复|回复中|正在分析|分析中|正在查询|查询中|正在处理|处理中|正在生成|生成中|正在准备|准备中|加载中|待命中|消息|检查下载|停止|发送|Sending|已阅读|附加文件|开始听写|添加附件|发送消息|留下心情|共享页面|更多选项|\d{1,2}:\d{2})$/i;
       for (let k = 0; k < 10; k++) {
         let next = s.replace(tailRe, '').trim();
         if (memberAlias) {
@@ -327,6 +623,7 @@
     const hasNewUserTurn = hasNewMarker || hasNewNeedle || hasNewHead;
 
     let userIdx = -1;
+    let userTurnSigMatch = false;
     const needleFull = job.promptNeedle || '';
     const needlePrefix = needleFull.length > 24 ? needleFull.slice(0, 24) : needleFull;
     const headFull = job.promptHead || '';
@@ -345,7 +642,7 @@
         const rawT = getNodeText(el);
         if (!rawT) continue;
         if (isBaselineNode(el) && (!hasNewUserTurn || isOldBaselineText(rawT))) continue;
-        if (matchesPromptSig(rawT) || (hasNewMarker && !isBaselineNode(el) && rawT.includes(endMarker))) { userIdx = i; break; }
+        if (matchesPromptSig(rawT) || (hasNewMarker && !isBaselineNode(el) && rawT.includes(endMarker))) { userIdx = i; userTurnSigMatch = matchesPromptSig(rawT); break; }
       }
     }
     let userAnchorEl = userIdx >= 0 ? allNodes[userIdx] : null;
@@ -359,7 +656,7 @@
           const v = (tNode.nodeValue || '').trim();
           if (!v) continue;
           if (isBaselineNode(p) && (!hasNewUserTurn || isOldBaselineText(v))) continue;
-          if (matchesPromptSig(v) || (hasNewMarker && !isBaselineNode(p) && v.includes(endMarker))) userAnchorEl = p;
+          if (matchesPromptSig(v) || (hasNewMarker && !isBaselineNode(p) && v.includes(endMarker))) { userAnchorEl = p; if (matchesPromptSig(v)) userTurnSigMatch = true; }
         }
       } catch (_) {}
     }
@@ -426,8 +723,54 @@
       return (ref.compareDocumentPosition(el) & 4) === 0;
     };
 
-    const sentIntoDom = Boolean(userTurnBox) || userIdx >= 0 || hasNewUserTurn || allNodes.length > (job.baselineCount || 0);
-    const stillUnsent = !sentIntoDom && composerVal.length >= Math.min(20, promptNorm.length) && composerVal === promptNorm;
+    const confirmedNewTurn = Boolean(userTurnBox) && (!isBaselineNode(userTurnBox) || hasNewUserTurn);
+    // v6.5 evidence grading: only a new user-turn DOM node or the
+    // full end marker inside the message column proves delivery.
+    // Sidebar titles, composer text and needle/head question lines
+    // do not; they produced anchorConfirmed=true while Anna's
+    // message still showed 仍在傳送中 and no new chat existed.
+    const anchorConfirmed = confirmedNewTurn || hasNewMarker;
+    const anchorEvidence = confirmedNewTurn
+      ? 'user_turn'
+      : hasNewMarker
+        ? 'end_marker'
+        : (hasNewNeedle || hasNewHead)
+          ? 'needle_head'
+          : anchorPreEvidence;
+    diagState.anchorEvidence = anchorEvidence;
+    diagState.userTurnFound = confirmedNewTurn;
+    diagState.newThreadCreated = Boolean(currentThreadId && (!job.startThreadId || currentThreadId !== job.startThreadId));
+    const composerHasPrompt = composerVal.length >= Math.min(20, promptNorm.length)
+      && (composerVal === promptNorm || normWs(composerVal).includes(promptNormWs));
+    const stillUnsent = !anchorConfirmed && composerHasPrompt;
+    diagState.composerHasPrompt = composerHasPrompt;
+    // v6.6 strong delivery: a new user turn in a formal thread
+    // with the composer cleared proves the prompt was sent and
+    // generation started, even if a residual 仍在傳送中 status
+    // line is still visible. That status alone must never flip
+    // stillUnsent back on or report a send-trigger error.
+    // v7.0: right after sending from a fresh side chat the URL
+    // still sits on the /thread/new placeholder (currentThreadId
+    // empty by design) while the user turn is already in the DOM,
+    // the composer is cleared and the stop control is lit. That
+    // is delivered-and-generating, not unsent: requiring a formal
+    // thread id here made stalled_retry rebuild/resend 3 times
+    // and kill both members with stillUnsent_new_thread_not_created
+    // before the SPA jumped to the real /thread/<id>.
+    const currentRawThreadSegment = (() => {
+      const m = String(currentPath || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/);
+      if (!m) return '';
+      try { return decodeURIComponent(m[1]); } catch (_) { return m[1]; }
+    })();
+    const onPlaceholderThreadPath = isPlaceholderThreadId(currentRawThreadSegment);
+    const strongDelivery = confirmedNewTurn && !composerHasPrompt
+      && (Boolean(currentThreadId) || strongGenerating || onPlaceholderThreadPath);
+    diagState.deliveryEvidence = strongDelivery
+      ? (currentThreadId ? 'user_turn_formal_thread' : 'strong_placeholder')
+      : anchorConfirmed
+        ? 'anchor'
+        : 'none';
+    diagState.sendStage = strongDelivery ? 'delivered_generating' : 'poll';
 
     const now = Date.now();
     const isAsyncAgent = Boolean(adapter.asyncAgent);
@@ -445,8 +788,79 @@
     const netGenerating = activePostStream || activePushStream;
 
     let candidateText = '';
-    if (!stillUnsent) {
-      const confirmedNewTurn = Boolean(userTurnBox) && (!isBaselineNode(userTurnBox) || hasNewUserTurn);
+    // v6.1: only sample assistant content when this page is proven to
+    // be the bound thread (URL match) or contains this turn's prompt
+    // anchor. Without either, the displayed chat may be another chat
+    // the user switched to; its assistant text must never replace the
+    // group reply.
+    // v6.6: anchor evidence in a *different* formal thread does
+    // not allow sampling. The generic end marker / prompt text
+    // also exists in other group dedicated chats; sampling there
+    // is exactly the switch-chat pollution regression. Anchor
+    // only counts when the thread id matches the bound id, or
+    // no bound id is known yet.
+    const anchorThreadOk = !expectedThreadId || currentThreadId === expectedThreadId;
+    // v6.8: strong recovery evidence is a prompt-signature user
+    // turn in the message column, or end marker + needle + head
+    // all newly present. Generic end marker alone (present in
+    // every group chat) and precheck evidence never rebind.
+    const strongRecoveryEvidence = (confirmedNewTurn && userTurnSigMatch)
+      || (hasNewMarker && hasNewNeedle && hasNewHead);
+    const staleBoundRecovery = boundStaleCheck && strongRecoveryEvidence;
+    if (staleBoundRecovery) {
+      diagState.recoveryStage = 'rebind_current_js_thread';
+      diagState.pollutionGuard = 'stale_bound_rebound_strong_anchor';
+      diagState.captureRejectedReason = '';
+      job.lockedThreadPath = currentPath;
+      job.boundProvenThreadId = currentThreadId;
+    }
+    const candidateAllowed = urlMatch === true || staleBoundRecovery || ((anchorConfirmed || hasNewUserTurn) && anchorThreadOk);
+    if (!candidateAllowed) { diagState.pollutionGuard = 'blocked_streaming_update'; diagState.blockedStreamingUpdate = true; }
+    if (anchorConfirmed && anchorThreadOk && currentThreadId) {
+      // Anchor-proven page wins over a stale locked path, but
+      // never re-lock onto a different known thread.
+      job.lockedThreadPath = currentPath;
+      job.boundProvenThreadId = currentThreadId;
+    }
+    diagState.stillUnsent = stillUnsent;
+    diagState.candidateAllowed = candidateAllowed;
+    if (boundStaleCheck && !staleBoundRecovery) {
+      // Current formal thread differs from bound but only weak
+      // evidence ties it to this turn: preserve candidate, do
+      // not sample, do not capture. Manager keeps waiting /
+      // bounded-errors with this diag instead of navigating to
+      // a stale bound that may not exist.
+      diagState.candidateAllowed = false;
+      diagState.stillUnsent = null;
+      diagState.generating = null;
+      diagState.composerHasPrompt = null;
+      diagState.mismatchReason = 'url_mismatch_early_return';
+      diagState.pollutionGuard = 'blocked_streaming_update';
+      diagState.blockedStreamingUpdate = true;
+      diagState.sendStage = 'poll_mismatch_preserve';
+      diagState.captureRejectedReason = 'weak_anchor_evidence';
+      diagState.recoveryStage = 'stale_bound_weak_evidence';
+      diagState.candidateSourceThreadIdMasked = maskThreadId(expectedThreadId);
+      const nowMs2 = Date.now();
+      const stableMs2 = nowMs2 - (job.lastChangedAt || job.startedAt || nowMs2);
+      const diag2 = makeDiag(['url_mismatch'], stableMs2, false);
+      const mismatchDoneMs2 = adapter.asyncAgent
+        ? ((job.lastText || '').length < 80 ? 45000 : 30000)
+        : 22000;
+      if (job.lastText && stableMs2 >= mismatchDoneMs2) {
+        if (job.observer) { try { job.observer.disconnect(); } catch (_) {} }
+        delete window.__museGroupJobs[jobId];
+        return JSON.stringify({ state: 'done', text: job.lastText, error: '', diag: diag2 });
+      }
+      return JSON.stringify({ state: 'streaming', text: job.lastText || '', transient: true, error: '', diag: diag2 });
+    }
+    // v6.2: stillUnsent must not permanently block sampling. The
+    // composer may retain the prompt text or the SPA may lag after
+    // sending, while the final reply is already in the DOM. Sample
+    // whenever the candidate gate allows it; baseline/old-text
+    // filters below still reject pre-existing replies, and a truly
+    // unsent prompt produces no fresh candidate.
+    if (candidateAllowed) {
       if (confirmedNewTurn) {
         const afterRes = extractAfterUserTurn(searchRoot, userTurnBox);
         const afterDom = cleanChrome(afterRes.text);
@@ -455,7 +869,7 @@
         }
       }
 
-      if (!candidateText && (confirmedNewTurn || hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
+      if (!candidateText && (urlMatch === true || confirmedNewTurn || hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
         const baseAsstSelector = '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant" i]';
         const assistantSelector = adapterAsst.length ? adapterAsst.join(', ') + ', ' + baseAsstSelector : baseAsstSelector;
         let rawAsstNodes = [];
@@ -477,9 +891,9 @@
         if (collectedAsst.length > 0) candidateText = userTurnBox ? collectedAsst.join('\n\n') : collectedAsst[collectedAsst.length - 1];
       }
 
-      if (!candidateText && !userTurnBox && (hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
+      if (!candidateText && !userTurnBox && (urlMatch === true || hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
         for (let i = allNodes.length - 1; i >= 0; i--) {
-          if (i < (job.baselineCount || 0)) continue;
+          if (urlMatch !== true && i < (job.baselineCount || 0)) continue;
           const el = allNodes[i];
           if (job.baselineEls && job.baselineEls.has(el)) continue;
           if (isBaselineNode(el)) continue;
@@ -499,8 +913,8 @@
 
       if (!candidateText) {
         let sliceStart = -1;
-        if (hasNewMarker && markerIdx >= 0) sliceStart = markerIdx + endMarker.length;
-        else if (hasNewNeedle && needleIdx >= 0) sliceStart = needleIdx + job.promptNeedle.length;
+        if ((hasNewMarker || urlMatch === true) && markerIdx >= 0) sliceStart = markerIdx + endMarker.length;
+        else if ((hasNewNeedle || urlMatch === true) && needleIdx >= 0) sliceStart = needleIdx + job.promptNeedle.length;
         if (sliceStart >= 0) {
           const after = cleanChrome(fullMain.slice(sliceStart));
           if (after && !isSameAsPrompt(after) && !isOldBaselineText(after)) candidateText = after;
@@ -519,23 +933,55 @@
       }
     }
 
+    if (candidateText) diagState.candidateSourceThreadIdMasked = maskThreadId(currentThreadId);
     const cleanupJob = () => {
       if (job && job.observer) { try { job.observer.disconnect(); } catch (_) {} }
       delete window.__museGroupJobs[jobId];
     };
 
-    if (statusBusy) domGenerating = true;
-    const isGenerating = domGenerating || netGenerating;
+    if (statusBusy) { weakGenerating = true; genSignals.push('status_text'); }
+    if (netGenerating) genSignals.push('network');
+    const isGenerating = strongGenerating || weakGenerating || netGenerating;
 
+    if (candidateText && currentThreadId) job.sampledThreadId = currentThreadId;
     if (candidateText && candidateText !== job.lastText) {
       job.lastText = candidateText;
       job.lastChangedAt = now;
+      job.lastCandidateProgressAt = now;
+    }
+    diagState.lastCandidateProgressMs = job.lastCandidateProgressAt
+      ? (now - job.lastCandidateProgressAt)
+      : (now - (job.startedAt || now));
+    // v7.1: an assistant turn after this prompt (even preamble /
+    // transient-only, which cleanChrome hides from candidateText)
+    // proves generation really started; its absence is required
+    // before a sending status may be treated as a stall.
+    diagState.assistantTurnPresent = Boolean(candidateText || job.lastText);
+    if (!diagState.assistantTurnPresent && candidateAllowed && userTurnBox) {
+      try {
+        const baseAsstSelector2 = '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant" i]';
+        const assistantSelector2 = adapterAsst.length ? adapterAsst.join(', ') + ', ' + baseAsstSelector2 : baseAsstSelector2;
+        let rawAsst2 = [];
+        try { rawAsst2 = Array.from(searchRoot.querySelectorAll(assistantSelector2)); } catch (_) { rawAsst2 = Array.from(searchRoot.querySelectorAll(baseAsstSelector2)); }
+        for (const node of rawAsst2) {
+          if (isExcluded(node) || isMessageWrapper(node) || !isVis(node, 20, 12)) continue;
+          if (isBeforeUserAnchor(node)) continue;
+          if (job.baselineEls && job.baselineEls.has(node)) continue;
+          const t = getNodeText(node);
+          if (!t || isSameAsPrompt(t)) continue;
+          if (isBaselineNode(node) && isOldBaselineText(cleanChrome(t))) continue;
+          diagState.assistantTurnPresent = true;
+          break;
+        }
+      } catch (_) {}
     }
 
     const stableMs = now - (job.lastChangedAt || job.startedAt);
     const elapsedMs = now - job.startedAt;
     const recentDomMut = Boolean(job.lastDomMutAt && (now - job.lastDomMutAt) < (isAsyncAgent ? 2500 : 1200));
+    if (recentDomMut) genSignals.push('dom_mutation');
     const effectiveGenerating = isGenerating || recentDomMut;
+    diagState.generating = effectiveGenerating;
 
     if (job.lastText) {
       const trimmedLines = job.lastText.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -544,21 +990,29 @@
         (job.lastText.length < 24 && !/[。！？.!?]$/.test(job.lastText))
         || /(?:[:：\-—*•]|^(?:#{1,6}\s+|\d+[.、]\s*)[^\n。！？.!?]{1,28})$/.test(lastLine);
       const neededStableMs = isAsyncAgent
-        ? (looksIncomplete ? 9000 : (job.lastText.length < 40 ? 6000 : 4500))
+        ? (looksIncomplete ? 15000 : (job.lastText.length < 80 ? 12000 : 6000))
         : (looksIncomplete ? 3600 : (job.lastText.length < 24 ? 1800 : 1400));
-      const quietFallbackMs = Math.max(neededStableMs + 1500, isAsyncAgent ? 7500 : 4200);
-      const noDomFallbackMs = Math.max(neededStableMs + 2000, isAsyncAgent ? 9000 : 4800);
-      const hardStableCapMs = isAsyncAgent ? 30000 : 22000;
+      // v6.1 escape hatches: job.lastText is never preamble-only
+      // (cleanChrome treats preamble as transient), so a stable
+      // non-preamble candidate may finish despite weak signals, and
+      // even a possibly-false-positive strong signal cannot block
+      // forever. Short answers keep longer windows than long finals.
+      const weakEscapeMs = isAsyncAgent
+        ? Math.max(neededStableMs, job.lastText.length < 80 ? 20000 : 15000)
+        : Math.max(neededStableMs + 3000, 4200);
+      const strongEscapeMs = isAsyncAgent
+        ? (job.lastText.length < 80 ? 60000 : 45000)
+        : 22000;
+      const diag = makeDiag(genSignals, stableMs, anchorConfirmed);
       if (
         (!effectiveGenerating && stableMs >= neededStableMs)
-        || (!isGenerating && stableMs >= quietFallbackMs)
-        || (!domGenerating && !recentDomMut && stableMs >= noDomFallbackMs)
-        || stableMs >= hardStableCapMs
+        || (!strongGenerating && stableMs >= weakEscapeMs)
+        || stableMs >= strongEscapeMs
       ) {
         cleanupJob();
-        return JSON.stringify({ state: 'done', text: job.lastText, error: '' });
+        return JSON.stringify({ state: 'done', text: job.lastText, error: '', diag });
       }
-      return JSON.stringify({ state: 'streaming', text: job.lastText, transient: false, error: '' });
+      return JSON.stringify({ state: 'streaming', text: job.lastText, transient: false, error: '', diag });
     }
 
     const okPost = [...relevantNet].reverse().find((e) => e.method === 'POST' && e.status >= 200 && e.status < 300);
@@ -570,38 +1024,132 @@
         : fatalChatNet.status === 429
           ? 'Site rate limit triggered (HTTP 429). Please retry later.'
           : ('API returned an error (HTTP ' + fatalChatNet.status + (fatalChatNet.errorSnippet ? ': ' + fatalChatNet.errorSnippet : '') + ')');
-      return JSON.stringify({ state: 'error', text: '', error: msg });
+      return JSON.stringify({ state: 'error', text: '', error: msg, diag: makeDiag(genSignals, 0, anchorConfirmed) });
     }
 
-    const stuckStillSending = Boolean(progressText && progressText.includes('仍在发送中') && elapsedMs >= 15000);
-    if (stuckStillSending) {
-      cleanupJob();
-      return JSON.stringify({ state: 'stalled_retry', text: '', error: '' });
+    const sendingRe = /(?:仍在(?:发送|傳送|發送)中|(?:正在)?(?:傳送|送出|發送|发送)中|正在(?:傳送|送出|發送|发送))/;
+    let sendingStatusText = Boolean(progressText && sendingRe.test(progressText));
+    if (!sendingStatusText) {
+      // The pending-message status may live on the user bubble or
+      // composer chrome rather than in progressText; scan exact
+      // status lines in the chat column (not reply prose).
+      try {
+        const walker = document.createTreeWalker(chatCol, 4);
+        let n;
+        while ((n = walker.nextNode())) {
+          const v = (n.nodeValue || '').trim().replace(/[。….\s]+$/g, '');
+          if (!v || v.length > 24) continue;
+          const el = n.parentElement;
+          if (!el || (el.closest && el.closest('nav, aside, header, footer, script, style, [class*="markdown" i], [class*="prose" i]'))) continue;
+          if (activeComposer && activeComposer.contains(el)) continue;
+          if (/^(?:仍在(?:发送|傳送|發送)中|(?:正在)?(?:傳送|送出|發送|发送)中|正在(?:傳送|送出|發送|发送))$/.test(v)) { sendingStatusText = true; break; }
+        }
+      } catch (_) {}
+    }
+    diagState.statusTextKind = sendingStatusText
+      ? 'sending'
+      : effectiveGenerating
+        ? 'generating'
+        : progressText
+          ? 'progress'
+          : 'none';
+    // v7.1: strongDelivery used to suppress stalled_retry forever,
+    // so a web-side 仍在傳送中 fake-generating stall (user turn in
+    // DOM, composer cleared, stop/status/aria lit, candidate empty
+    // for the full 270s) never recovered. Keep the first 45s of
+    // strong-delivery protection, then treat a *continuous* sending
+    // status with no candidate and no assistant turn as a suspected
+    // stall and ask the manager to reconcile by reloading the bound
+    // thread. Network activity only ever *excludes* the stall: for
+    // async agents activePushStream is always false and a thinking
+    // turn may have no active POST, so missing network alone must
+    // never be the stall condition.
+    if (sendingStatusText && strongDelivery && !candidateText && !job.lastText && !diagState.assistantTurnPresent) {
+      if (!job.sendingStatusSince) job.sendingStatusSince = now;
+    } else {
+      job.sendingStatusSince = 0;
+    }
+    const sendingStatusMs = job.sendingStatusSince ? (now - job.sendingStatusSince) : 0;
+    diagState.sendingStatusMs = sendingStatusMs;
+    const sendingStallSuspected = strongDelivery && sendingStatusText
+      && sendingStatusMs >= 45000
+      && !candidateText && !job.lastText
+      && !diagState.assistantTurnPresent
+      && !netGenerating;
+    if (sendingStallSuspected && !job.sendingStallReconcileRequested) {
+      job.sendingStallReconcileRequested = true;
+      diagState.sendStage = 'sending_stall_reconcile';
+      diagState.recoveryStage = 'sending_stall_reconcile';
+      diagState.stillUnsent = false;
+      return JSON.stringify({ state: 'sending_stall_reconcile', text: '疑似卡在傳送中，正在確認…', transient: true, error: '', diag: makeDiag(genSignals, 0, anchorConfirmed) });
+    }
+    // A persistent sending status with no strong delivery proof
+    // (or an expected new thread that never materialised) is a
+    // genuine stall even when the composer was already cleared
+    // into a pending bubble: diag stillUnsent must not say false
+    // while the UI says 仍在傳送中.
+    const expectedNewThread = Boolean(__args.expectedNewThread);
+    // job.startThreadId may already be the freshly created
+    // thread (baseline captured after creation), making
+    // newThreadCreated=false even though the formal thread
+    // exists and the user turn landed. Strong delivery therefore
+    // also proves the expected new thread materialised.
+    const newThreadMissing = expectedNewThread && !diagState.newThreadCreated && !strongDelivery;
+    const stillUnsentEffective = !strongDelivery && !job.lastText && !candidateText
+      && ((stillUnsent) || (sendingStatusText && (!anchorConfirmed || newThreadMissing)));
+    if (stillUnsentEffective) diagState.sendStage = 'still_unsent';
+    diagState.stillUnsent = stillUnsentEffective;
+    const stuckStillSending = sendingStatusText && elapsedMs >= 15000;
+    // v6.5 field case: anchorConfirmed=true, stillUnsent=false and
+    // stop/status generating signals were present with candidate
+    // still empty, yet the sending-status progress text alone
+    // returned stalled_retry until the manager exhausted retries
+    // and reported stage=stillUnsent. A delivered/generating turn
+    // must keep polling for candidate/final. Retry only the true
+    // unsent shape: prompt still in composer, no anchor, no
+    // generating signal, and no candidate yet.
+    // Weak status/spinner signals can be the sending status
+    // itself, so they do not block a true composer stall; a real
+    // stop control or active network stream does.
+    const canStalledRetry = !strongDelivery && stillUnsentEffective
+      && (!anchorConfirmed || newThreadMissing)
+      && (!strongGenerating || newThreadMissing)
+      && !netGenerating
+      && !job.lastText;
+    if (canStalledRetry && (stuckStillSending || elapsedMs >= 20000)) {
+      // Do not cleanupJob: manager retries send with the same jobId
+      // and the send script dedupes against this job's baseline.
+      return JSON.stringify({ state: 'stalled_retry', text: '', error: '', stage: 'stillUnsent', diag: makeDiag(genSignals, 0, anchorConfirmed) });
     }
 
-    if (isAsyncAgent && !job.lastText && !progressText && sentIntoDom && elapsedMs >= 7000) {
+    if (!job.lastText && sendingStallSuspected) {
+      progressText = '疑似卡在傳送中，正在確認…';
+    } else if (!job.lastText && (strongDelivery || (anchorConfirmed && !newThreadMissing)) && effectiveGenerating && sendingStatusText) {
+      progressText = '已送達，正在生成…';
+    }
+    if (isAsyncAgent && !job.lastText && !progressText && anchorConfirmed && elapsedMs >= 7000) {
       progressText = okPost ? ('Delivered (HTTP ' + okPost.status + '), waiting for a reply…') : 'Message sent, waiting for a reply…';
     }
 
-    const timedOut = stillUnsent
+    const timedOut = stillUnsentEffective
       ? (elapsedMs >= 20000)
       : isAsyncAgent
-        ? (elapsedMs >= 95000)
+        ? (elapsedMs >= 270000)
         : (!isGenerating && elapsedMs >= 65000);
     if (timedOut) {
       cleanupJob();
       const waitedSec = Math.round(elapsedMs / 1000);
-      const msg = stillUnsent
+      const msg = stillUnsentEffective
         ? 'Message was entered but sending was not triggered automatically. Please go to that account\'s page and check the input box.'
         : okPost
           ? ('Message delivered (waited ' + waitedSec + 's), but no new reply was received. You can check the account page or click Retry.')
-          : (!sentIntoDom && !relevantNet.some((e) => e.method === 'POST'))
+          : (!anchorConfirmed && !relevantNet.some((e) => e.method === 'POST'))
             ? 'No send request detected. Please check the account\'s sign-in or network status and retry.'
             : ('No new reply detected after sending (waited ' + waitedSec + 's). You can check the page or click Retry.');
-      return JSON.stringify({ state: 'error', text: '', error: msg });
+      return JSON.stringify({ state: 'error', text: '', error: msg, diag: makeDiag(genSignals, 0, anchorConfirmed) });
     }
 
-    return JSON.stringify({ state: 'streaming', text: progressText, transient: Boolean(progressText), error: '' });
+    return JSON.stringify({ state: 'streaming', text: progressText, transient: Boolean(progressText), error: '', diag: makeDiag(genSignals, 0, anchorConfirmed) });
   } catch (err) {
     return JSON.stringify({ state: 'error', text: '', error: String(err && (err.message || err)) });
   }

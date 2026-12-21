@@ -1,8 +1,12 @@
 (() => {
   try {
-    const adapter = __MUSE_ADAPTER_JSON__;
-    const jobId = __MUSE_JOB_JSON__;
-    const promptText = __MUSE_PROMPT_JSON__;
+    const __args = {"adapter":__MUSE_ADAPTER_JSON__,"jobId":__MUSE_JOB_JSON__,"promptText":__MUSE_PROMPT_JSON__,"attachments":__MUSE_ATTACHMENTS_JSON__,"recoverOnly":false,"recoverLastText":""};
+    const adapter = __args.adapter;
+    const jobId = __args.jobId;
+    const promptText = __args.promptText;
+    const attachments = __args.attachments || [];
+    const recoverOnly = __args.recoverOnly === true;
+    const recoverLastText = __args.recoverLastText || '';
     const host = (location.hostname || '').toLowerCase();
     const path = (location.pathname || '').toLowerCase();
     const isVis = (el, minW = 16, minH = 12) => {
@@ -73,7 +77,7 @@
     }
 
     if (!composer) {
-      if ((window.__museAuthCheck && window.__museAuthCheck.status === 'invalid') || hasLoginForm || /^\/(login|signin|signup|auth)\b/.test(path)) {
+      if ((window.__museAuthCheck && window.__museAuthCheck.status === 'invalid' && (window.__museAuthCheck.failCount || 0) >= 2) || hasLoginForm || /^\/(login|signin|signup|auth)\b/.test(path)) {
         return JSON.stringify({ ok: false, status: 'logged_out', error: 'This account\'s sign-in has expired. Please go and sign in again.' });
       }
       const bodyTxt = (document.body && document.body.innerText) || '';
@@ -231,15 +235,63 @@
     const baselineMarkerCount = baselineMainText ? (baselineMainText.split(endMarker).length - 1) : 0;
     const baselineNeedleCount = (baselineMainText && promptNeedle) ? (baselineMainText.split(promptNeedle).length - 1) : 0;
     const baselineHeadCount = (baselineMainText && promptHead) ? (baselineMainText.split(promptHead).length - 1) : 0;
-    const busyRe = /Researching\s+\w+|Searching\s+for\b|正在搜索|正在联网搜索|正在检索|正在读取|正在解析|正在加载|正在生成|正在处理|努力思考中|努力工作中/gi;
-    const baselineBodyBusyCount = ((document.body && document.body.innerText) ? (document.body.innerText.match(busyRe) || []).length : 0);
+    // v6.1 busyRe trap fix: never scan document.body / reply prose
+    // for busy words. A technical final answer routinely contains
+    // 工作中/執行中/子代理/背景工作, and a body-wide count then stays
+    // above baseline forever. Only explicit status phrases inside
+    // status/composer chrome count, as a weak signal. Noun-like
+    // generic words (子代理/背景工作/工作中/執行中 alone) are removed.
+    const statusBusyRe = /^(?:Researching\s+\w+|Searching\s+for\b|正在搜索|正在搜尋|正在联网搜索|正在聯網搜尋|正在检索|正在檢索|正在读取|正在讀取|正在解析|正在加载|正在載入|正在生成|正在產生|正在处理|正在處理|正在执行|正在執行|仍在发送中|仍在傳送中|傳送中|送出中|正在傳送|正在送出|正在發送|努力思考中|努力工作中|工具调用中|工具呼叫中|Thinking|Working|Generating|Processing)[….\s]*$/i;
+    const countStatusBusyWords = () => {
+      const seen = new Set();
+      let count = 0;
+      const consider = (raw) => {
+        for (const line of String(raw || '').split(/\r?\n/)) {
+          const t = line.trim();
+          if (!t || t.length > 64 || seen.has(t)) continue;
+          seen.add(t);
+          if (statusBusyRe.test(t)) count++;
+        }
+      };
+      try {
+        const statusEls = document.querySelectorAll('[role="status"], [aria-live="polite"], [aria-live="assertive"], [data-testid*="status" i], [data-testid*="thinking" i], [data-testid*="progress" i]');
+        for (const el of statusEls) {
+          if (el.closest && el.closest('nav, aside, header, footer, article, [data-message-author-role], [data-role], [class*="markdown" i], [class*="prose" i]')) continue;
+          if (isVis(el, 8, 8)) consider(el.innerText || el.textContent || '');
+        }
+      } catch (_) {}
+      if (composerBar) consider(composerBar.innerText || '');
+      return count;
+    };
+    const baselineStatusBusyCount = countStatusBusyWords();
+    // v6.3 send-retry dedupe: a stalled_retry re-runs this script
+    // with the same jobId. Preserve the original baseline/job so a
+    // retry can click send again without injecting a duplicate
+    // prompt or resetting candidate/stable state.
+    const existingJob = (window.__museGroupJobs && window.__museGroupJobs[jobId]) || null;
+    const preserveExistingJob = Boolean(existingJob && existingJob.promptText === promptText);
+    const composerValueNow = () => (composer.value || composer.innerText || '').trim();
+    let skipInject = false;
+    if (preserveExistingJob) {
+      const curMainText = extractCleanText(getSearchRoot(), true);
+      const countOf = (hay, needle) => needle ? (hay.split(needle).length - 1) : 0;
+      const anchorAlreadyInDom =
+        countOf(curMainText, endMarker) > (existingJob.baselineMarkerCount || 0)
+        || (existingJob.promptNeedle && countOf(curMainText, existingJob.promptNeedle) > (existingJob.baselineNeedleCount || 0)
+            && existingJob.promptHead && countOf(curMainText, existingJob.promptHead) > (existingJob.baselineHeadCount || 0));
+      if (composerValueNow() === promptText.trim()) {
+        skipInject = true; // prompt still in composer: only re-click send
+      } else if (anchorAlreadyInDom) {
+        return JSON.stringify({ ok: true, status: 'already_sent', stage: 'dedupe', error: '' });
+      }
+    }
 
     if (window.__museNet) { window.__museNet.esText = ''; window.__museNet.wsText = ''; }
     window.__museGroupJobs = window.__museGroupJobs || {};
-    if (window.__museGroupJobs[jobId] && window.__museGroupJobs[jobId].observer) {
+    if (!preserveExistingJob && window.__museGroupJobs[jobId] && window.__museGroupJobs[jobId].observer) {
       try { window.__museGroupJobs[jobId].observer.disconnect(); } catch (_) {}
     }
-    const jobRec = {
+    const jobRec = preserveExistingJob ? existingJob : {
       jobId, host, composerEl: composer,
       chatColRect: { left: colRect.left, right: colRect.right, width: colRect.width },
       promptText, promptNeedle, promptHead,
@@ -252,13 +304,13 @@
       lastBaselineEl,
       baselineMainText, baselineMainNorm, baselineBlockNorms,
       baselineLines: new Set(baselineMainText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)),
-      baselineMarkerCount, baselineNeedleCount, baselineHeadCount, baselineBodyBusyCount,
+      baselineMarkerCount, baselineNeedleCount, baselineHeadCount, baselineStatusBusyCount,
       netStartSeq: (window.__museNet && window.__museNet.seq) || 0,
       netStartAt: Date.now(), startedAt: Date.now(), lastDomMutAt: Date.now(),
-      observer: null, lastText: '', lastChangedAt: Date.now()
+      observer: null, lastText: '', lastChangedAt: Date.now(), lockedThreadPath: '', startPath: location.pathname || '', startThreadId: (() => { const m = (location.pathname || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/); const id = m ? m[1] : ''; return /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(id) ? '' : id; })()
     };
     try {
-      if (typeof MutationObserver === 'function') {
+      if (!preserveExistingJob && typeof MutationObserver === 'function') {
         const obs = new MutationObserver(() => { jobRec.lastDomMutAt = Date.now(); });
         obs.observe(getSearchRoot(), { childList: true, subtree: true, characterData: true });
         jobRec.observer = obs;
@@ -266,8 +318,74 @@
     } catch (_) {}
     window.__museGroupJobs[jobId] = jobRec;
 
+    if (recoverOnly) {
+      // v6.4 navigate-recovery: never inject/click again. Require the
+      // prompt anchor in the reloaded bound thread; reset baseline to
+      // empty so the already-rendered final after the anchor can be
+      // sampled (anchor slicing excludes the prompt itself), and seed
+      // the manager-preserved candidate.
+      const recoverAnchorInDom = preserveExistingJob
+        || baselineMarkerCount >= 1
+        || (promptNeedle && baselineNeedleCount >= 1 && promptHead && baselineHeadCount >= 1);
+      if (!recoverAnchorInDom) {
+        delete window.__museGroupJobs[jobId];
+        return JSON.stringify({ ok: false, status: 'recover_anchor_not_found', stage: 'dedupe', error: '導回後未確認本輪 prompt anchor' });
+      }
+      if (!preserveExistingJob) {
+        jobRec.baselineCount = 0;
+        jobRec.baselineSet = new Set();
+        jobRec.baselineExact = new Set();
+        jobRec.baselineCleanSet = new Set();
+        jobRec.baselineEls = new Set();
+        jobRec.baselineDomEls = new WeakSet();
+        jobRec.lastBaselineEl = null;
+        jobRec.baselineMainText = '';
+        jobRec.baselineMainNorm = '';
+        jobRec.baselineBlockNorms = [];
+        jobRec.baselineLines = new Set();
+        jobRec.baselineMarkerCount = 0;
+        jobRec.baselineNeedleCount = 0;
+        jobRec.baselineHeadCount = 0;
+        jobRec.lastText = recoverLastText || '';
+        jobRec.lastChangedAt = Date.now();
+        jobRec.lockedThreadPath = /\/(?:c|chat|thread|s)\/(?:new|new-chat|new_chat|create|draft|undefined|null)(?:\/|$)/i.test(location.pathname || '') ? '' : (location.pathname || '');
+      }
+      return JSON.stringify({ ok: true, status: 'already_sent', stage: 'dedupe', error: '', recovered: true });
+    }
+
     composer.focus();
-    if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
+    let attachedImagesCount = 0;
+    if (!skipInject && Array.isArray(attachments) && attachments.length > 0) {
+      try {
+        const dt = new DataTransfer();
+        for (let ai = 0; ai < attachments.length && ai < 4; ai++) {
+          const att = attachments[ai];
+          if (!att || typeof att.dataUrl !== 'string' || !att.dataUrl.startsWith('data:image/')) continue;
+          const comma = att.dataUrl.indexOf(',');
+          if (comma < 0) continue;
+          const bstr = atob(att.dataUrl.slice(comma + 1));
+          const u8 = new Uint8Array(bstr.length);
+          for (let bi = 0; bi < bstr.length; bi++) u8[bi] = bstr.charCodeAt(bi);
+          dt.items.add(new File([u8], att.name || ('image-' + (ai + 1) + '.jpg'), { type: att.mimeType || 'image/jpeg' }));
+        }
+        if (dt.files && dt.files.length > 0) {
+          attachedImagesCount = dt.files.length;
+          const formScope = composer.closest('form') || composerBar || document;
+          const fileInput = formScope.querySelector('input[type="file"]');
+          let delivered = false;
+          if (fileInput) {
+            try { fileInput.files = dt.files; fileInput.dispatchEvent(new Event('change', { bubbles: true })); delivered = true; } catch (_) {}
+          }
+          if (!delivered) {
+            try { composer.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt })); } catch (_) {}
+            try { composer.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt })); } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    }
+    if (skipInject) {
+      // v6.3: prompt already in composer; do not rewrite it.
+    } else if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
       const tracker = composer._valueTracker;
       if (tracker && typeof tracker.setValue === 'function') { try { tracker.setValue(''); } catch (_) {} }
       const proto = composer.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -299,7 +417,7 @@
       if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
       if (!isVis(b, 16, 16)) return false;
       const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
-      if (/stop|停止|attach|upload|voice|mic|record|menu|上传|附件|附加|语音|录音|听写|dictat|模型/.test(label)) return false;
+      if (/stop|停止|attach|upload|voice|mic|record|menu|上传|上傳|附件|附加|语音|語音|录音|錄音|听写|聽寫|dictat|模型/.test(label)) return false;
       return true;
     };
     const findSendBtn = (allowSvgFallback) => {
@@ -319,7 +437,7 @@
         for (const b of scope.querySelectorAll('button, [role="button"]')) {
           if (!isUsableSendBtn(b)) continue;
           const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
-          if (b.getAttribute('type') === 'submit' || /send|submit|发送|提交|提问/.test(label)) return b;
+          if (b.getAttribute('type') === 'submit' || /send|submit|发送|傳送|送出|發送|提交|提问|提問/.test(label)) return b;
         }
       }
       if (allowSvgFallback) {
@@ -328,7 +446,7 @@
           const btns = Array.from(near.querySelectorAll('button, [role="button"]')).filter((b) => {
             if (!isUsableSendBtn(b)) return false;
             const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
-            if (/plus|add|新建|历史/.test(label)) return false;
+            if (/plus|add|新建|历史|歷史|新增/.test(label)) return false;
             return Boolean(b.querySelector('svg'));
           });
           if (btns.length > 0) return btns[btns.length - 1];
@@ -345,6 +463,17 @@
       } catch (_) {}
     };
 
+    const clickSendButton = (btn) => {
+      try {
+        const r = btn.getBoundingClientRect();
+        const opts = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+        btn.dispatchEvent(new PointerEvent('pointerdown', opts));
+        btn.dispatchEvent(new MouseEvent('mousedown', opts));
+        btn.dispatchEvent(new PointerEvent('pointerup', opts));
+        btn.dispatchEvent(new MouseEvent('mouseup', opts));
+      } catch (_) {}
+      btn.click();
+    };
     let submitClicked = false;
     const trySubmit = (attempt) => {
       try {
@@ -358,17 +487,17 @@
               const rem = (composer.value || composer.innerText || '').trim();
               if (curBlocks.length <= baselineBlocks.length && rem.length >= Math.min(20, promptText.trim().length)) {
                 const sb = findSendBtn(true);
-                if (sb) sb.click();
+                if (sb) clickSendButton(sb);
               }
             } catch (_) {}
           }, 450);
           return;
         }
-        const sendBtn = findSendBtn(attempt >= 4);
+        const sendBtn = findSendBtn(attempt >= 8);
         if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
           submitClicked = true;
           composer.focus();
-          sendBtn.click();
+          clickSendButton(sendBtn);
           setTimeout(() => {
             try {
               const curBlocks = collectBaseline().texts;
@@ -380,13 +509,13 @@
           }, 450);
           return;
         }
-        if (attempt < 20) { setTimeout(() => trySubmit(attempt + 1), 80); return; }
+        if (attempt < 40) { setTimeout(() => trySubmit(attempt + 1), 100); return; }
         submitClicked = true;
         dispatchEnter();
       } catch (_) {}
     };
-    Promise.resolve().then(() => { setTimeout(() => trySubmit(0), 60); });
-    return JSON.stringify({ ok: true, status: 'sent', error: '' });
+    Promise.resolve().then(() => { setTimeout(() => trySubmit(0), attachedImagesCount > 0 ? 500 : 60); });
+    return JSON.stringify({ ok: true, status: skipInject ? 'resend_click' : 'sent', stage: skipInject ? 'send_click' : 'inject', error: '' });
   } catch (err) {
     return JSON.stringify({ ok: false, status: 'error', error: String(err && (err.message || err)) });
   }

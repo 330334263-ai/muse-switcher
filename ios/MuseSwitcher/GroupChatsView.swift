@@ -536,6 +536,7 @@ private struct GroupEditorView: View {
     @State private var missingMemberCount = 0
     @State private var knowledgeRequest: GroupKnowledgeRequest?
     @State private var showDeleteConfirmation = false
+    @State private var pendingTemplate: GroupScenarioTemplate?
 
     init(existing: GroupChatGroup?,
          groupStore: GroupChatStore,
@@ -832,13 +833,46 @@ private struct GroupEditorView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
+            if mode == .commander, selectedOrder.count < 2 {
+                Label(L("Commander needs at least two members — the first commands, the rest execute."),
+                      systemImage: "person.2")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
             if mode == .a2aRelay, selectedOrder.count < 2 {
                 Label(L("A handoff needs someone to hand off to — pick at least two members."),
                       systemImage: "person.2")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
+            Menu {
+                ForEach(GroupTemplates.all) { template in
+                    Button(template.name(appLanguage)) { applyTemplate(template) }
+                }
+            } label: {
+                Label(L("Apply scenario template"), systemImage: "rectangle.stack")
+                    .font(.subheadline.weight(.semibold))
+            }
+            Text(L("A template sets Commander mode, member roles in order, and shared context. Apply it in the thread after saving if you want roles written immediately."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
+    }
+
+    private func applyTemplate(_ template: GroupScenarioTemplate) {
+        mode = .commander
+        pendingTemplate = template
+        if trimmedName.isEmpty { name = template.name(appLanguage) }
+    }
+
+    private func applyPendingTemplate(to group: inout GroupChatGroup) {
+        guard let template = pendingTemplate else { return }
+        group.workflowMode = .commander
+        let roles = template.roles(appLanguage)
+        for index in group.members.indices {
+            group.members[index].role = roles[min(index, roles.count - 1)]
+        }
+        group.sharedContext = template.context(appLanguage)
     }
 
     private func modeIcon(_ mode: GroupWorkflowMode) -> String {
@@ -846,6 +880,7 @@ private struct GroupEditorView: View {
         case .parallel: return "rectangle.split.3x1"
         case .review: return "checklist"
         case .a2aRelay: return "arrow.triangle.branch"
+        case .commander: return "person.badge.shield.checkmark"
         }
     }
 
@@ -857,6 +892,8 @@ private struct GroupEditorView: View {
             return L("First member drafts → middle members cross-review → last member finalises.")
         case .a2aRelay:
             return L("Members can @mention another member in a reply to hand off automatically.")
+        case .commander:
+            return L("First member commands: assigns sub-tasks, others execute in parallel, commander synthesizes.")
         }
     }
 
@@ -927,6 +964,7 @@ private struct GroupEditorView: View {
             }
             fresh.workflowMode = mode
             fresh.maxRelayHops = hops
+            applyPendingTemplate(to: &fresh)
             groupStore.updateGroup(fresh)
             if previousIDs != liveOrder {
                 // A new member has never seen the shared context, and the
@@ -938,6 +976,7 @@ private struct GroupEditorView: View {
             var created = groupStore.createGroup(name: trimmedName, memberIDs: liveOrder)
             created.workflowMode = mode
             created.maxRelayHops = hops
+            applyPendingTemplate(to: &created)
             groupStore.updateGroup(created)
             dismiss()
             onCreated(created.id)

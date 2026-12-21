@@ -140,6 +140,7 @@ final class GroupChatEngine: ObservableObject {
         let groupID: UUID
         let accounts: AccountStore
         let groups: GroupChatStore
+        var attachments: [GroupChatAttachment] = []
     }
 
     private var activeBatch: BatchContext?
@@ -147,6 +148,7 @@ final class GroupChatEngine: ObservableObject {
     /// Unstructured child tasks (parallel jobs, A2A chains). Tracked
     /// because cancelling the batch task does not cancel them.
     private var childTasks: [Task<Void, Never>] = []
+    private var childCancellers: [() -> Void] = []
     /// Assistant messages this batch owns, handoffs included as they are
     /// created. Cancel touches exactly these, never older rounds.
     private var batchMessageIDs: Set<UUID> = []
@@ -230,7 +232,7 @@ final class GroupChatEngine: ObservableObject {
     /// transcript — desktop throws before appending the user message
     /// too, including when auto-routing finds nobody usable.
     @discardableResult
-    func send(groupID: UUID, text: String, chipTargetIDs: [UUID], autoClaude: Bool, accounts: AccountStore, groups: GroupChatStore) -> String? {
+    func send(groupID: UUID, text: String, chipTargetIDs: [UUID], autoClaude: Bool, accounts: AccountStore, groups: GroupChatStore, discussionRounds: Int = 1, quote: GroupChatMessage? = nil, attachments: [GroupChatAttachment] = []) -> String? {
         guard !isRunning, activeBatch == nil else {
             return "Another group chat round is still running. Wait for it to finish, or cancel it first."
         }
@@ -286,6 +288,15 @@ final class GroupChatEngine: ObservableObject {
         // The user message (text exactly as typed, targets as resolved)
         // plus one queued placeholder per target, persisted before any
         // turn starts — a crash mid-round leaves an honest transcript.
+        let cappedAttachments = Array(attachments.prefix(4)).filter {
+            $0.dataUrl.hasPrefix("data:image/") && $0.dataUrl.count <= 900_000
+        }
+        let quoteSnippet = quote.map { String($0.content.prefix(600)) }
+        let effectiveText: String = {
+            guard let quote, let quoteSnippet, !quoteSnippet.isEmpty else { return text }
+            return "[Replying to \(quote.senderName)]\n> \(quoteSnippet.replacingOccurrences(of: "\n", with: "\n> "))\n\n\(text)"
+        }()
+        let rounds = min(max(discussionRounds, 1), 3)
         let now = Date()
         var newMessages: [GroupChatMessage] = [
             GroupChatMessage(
@@ -294,14 +305,25 @@ final class GroupChatEngine: ObservableObject {
                 content: text,
                 date: now,
                 status: .done,
-                targets: dispatch.map { $0.member.account.id }
+                targets: dispatch.map { $0.member.account.id },
+                quoteMessageID: quote?.id,
+                quoteSenderName: quote?.senderName,
+                quoteSnippet: quoteSnippet,
+                attachments: cappedAttachments.isEmpty ? nil : cappedAttachments
             )
         ]
         var jobs: [Job] = []
         let total = dispatch.count
-        for (index, item) in dispatch.enumerated() {
+        let isCommander = group.workflowMode == .commander && total >= 2
+        // Commander creates worker/synthesis messages as stages start
+        // (the commander speaks twice); only its dispatch placeholder
+        // exists up front.
+        let initialDispatch = isCommander ? Array(dispatch.prefix(1)) : dispatch
+        for (index, item) in initialDispatch.enumerated() {
             var stage: String? = nil
-            if group.workflowMode == .review && total >= 2 {
+            if isCommander {
+                stage = "Commander dispatch"
+            } else if group.workflowMode == .review && total >= 2 {
                 if index == 0 { stage = "Initial draft" }
                 else if index == total - 1 && total >= 3 { stage = "Final synthesis" }
                 else { stage = "Cross review" }
@@ -321,12 +343,18 @@ final class GroupChatEngine: ObservableObject {
         }
         groups.mutateGroup(id: groupID, persist: true) { $0.messages.append(contentsOf: newMessages) }
 
-        let context = BatchContext(id: UUID(), groupID: groupID, accounts: accounts, groups: groups)
+        let context = BatchContext(id: UUID(), groupID: groupID, accounts: accounts, groups: groups, attachments: cappedAttachments)
         let mode = group.workflowMode
+        let dispatchSnapshot = dispatch
         launch(context: context, messageIDs: Set(jobs.map { $0.messageID })) { [weak self] in
             guard let self else { return }
-            if mode == .review && jobs.count >= 2 {
-                await self.runReviewPipeline(context: context, jobs: jobs, rawText: text)
+            var firstRound: [(author: String, text: String)] = []
+            if isCommander {
+                firstRound = await self.runCommanderPipeline(
+                    context: context, dispatch: dispatchSnapshot,
+                    commanderJob: jobs[0], rawText: effectiveText)
+            } else if mode == .review && jobs.count >= 2 {
+                firstRound = await self.runReviewPipeline(context: context, jobs: jobs, rawText: effectiveText)
             } else if mode == .a2aRelay {
                 // Visited starts as every initial target, so an @all
                 // round hands off to nobody — that is desktop's behaviour,
@@ -334,13 +362,17 @@ final class GroupChatEngine: ObservableObject {
                 // not see each other's visits, also like desktop.
                 let visited = Set(jobs.map { $0.accountID })
                 await self.runConcurrently(jobs: jobs) { job in
-                    await self.runA2aChain(context: context, job: job, rawText: text, hopDepth: 0, visited: visited)
+                    await self.runA2aChain(context: context, job: job, rawText: effectiveText, hopDepth: 0, visited: visited)
                 }
             } else {
-                // Parallel, and review with fewer than two targets.
-                await self.runConcurrently(jobs: jobs) { job in
-                    _ = await self.runJob(context: context, job: job, rawText: text, stageInstruction: nil, a2aHop: nil)
-                }
+                // Parallel, commander with one target, review <2.
+                firstRound = await self.runParallelCollecting(
+                    context: context, jobs: jobs, rawText: effectiveText, stageInstruction: nil)
+            }
+            if rounds > 1, mode != .a2aRelay, !firstRound.isEmpty, self.isCurrent(context) {
+                await self.runDiscussionRounds(
+                    context: context, dispatch: dispatchSnapshot,
+                    rawText: effectiveText, totalRounds: rounds, previous: firstRound)
             }
         }
         return nil
@@ -407,6 +439,7 @@ final class GroupChatEngine: ObservableObject {
         permitWaiters = []
         batchTask?.cancel()
         for task in childTasks { task.cancel() }
+        for cancelChild in childCancellers { cancelChild() }
         for waiter in waiters { waiter.continuation.resume(returning: false) }
 
         let owned = batchMessageIDs
@@ -415,9 +448,9 @@ final class GroupChatEngine: ObservableObject {
             for index in group.messages.indices
             where owned.contains(group.messages[index].id) && !group.messages[index].status.isTerminal {
                 let wasSending = group.messages[index].status == .sending
-                group.messages[index].status = .cancelled
+                group.messages[index].status = .stopped
                 if sent.contains(group.messages[index].id) {
-                    group.messages[index].error = "Stopped watching. The prompt was already sent, so Muse may still answer in that chat."
+                    group.messages[index].error = "Stopped. The page Stop button was clicked where available; a reply may still land in that chat."
                 } else if wasSending {
                     // The send script may have delivered before its result
                     // came back; claiming either way would be a guess.
@@ -425,6 +458,15 @@ final class GroupChatEngine: ObservableObject {
                 } else {
                     group.messages[index].error = "Cancelled before this prompt was sent."
                 }
+            }
+        }
+        // Upstream stop: also click each sent page's own Stop button so
+        // generation actually halts, not just our watching. Never clicks
+        // Allow / Always allow (see buildStopGroupJs matchers).
+        let stopJs = GroupChatScripts.buildStopGroupJs(adapter: GroupChatScripts.museAdapter)
+        for accountID in sentAccountIDs {
+            if let webView = webViewsByAccount[accountID] {
+                Task { _ = try? await webView.evaluateJavaScript(stopJs) }
             }
         }
         cleanupPageJobs()
@@ -454,6 +496,7 @@ final class GroupChatEngine: ObservableObject {
         activeAccountIDs = []
         permitWaiters = []
         childTasks = []
+        childCancellers = []
         mountedWebViews = []
         progressByMessage = [:]
         nextStartAllowed = .distantPast
@@ -492,6 +535,7 @@ final class GroupChatEngine: ObservableObject {
         }
         batchTask = nil
         childTasks = []
+        childCancellers = []
         batchMessageIDs = []
         sentMessageIDs = []
         sentAccountIDs = []
@@ -533,6 +577,16 @@ final class GroupChatEngine: ObservableObject {
         let tasks = jobs.map { job in Task { await work(job) } }
         childTasks.append(contentsOf: tasks)
         for task in tasks { await task.value }
+    }
+
+    private func runConcurrentlyCollecting(
+        jobs: [Job], _ work: @escaping @MainActor (Job) async -> TurnOutcome
+    ) async -> [TurnOutcome] {
+        let tasks = jobs.map { job in Task { await work(job) } }
+        childCancellers.append(contentsOf: tasks.map { task in { task.cancel() } })
+        var outcomes: [TurnOutcome] = []
+        for task in tasks { outcomes.append(await task.value) }
+        return outcomes
     }
 
     // MARK: - Waves and the per-account lock
@@ -592,7 +646,7 @@ final class GroupChatEngine: ObservableObject {
     /// the middle cross-reviews, the last (with three or more) writes the
     /// final synthesis. A failed draft skips the rest; a failed critique
     /// is just left out, and synthesis runs regardless.
-    private func runReviewPipeline(context: BatchContext, jobs: [Job], rawText: String) async {
+    private func runReviewPipeline(context: BatchContext, jobs: [Job], rawText: String) async -> [(author: String, text: String)] {
         let draftOutcome = await runJob(
             context: context, job: jobs[0], rawText: rawText,
             stageInstruction: GroupChatLogic.reviewDraftInstruction(), a2aHop: nil
@@ -602,7 +656,7 @@ final class GroupChatEngine: ObservableObject {
         case .success(let success):
             draft = success
         case .cancelled:
-            return
+            return []
         case .failed:
             for rest in jobs.dropFirst() {
                 updateMessage(rest.messageID, context: context, persist: true) {
@@ -610,7 +664,7 @@ final class GroupChatEngine: ObservableObject {
                     $0.error = "Draft failed, review skipped"
                 }
             }
-            return
+            return []
         }
 
         let hasSynthesis = jobs.count >= 3
@@ -618,7 +672,7 @@ final class GroupChatEngine: ObservableObject {
         let critiqueInstruction = GroupChatLogic.reviewCritiqueInstruction(draftAuthor: draft.name, draft: draft.reply)
         var critiques: [(author: String, text: String)] = []
         for job in critiqueJobs {
-            guard isCurrent(context) else { return }
+            guard isCurrent(context) else { return [(draft.name, draft.reply)] }
             if case .success(let success) = await runJob(
                 context: context, job: job, rawText: rawText,
                 stageInstruction: critiqueInstruction, a2aHop: nil
@@ -626,14 +680,154 @@ final class GroupChatEngine: ObservableObject {
                 critiques.append((author: success.name, text: success.reply))
             }
         }
+        var results: [(author: String, text: String)] = [(draft.name, draft.reply)]
+        results.append(contentsOf: critiques)
         if hasSynthesis, let synthesisJob = jobs.last, isCurrent(context) {
-            _ = await runJob(
+            if case .success(let success) = await runJob(
                 context: context, job: synthesisJob, rawText: rawText,
                 stageInstruction: GroupChatLogic.reviewSynthesisInstruction(
                     draftAuthor: draft.name, draft: draft.reply, critiques: critiques
                 ),
                 a2aHop: nil
+            ) {
+                results.append((success.name, success.reply))
+            }
+        }
+        return results
+    }
+
+    /// Commander (upstream v1.9.0): first target dispatches, the rest
+    /// execute in parallel, commander synthesizes in a second message.
+    private func runCommanderPipeline(
+        context: BatchContext,
+        dispatch: [(member: EligibleMember, autoRouted: Bool)],
+        commanderJob: Job,
+        rawText: String
+    ) async -> [(author: String, text: String)] {
+        let commander = dispatch[0].member
+        let workers = Array(dispatch.dropFirst())
+        let peers = workers.map { (alias: $0.member.account.name, role: $0.member.role ?? "") }
+        let dispatchOutcome = await runJob(
+            context: context, job: commanderJob, rawText: rawText,
+            stageInstruction: GroupChatLogic.commanderDispatchInstruction(
+                commander: commander.account.name, peers: peers),
+            a2aHop: nil
+        )
+        let plan: TurnSuccess
+        switch dispatchOutcome {
+        case .success(let success): plan = success
+        case .cancelled, .failed: return []
+        }
+        guard isCurrent(context) else { return [(plan.name, plan.reply)] }
+        var workerJobs: [Job] = []
+        for item in workers {
+            let message = GroupChatMessage(
+                accountID: item.member.account.id,
+                senderName: item.member.account.name,
+                colorHex: item.member.account.colorHex,
+                status: .queued,
+                stageLabel: "Commander task",
+                hopDepth: 0,
+                autoRouted: item.autoRouted
             )
+            batchMessageIDs.insert(message.id)
+            context.groups.mutateGroup(id: context.groupID, persist: true) { $0.messages.append(message) }
+            workerJobs.append(Job(accountID: item.member.account.id, messageID: message.id, autoRouted: item.autoRouted))
+        }
+        // Workers run concurrently, each with its own execute instruction.
+        let outcomes = await runConcurrentlyCollecting(jobs: workerJobs) { job in
+            let worker = workers.first { $0.member.account.id == job.accountID }?.member
+            return await self.runJob(
+                context: context, job: job, rawText: rawText,
+                stageInstruction: GroupChatLogic.commanderExecuteInstruction(
+                    commander: commander.account.name, plan: plan.reply,
+                    worker: worker?.account.name ?? "", workerRole: worker?.role ?? ""),
+                a2aHop: nil
+            )
+        }
+        var results: [(author: String, text: String)] = [(plan.name, plan.reply)]
+        for outcome in outcomes {
+            if case .success(let success) = outcome { results.append((success.name, success.reply)) }
+        }
+        guard isCurrent(context) else { return results }
+        let synthesisMessage = GroupChatMessage(
+            accountID: commander.account.id,
+            senderName: commander.account.name,
+            colorHex: commander.account.colorHex,
+            status: .queued,
+            stageLabel: "Commander synthesis",
+            hopDepth: 0
+        )
+        batchMessageIDs.insert(synthesisMessage.id)
+        context.groups.mutateGroup(id: context.groupID, persist: true) { $0.messages.append(synthesisMessage) }
+        let workerResults = Array(results.dropFirst())
+        if case .success(let success) = await runJob(
+            context: context,
+            job: Job(accountID: commander.account.id, messageID: synthesisMessage.id, autoRouted: false),
+            rawText: rawText,
+            stageInstruction: GroupChatLogic.commanderSynthesizeInstruction(
+                commander: commander.account.name, plan: plan.reply, results: workerResults),
+            a2aHop: nil, attachImages: false
+        ) {
+            results.append((success.name, success.reply))
+        }
+        return results
+    }
+
+    private func runParallelCollecting(
+        context: BatchContext, jobs: [Job], rawText: String, stageInstruction: String?
+    ) async -> [(author: String, text: String)] {
+        let outcomes = await runConcurrentlyCollecting(jobs: jobs) { job in
+            await self.runJob(context: context, job: job, rawText: rawText,
+                              stageInstruction: stageInstruction, a2aHop: nil)
+        }
+        return outcomes.compactMap { outcome in
+            if case .success(let success) = outcome { return (success.name, success.reply) }
+            return nil
+        }
+    }
+
+    /// Multi-round discussion (upstream): rounds 2...N, every original
+    /// target answers the previous round, new message per member/round.
+    private func runDiscussionRounds(
+        context: BatchContext,
+        dispatch: [(member: EligibleMember, autoRouted: Bool)],
+        rawText: String,
+        totalRounds: Int,
+        previous: [(author: String, text: String)]
+    ) async {
+        var prev = previous
+        for round in 2...totalRounds {
+            guard isCurrent(context), !prev.isEmpty else { return }
+            var jobs: [Job] = []
+            for item in dispatch {
+                let message = GroupChatMessage(
+                    accountID: item.member.account.id,
+                    senderName: item.member.account.name,
+                    colorHex: item.member.account.colorHex,
+                    status: .queued,
+                    stageLabel: "Round \(round)/\(totalRounds)",
+                    hopDepth: 0,
+                    autoRouted: item.autoRouted
+                )
+                batchMessageIDs.insert(message.id)
+                context.groups.mutateGroup(id: context.groupID, persist: true) { $0.messages.append(message) }
+                jobs.append(Job(accountID: item.member.account.id, messageID: message.id, autoRouted: item.autoRouted))
+            }
+            let prevSnapshot = prev
+            let outcomes = await runConcurrentlyCollecting(jobs: jobs) { job in
+                let name = dispatch.first { $0.member.account.id == job.accountID }?.member.account.name ?? ""
+                return await self.runJob(
+                    context: context, job: job, rawText: rawText,
+                    stageInstruction: GroupChatLogic.discussionRoundInstruction(
+                        round: round, total: totalRounds, member: name, previous: prevSnapshot),
+                    a2aHop: nil, attachImages: false
+                )
+            }
+            prev = outcomes.compactMap { outcome in
+                if case .success(let success) = outcome { return (success.name, success.reply) }
+                return nil
+            }
         }
     }
 
@@ -697,10 +891,11 @@ final class GroupChatEngine: ObservableObject {
     /// never fail over — the user asked for that account, not a stand-in.
     /// (Desktop forgets the cooldown bookkeeping on the second turn;
     /// here both turns are recorded the same way.)
-    private func runJob(context: BatchContext, job: Job, rawText: String, stageInstruction: String?, a2aHop: Int?) async -> TurnOutcome {
+    private func runJob(context: BatchContext, job: Job, rawText: String, stageInstruction: String?, a2aHop: Int?, attachImages: Bool = true) async -> TurnOutcome {
         let first = await runSingleTurn(
             context: context, accountID: job.accountID, messageID: job.messageID,
-            rawText: rawText, stageInstruction: stageInstruction, a2aHop: a2aHop
+            rawText: rawText, stageInstruction: stageInstruction, a2aHop: a2aHop,
+            attachImages: attachImages
         )
         switch first {
         case .success(let success):
@@ -737,7 +932,8 @@ final class GroupChatEngine: ObservableObject {
         // replacement queues for a slot and its account like any turn.
         let second = await runSingleTurn(
             context: context, accountID: replacement.account.id, messageID: job.messageID,
-            rawText: rawText, stageInstruction: stageInstruction, a2aHop: a2aHop
+            rawText: rawText, stageInstruction: stageInstruction, a2aHop: a2aHop,
+            attachImages: attachImages
         )
         switch second {
         case .success(let success):
@@ -864,7 +1060,7 @@ final class GroupChatEngine: ObservableObject {
     /// Permit, turn, cleanup, release — in that order, so the next wave
     /// mounts its pages only after this one has unmounted (and, when a
     /// queue is waiting, discarded) its own.
-    private func runSingleTurn(context: BatchContext, accountID: UUID, messageID: UUID, rawText: String, stageInstruction: String?, a2aHop: Int?) async -> TurnOutcome {
+    private func runSingleTurn(context: BatchContext, accountID: UUID, messageID: UUID, rawText: String, stageInstruction: String?, a2aHop: Int?, attachImages: Bool = true) async -> TurnOutcome {
         guard await acquirePermit(accountID: accountID, context: context) else { return .cancelled }
         updateMessage(messageID, context: context, persist: true) {
             $0.status = .preparing
@@ -872,7 +1068,8 @@ final class GroupChatEngine: ObservableObject {
         }
         let execution = await performTurn(
             context: context, accountID: accountID, messageID: messageID,
-            rawText: rawText, stageInstruction: stageInstruction, a2aHop: a2aHop
+            rawText: rawText, stageInstruction: stageInstruction, a2aHop: a2aHop,
+            attachImages: attachImages
         )
         if activeBatch?.id == context.id {
             progressByMessage.removeValue(forKey: messageID)
@@ -914,7 +1111,7 @@ final class GroupChatEngine: ObservableObject {
     /// near-verbatim, with the prompt now built from the group's
     /// knowledge / stage / relay rules and every write aimed at one
     /// transcript message instead of a session card.
-    private func performTurn(context: BatchContext, accountID: UUID, messageID: UUID, rawText: String, stageInstruction: String?, a2aHop: Int?) async -> TurnExecution {
+    private func performTurn(context: BatchContext, accountID: UUID, messageID: UUID, rawText: String, stageInstruction: String?, a2aHop: Int?, attachImages: Bool = true) async -> TurnExecution {
         var webView: WKWebView? = nil
         var wasCold = false
         func done(_ outcome: TurnOutcome) -> TurnExecution {
@@ -984,6 +1181,16 @@ final class GroupChatEngine: ObservableObject {
         guard isCurrent(context) else { return done(.cancelled) }
 
         await installHooksAndWake(view)
+        // Dedicated-thread routing (upstream 2995c73, desktop parity):
+        // return to this member's bound thread, adopt a parked empty
+        // formal thread, or open a new side chat — so the prompt and
+        // its reply never land in whatever chat was left open. A
+        // draft in some other chat is left exactly where it is; the
+        // draft guard below then checks the thread we will send in.
+        let routing = await prepareThreadBinding(
+            context: context, accountID: accountID, webView: view
+        )
+        guard isCurrent(context) else { return done(.cancelled) }
         if await composerHasDraft(view) {
             guard isCurrent(context) else { return done(.cancelled) }
             return fail(.failed, "This account has an unsent draft in its chat box, so nothing was sent — sending would have replaced it. Open the account, send or clear the draft, then try again.")
@@ -994,11 +1201,12 @@ final class GroupChatEngine: ObservableObject {
         let jobID = "job_" + String(UUID().uuidString.prefix(8))
         pageJobs[jobID] = PageJob(webView: view, jobID: jobID)
         let sendJs = GroupChatScripts.buildGroupSendJs(
-            adapter: GroupChatScripts.museAdapter, jobId: jobID, promptText: prompt
+            adapter: GroupChatScripts.museAdapter, jobId: jobID, promptText: prompt,
+            attachments: attachImages ? context.attachments : []
         )
 
         var outcome = await attemptSend(view, sendJs: sendJs, jobID: jobID, attempts: 10, context: context)
-        if case .noComposer = outcome, isCurrent(context) {
+        if case .noComposer = outcome, routing.boundThreadUrl == nil, isCurrent(context) {
             // Probably Spaces, Library or settings — a page with no chat
             // box. Desktop gives up here; go home and try properly. Only
             // navigate when not already at the root, so a slow-loading
@@ -1052,8 +1260,133 @@ final class GroupChatEngine: ObservableObject {
         }
         return done(await poll(
             context: context, accountID: accountID, accountName: account.name,
-            messageID: messageID, webView: view, jobID: jobID
+            messageID: messageID, webView: view, jobID: jobID,
+            boundThreadUrl: routing.boundThreadUrl,
+            expectedNewThread: routing.expectedNewThread
         ))
+    }
+
+    private struct ThreadRouting {
+        var boundThreadUrl: String?
+        var expectedNewThread: Bool
+    }
+
+    private func saveThreadBinding(context: BatchContext, accountID: UUID, url: String) {
+        guard activeBatch?.id == context.id else { return }
+        let memberKey = "muse:\(accountID.uuidString)"
+        context.groups.mutateGroup(id: context.groupID, persist: true) { group in
+            if let index = group.threadBindings.firstIndex(where: { $0.member == memberKey }) {
+                if group.threadBindings[index].threadUrl == url { return }
+                group.threadBindings[index] = GroupThreadBinding(
+                    member: memberKey, threadUrl: url,
+                    updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000))
+            } else {
+                group.threadBindings.append(GroupThreadBinding(
+                    member: memberKey, threadUrl: url,
+                    updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)))
+            }
+        }
+    }
+
+    /// Desktop's pre-send dedicated-thread routing: reuse the bound
+    /// thread (return-click, then navigate), adopt a parked empty
+    /// formal thread, or click "New side chat". Best-effort like
+    /// desktop: if nothing binds, the send proceeds in the open chat
+    /// and the poll lock captures the formal URL once anchored.
+    private func prepareThreadBinding(
+        context: BatchContext, accountID: UUID, webView: WKWebView
+    ) async -> ThreadRouting {
+        let adapter = GroupChatScripts.museAdapter
+        let patterns = adapter.threadUrlPatterns
+        let memberKey = "muse:\(accountID.uuidString)"
+        var bound = context.groups.group(id: context.groupID)?
+            .threadBindings.first(where: { $0.member == memberKey })
+            .flatMap { GroupThreadHelper.normalizeGroupThreadUrl($0.threadUrl, patterns: patterns) }
+        var expectedNewThread = false
+        let probeJs = GroupChatScripts.buildGroupThreadProbeJs(adapter: adapter)
+
+        if let existingBound = bound {
+            let probe = await evaluateJSON(webView, probeJs, as: ThreadProbeResult.self)
+            let curUrl = GroupThreadHelper.captureThreadUrl(
+                wvUrl: webView.url?.absoluteString ?? "",
+                jsLocationHref: probe?.url,
+                anchored: false,
+                patterns: patterns
+            ) ?? (webView.url?.absoluteString ?? "")
+            if GroupThreadHelper.boundThreadUrlMismatch(
+                currentUrl: curUrl, boundThreadUrl: existingBound
+            ) {
+                var arrived = false
+                for _ in 0..<2 {
+                    guard isCurrent(context) else { break }
+                    _ = await evaluateJSON(
+                        webView,
+                        GroupChatScripts.buildGroupReturnToThreadJs(boundThreadUrl: existingBound),
+                        as: ClickResult.self
+                    )
+                    guard await sleep(milliseconds: 650) else { break }
+                    let p2 = await evaluateJSON(webView, probeJs, as: ThreadProbeResult.self)
+                    let u2 = GroupThreadHelper.captureThreadUrl(
+                        wvUrl: webView.url?.absoluteString ?? "",
+                        jsLocationHref: p2?.url,
+                        anchored: false,
+                        patterns: patterns
+                    ) ?? ""
+                    if !GroupThreadHelper.boundThreadUrlMismatch(
+                        currentUrl: u2, boundThreadUrl: existingBound
+                    ) {
+                        arrived = true
+                        break
+                    }
+                }
+                if !arrived, let target = URL(string: existingBound) {
+                    webView.load(URLRequest(url: target))
+                    _ = await waitForPage(webView, context: context)
+                    await installHooksAndWake(webView)
+                }
+            }
+        } else if let host = webView.url?.host, GroupThreadHelper.isMuseHost(host) {
+            let probe = await evaluateJSON(webView, probeJs, as: ThreadProbeResult.self)
+            if let probe,
+               let adopted = GroupThreadHelper.canAdoptCurrentEmptyThread(
+                   probe: probe.asDict, patterns: patterns
+               ) {
+                bound = adopted
+                saveThreadBinding(context: context, accountID: accountID, url: adopted)
+            } else if probe?.composerEmpty != false {
+                // Only open a new side chat over an empty composer: a
+                // draft in the open chat must never be navigated away
+                // from (the draft guard reports it instead).
+                let beforeFormal = probe.flatMap {
+                    GroupThreadHelper.probeThreadUrl(probe: $0.asDict, patterns: patterns)
+                }
+                let clickJs = GroupChatScripts.buildGroupNewThreadClickJs(adapter: adapter)
+                let clickRes = await evaluateJSON(webView, clickJs, as: ClickResult.self)
+                if clickRes?.clicked == true {
+                    expectedNewThread = true
+                    for _ in 0..<8 {
+                        guard isCurrent(context),
+                              await sleep(milliseconds: 350) else { break }
+                        guard let p2 = await evaluateJSON(
+                            webView, probeJs, as: ThreadProbeResult.self
+                        ) else { continue }
+                        let afterFormal = GroupThreadHelper.probeThreadUrl(
+                            probe: p2.asDict, patterns: patterns)
+                        if let newUrl = afterFormal, newUrl != beforeFormal {
+                            bound = newUrl
+                            saveThreadBinding(
+                                context: context, accountID: accountID, url: newUrl)
+                            break
+                        }
+                        if p2.hasComposer == true,
+                           (p2.pathname ?? "").contains("/new") {
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        return ThreadRouting(boundThreadUrl: bound, expectedNewThread: expectedNewThread)
     }
 
     private enum SendOutcome {
@@ -1097,17 +1430,27 @@ final class GroupChatEngine: ObservableObject {
         return .noComposer(lastNoComposer)
     }
 
-    private func poll(context: BatchContext, accountID: UUID, accountName: String, messageID: UUID, webView: WKWebView, jobID: String) async -> TurnOutcome {
-        let pollJs = GroupChatScripts.buildGroupPollJs(
-            adapter: GroupChatScripts.museAdapter, jobId: jobID, memberAlias: accountName
-        )
+    private func poll(context: BatchContext, accountID: UUID, accountName: String, messageID: UUID, webView: WKWebView, jobID: String, boundThreadUrl: String?, expectedNewThread: Bool) async -> TurnOutcome {
         let deadline = Date().addingTimeInterval(Self.pollDeadlineSeconds)
         var consecutiveSilentPolls = 0
         var lastRealText = ""
+        var boundThreadUrl = boundThreadUrl
+        var boundLockedOrSampled = false
+        var mismatchSince: Date? = nil
+        var returnAttempts = 0
+        let patterns = GroupChatScripts.museAdapter.threadUrlPatterns
 
         while Date() < deadline {
             guard await sleep(milliseconds: 700) else { return .cancelled }
             guard isCurrent(context) else { return .cancelled }
+            // Rebuilt every poll: the bound URL can be captured
+            // mid-turn (new side chat formalising), and the poll
+            // script's anti-contamination lock keys off it.
+            let pollJs = GroupChatScripts.buildGroupPollJs(
+                adapter: GroupChatScripts.museAdapter, jobId: jobID,
+                memberAlias: accountName, boundThreadUrl: boundThreadUrl,
+                expectedNewThread: expectedNewThread
+            )
             guard let result = await evaluateJSON(webView, pollJs, as: PollResult.self) else {
                 guard isCurrent(context) else { return .cancelled }
                 consecutiveSilentPolls += 1
@@ -1131,6 +1474,99 @@ final class GroupChatEngine: ObservableObject {
             consecutiveSilentPolls = 0
             let text = (result.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
+            // Dedicated-thread bookkeeping (desktop parity): capture
+            // the formal thread URL once anchored, and never read a
+            // reply out of a different thread than the bound one.
+            let diag = result.diag
+            let jsThreadId = (diag?.jsThreadId?.isEmpty == false) ? diag?.jsThreadId : nil
+            let anchorConfirmed = diag?.anchorConfirmed ?? false
+            let boundId = boundThreadUrl.flatMap { GroupThreadHelper.threadIdFromUrl($0) }
+            let staleRecovery = GroupThreadHelper.staleBoundRecovery(
+                expectedNewThread: expectedNewThread,
+                boundThreadId: boundId,
+                currentThreadId: jsThreadId,
+                anchorConfirmed: anchorConfirmed,
+                anchorEvidence: diag?.anchorEvidence,
+                boundLockedOrSampled: boundLockedOrSampled
+            )
+            if boundThreadUrl == nil || staleRecovery {
+                if let captured = GroupThreadHelper.captureThreadUrl(
+                    wvUrl: webView.url?.absoluteString ?? "",
+                    jsLocationHref: diag?.locationHref,
+                    anchored: anchorConfirmed || staleRecovery,
+                    patterns: patterns
+                ), captured != boundThreadUrl {
+                    boundThreadUrl = captured
+                    saveThreadBinding(context: context, accountID: accountID, url: captured)
+                }
+            }
+            let boundIdNow = boundThreadUrl.flatMap { GroupThreadHelper.threadIdFromUrl($0) }
+            let managerMismatch = GroupThreadHelper.boundThreadUrlMismatch(
+                currentUrl: webView.url?.absoluteString ?? "",
+                boundThreadUrl: boundThreadUrl
+            )
+            let diffFormal = boundIdNow != nil && jsThreadId != nil && boundIdNow != jsThreadId
+            let anchorTrusted = anchorConfirmed && !diffFormal
+            if anchorTrusted && boundIdNow != nil { boundLockedOrSampled = true }
+            let mismatchBlocked = GroupThreadHelper.urlMismatchBlocked(
+                managerUrlMismatch: managerMismatch,
+                managerUrlMatch: boundThreadUrl != nil && !managerMismatch,
+                jsUrlMismatch: diag?.jsUrlMismatch ?? false,
+                jsUrlMatch: diag?.urlMatch == true,
+                anchorTrusted: anchorTrusted,
+                boundThreadId: boundIdNow,
+                currentThreadId: jsThreadId,
+                staleBoundRecovery: staleRecovery
+            )
+            if mismatchBlocked && result.state != "done" {
+                if mismatchSince == nil { mismatchSince = Date() }
+                let mismatchMs = Int(Date().timeIntervalSince(mismatchSince ?? Date()) * 1000)
+                if GroupThreadHelper.mismatchPreservedDone(
+                    mismatchMs: mismatchMs, candidateLen: lastRealText.count
+                ) {
+                    updateMessage(messageID, context: context, persist: true) {
+                        $0.content = lastRealText
+                        $0.status = .done
+                        $0.error = nil
+                    }
+                    return .success(TurnSuccess(
+                        accountID: accountID, name: accountName, reply: lastRealText))
+                }
+                // Mobile never navigate-recovers mid-poll (that would
+                // drop the in-page job); "navigate_recover" degrades
+                // to another return-click, then the 180s error.
+                let action = GroupThreadHelper.mismatchAction(
+                    isForeground: false,
+                    mismatchMs: mismatchMs,
+                    returnAttempts: returnAttempts,
+                    navigateRecoveryDone: false,
+                    hasCandidate: !lastRealText.isEmpty
+                )
+                if mismatchMs >= 180_000 {
+                    updateMessage(messageID, context: context, persist: true) {
+                        $0.status = .failed
+                        $0.error = "This member's page left its dedicated chat. Switch back to the original chat and retry."
+                    }
+                    return .failed
+                } else if action == "return" || action == "navigate_recover",
+                   let bound = boundThreadUrl {
+                    returnAttempts += 1
+                    _ = await evaluateJSON(
+                        webView,
+                        GroupChatScripts.buildGroupReturnToThreadJs(boundThreadUrl: bound),
+                        as: ClickResult.self
+                    )
+                } else if action == "error_background" || action == "error_foreground" {
+                    updateMessage(messageID, context: context, persist: true) {
+                        $0.status = .failed
+                        $0.error = "This member's page left its dedicated chat. Switch back to the original chat and retry."
+                    }
+                    return .failed
+                }
+                continue
+            }
+            mismatchSince = nil
+
             switch result.state ?? "streaming" {
             case "streaming":
                 if result.transient == true {
@@ -1138,6 +1574,7 @@ final class GroupChatEngine: ObservableObject {
                         progressByMessage[messageID] = text
                     }
                 } else if !text.isEmpty && text != lastRealText {
+                    boundLockedOrSampled = true
                     lastRealText = text
                     progressByMessage.removeValue(forKey: messageID)
                     // Streaming text is not persisted every 700 ms; the
@@ -1152,7 +1589,7 @@ final class GroupChatEngine: ObservableObject {
                     $0.error = nil
                 }
                 return .success(TurnSuccess(accountID: accountID, name: accountName, reply: reply))
-            case "stalled_retry":
+            case "stalled_retry", "sending_stall_reconcile":
                 // Desktop reloads and resends here. iOS will not risk a
                 // duplicate prompt; the user can see the chat in one tap.
                 updateMessage(messageID, context: context, persist: true) {
@@ -1343,6 +1780,59 @@ private struct PollResult: Decodable {
     var text: String?
     var transient: Bool?
     var error: String?
+    var diag: PollDiag?
+}
+
+/// The poll script's anti-contamination diagnostics (upstream
+/// 2995c73): which thread the page is really on, whether the sent
+/// prompt anchored there, and delivery/stall evidence.
+private struct PollDiag: Decodable {
+    var locationHref: String?
+    var jsThreadId: String?
+    var anchorConfirmed: Bool?
+    var anchorEvidence: String?
+    var jsUrlMismatch: Bool?
+    var urlMatch: Bool?
+    var deliveryEvidence: String?
+    var statusTextKind: String?
+    var sendingStatusMs: Int?
+    var candidateLength: Int?
+    var assistantTurnPresent: Bool?
+    var stillUnsent: Bool?
+    var composerHasPrompt: Bool?
+    var newThreadCreated: Bool?
+    var signals: [String]?
+}
+
+/// Thread-probe result shape (buildGroupThreadProbeJs).
+private struct ThreadProbeResult: Decodable {
+    var url: String?
+    var pathname: String?
+    var hasComposer: Bool?
+    var composerEmpty: Bool?
+    var loggedOut: Bool?
+    var pageError: Bool?
+    var messageNodeCount: Int?
+    var messageListTextLength: Int?
+    var mainTextLength: Int?
+
+    var asDict: [String: Any] {
+        var d: [String: Any] = [:]
+        if let url { d["url"] = url }
+        if let pathname { d["pathname"] = pathname }
+        if let hasComposer { d["hasComposer"] = hasComposer }
+        if let composerEmpty { d["composerEmpty"] = composerEmpty }
+        if let loggedOut { d["loggedOut"] = loggedOut }
+        if let pageError { d["pageError"] = pageError }
+        if let messageNodeCount { d["messageNodeCount"] = messageNodeCount }
+        if let messageListTextLength { d["messageListTextLength"] = messageListTextLength }
+        if let mainTextLength { d["mainTextLength"] = mainTextLength }
+        return d
+    }
+}
+
+private struct ClickResult: Decodable {
+    var clicked: Bool?
 }
 
 private struct WakeResult: Decodable {

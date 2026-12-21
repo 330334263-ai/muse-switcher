@@ -183,6 +183,32 @@ where
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GroupChatAttachment {
+  #[serde(default)]
+  pub id: String,
+  #[serde(default)]
+  pub name: String,
+  #[serde(default)]
+  pub mime_type: String,
+  #[serde(default)]
+  pub data_url: String,
+  #[serde(default)]
+  pub size_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupQuoteRef {
+  #[serde(default)]
+  pub message_id: String,
+  #[serde(default)]
+  pub sender_name: String,
+  #[serde(default)]
+  pub snippet: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GroupChatMessage {
   pub id: String,
   pub role: String,
@@ -201,6 +227,10 @@ pub struct GroupChatMessage {
   #[serde(default, deserialize_with = "deserialize_null_default")]
   pub hop_depth: i32,
   pub auto_routed_channel: Option<String>,
+  #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "Vec::is_empty")]
+  pub attachments: Vec<GroupChatAttachment>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub quote: Option<GroupQuoteRef>,
 }
 
 fn default_done() -> String {
@@ -590,6 +620,8 @@ pub struct UpdateState {
   pub download_url: Option<String>,
   pub asset_name: Option<String>,
   pub asset_size: Option<i64>,
+  #[serde(default)]
+  pub asset_sha256: Option<String>,
   pub published_at: Option<String>,
   pub checked_at_ms: Option<i64>,
   pub progress: f64,
@@ -609,6 +641,7 @@ impl UpdateState {
       download_url: None,
       asset_name: None,
       asset_size: None,
+      asset_sha256: None,
       published_at: None,
       checked_at_ms: None,
       progress: 0.0,
@@ -686,6 +719,89 @@ pub struct DownloadItemRecord {
   pub updated_at_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MuseAccountDayUsage {
+  pub account_id: String,
+  #[serde(default)]
+  pub alias: String,
+  #[serde(default)]
+  pub turns: u64,
+  #[serde(default)]
+  pub estimated_input_tokens: u64,
+  #[serde(default)]
+  pub estimated_output_tokens: u64,
+  #[serde(default)]
+  pub quota_delta_percent: i64,
+  #[serde(default)]
+  pub last_seen_used_percent: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ByokModelDayUsage {
+  pub source: String,
+  pub provider_id: String,
+  #[serde(default)]
+  pub provider_name: String,
+  #[serde(default)]
+  pub model: String,
+  #[serde(default)]
+  pub requests: u64,
+  #[serde(default)]
+  pub input_tokens: u64,
+  #[serde(default)]
+  pub output_tokens: u64,
+  #[serde(default)]
+  pub total_tokens: u64,
+  #[serde(default)]
+  pub exact_requests: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDayBucket {
+  pub date: String,
+  #[serde(default)]
+  pub muse_accounts: HashMap<String, MuseAccountDayUsage>,
+  #[serde(default)]
+  pub byok_models: HashMap<String, ByokModelDayUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageHourBucket {
+  pub hour_start_ms: i64,
+  #[serde(default)]
+  pub muse_accounts: HashMap<String, MuseAccountDayUsage>,
+  #[serde(default)]
+  pub byok_models: HashMap<String, ByokModelDayUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedger {
+  #[serde(default = "default_backup_version")]
+  pub version: i32,
+  #[serde(default = "now_ms")]
+  pub updated_at_ms: i64,
+  #[serde(default)]
+  pub days: Vec<UsageDayBucket>,
+  #[serde(default)]
+  pub hours: Vec<UsageHourBucket>,
+}
+
+impl Default for UsageLedger {
+  fn default() -> Self {
+    Self {
+      version: 1,
+      updated_at_ms: now_ms(),
+      days: Vec::new(),
+      hours: Vec::new(),
+    }
+  }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MuseStoreFile {
@@ -734,6 +850,8 @@ pub struct ManagerSnapshot {
   pub group_chats: Vec<GroupChatRecord>,
   pub active_group_id: Option<String>,
   pub external_agents: Vec<ExternalAgentRecord>,
+  #[serde(default)]
+  pub usage_ledger: Option<UsageLedger>,
   pub skills: Vec<SkillRecord>,
   pub plugins: Vec<PluginRecord>,
   pub quick_prompts: Vec<QuickPromptRecord>,
@@ -757,6 +875,19 @@ pub struct ProxyTestResult {
   pub status_code: Option<i32>,
   pub latency_ms: i64,
   pub message: String,
+  /// Exit IP seen through the tested proxy chain. None when no proxy was
+  /// configured (the lookup does not run then) or when it failed; the
+  /// failure lands in `exit_ip_error` and is never masked by a direct
+  /// lookup, which would report the machine's real IP instead.
+  #[serde(default)]
+  pub exit_ip: Option<String>,
+  /// Two-letter country code for the exit IP, when the endpoint gives one.
+  #[serde(default)]
+  pub exit_country: Option<String>,
+  /// Why the exit IP lookup failed, with proxy credentials redacted.
+  /// `ok` keeps describing muse.ai connectivity only.
+  #[serde(default)]
+  pub exit_ip_error: Option<String>,
 }
 
 fn default_backup_version() -> i32 {
@@ -787,6 +918,9 @@ pub struct BackupPayload {
   pub group_chats: Vec<GroupChatRecord>,
   #[serde(default)]
   pub external_agents: Vec<ExternalAgentRecord>,
+  #[serde(default)]
+  #[serde(default)]
+  pub quick_prompts: Vec<QuickPromptRecord>,
   #[serde(default)]
   pub skills: Vec<SkillRecord>,
   #[serde(default)]
@@ -1079,16 +1213,16 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       id: "muse".into(),
       name: "Muse · Meta".into(),
       host_patterns: sv(&["muse.ai", "*.muse.ai"]),
-      composer_selectors: sv(&["textarea[placeholder*=\"消息\"]", "textarea[placeholder*=\"Message\" i]", "textarea"]),
-      send_button_selectors: sv(&["button[aria-label*=\"发送\"]", "button[title*=\"发送\"]", "button[aria-label*=\"Send\" i]", "button[type=\"submit\"]"]),
+      composer_selectors: sv(&["textarea[placeholder*=\"消息\"]", "textarea[placeholder*=\"訊息\"]", "textarea[placeholder*=\"Message\" i]", "textarea"]),
+      send_button_selectors: sv(&["button[aria-label*=\"发送\"]", "button[title*=\"发送\"]", "button[aria-label*=\"傳送\"]", "button[title*=\"傳送\"]", "button[aria-label*=\"送出\"]", "button[title*=\"送出\"]", "button[aria-label*=\"發送\"]", "button[title*=\"發送\"]", "button[aria-label*=\"Send\" i]", "button[title*=\"Send\" i]", "button[type=\"submit\"]"]),
       stop_button_selectors: sv(&["button[aria-label*=\"停止\"]", "button[aria-label*=\"Stop\" i]", "button[data-testid*=\"stop\" i]"]),
       message_list_selectors: sv(&["[data-testid=\"message-list\"]"]),
       assistant_message_selectors: sv(&["[data-message-author-role=\"assistant\"]", "[data-testid*=\"assistant\" i]"]),
-      new_chat_selectors: sv(&["button[aria-label*=\"新对话\"]", "button[aria-label*=\"New chat\" i]", "a[aria-label*=\"New chat\" i]"]),
+      new_chat_selectors: sv(&["button[aria-label*=\"新对话\"]", "button[aria-label*=\"新對話\"]", "button[aria-label*=\"开始旁聊\"]", "button[aria-label*=\"開始旁聊\"]", "button[aria-label*=\"发起旁聊\"]", "button[aria-label*=\"發起旁聊\"]", "button[aria-label*=\"新建旁聊\"]", "button[aria-label*=\"建立旁聊\"]", "button[aria-label*=\"新增旁聊\"]", "button[aria-label*=\"開啟旁聊\"]", "button[aria-label*=\"New side chat\" i]", "button[aria-label*=\"New chat\" i]", "a[aria-label*=\"新對話\"]", "a[aria-label*=\"New chat\" i]", "button[aria-label*=\"新副聊天室\"]", "button[aria-label*=\"新增副聊天室\"]", "button[aria-label*=\"建立副聊天室\"]", "button[aria-label*=\"開始副聊天室\"]", "button[aria-label*=\"開啟副聊天室\"]", "button[title*=\"新副聊天室\"]", "button[title*=\"建立副聊天室\"]", "a[aria-label*=\"新副聊天室\"]", "a[aria-label*=\"建立副聊天室\"]"]),
       new_chat_url: Some("https://muse.ai/".into()),
       thread_url_patterns: sv(&["/c/", "/chat/", "/thread/", "/s/"]),
       transient_status_words: sv(&[
-        "正在预热", "预热中", "空闲中", "已连接", "连接中", "正在连接", "仍在发送中", "发送中",
+        "正在预热", "预热中", "空闲中", "已连接", "连接中", "正在连接", "仍在发送中", "发送中", "仍在傳送中", "傳送中", "送出中", "正在傳送", "正在送出", "正在發送", "仍在發送中",
         "努力工作中", "工作中", "努力思考中", "检索中", "正在检索", "正在回复", "回复中",
         "正在分析", "分析中", "正在查询", "查询中", "正在处理", "处理中", "正在生成", "生成中",
         "正在准备", "准备中", "搜索中", "正在搜索", "正在搜索网页", "正在联网搜索",
@@ -1103,11 +1237,11 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       name: "通用适配兜底".into(),
       host_patterns: sv(&["*"]),
       composer_selectors: sv(&["textarea", "[contenteditable=\"true\"]", "[role=\"textbox\"]"]),
-      send_button_selectors: sv(&["button[data-testid*=\"send\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]", "button[type=\"submit\"]"]),
+      send_button_selectors: sv(&["button[data-testid*=\"send\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]", "button[aria-label*=\"傳送\"]", "button[aria-label*=\"送出\"]", "button[aria-label*=\"發送\"]", "button[type=\"submit\"]"]),
       stop_button_selectors: sv(&["button[aria-label*=\"Stop\" i]", "button[aria-label*=\"停止\"]", "button[data-testid*=\"stop\" i]", "[aria-busy=\"true\"]"]),
       message_list_selectors: sv(&["[data-testid=\"message-list\"]", "[data-testid*=\"chat-messages\" i]"]),
       assistant_message_selectors: sv(&["[data-message-author-role=\"assistant\"]", "[data-role=\"assistant\"]"]),
-      new_chat_selectors: sv(&["button[aria-label*=\"New chat\" i]", "button[aria-label*=\"新对话\"]"]),
+      new_chat_selectors: sv(&["button[aria-label*=\"New chat\" i]", "button[aria-label*=\"新对话\"]", "button[aria-label*=\"新對話\"]", "button[aria-label*=\"New side chat\" i]", "button[aria-label*=\"新副聊天室\"]", "button[aria-label*=\"建立副聊天室\"]", "a[aria-label*=\"新副聊天室\"]"]),
       new_chat_url: None,
       thread_url_patterns: sv(&["/c/", "/chat/", "/app/", "/s/", "cid="]),
       transient_status_words: vec![],

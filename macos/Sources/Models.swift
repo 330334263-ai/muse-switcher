@@ -385,6 +385,20 @@ struct GroupThreadBinding: Codable, Equatable {
   var updatedAtMs: Int64
 }
 
+struct GroupChatAttachment: Codable, Equatable {
+  var id: String
+  var name: String
+  var mimeType: String
+  var dataUrl: String
+  var sizeBytes: Int?
+}
+
+struct GroupQuoteRef: Codable, Equatable {
+  var messageId: String
+  var senderName: String
+  var snippet: String
+}
+
 struct GroupChatMessage: Codable, Equatable {
   var id: String
   var role: String // "user" | "assistant"
@@ -392,12 +406,50 @@ struct GroupChatMessage: Codable, Equatable {
   var senderName: String
   var content: String
   var createdAtMs: Int64
-  var status: String // "queued" | "sending" | "streaming" | "done" | "needs_auth" | "error"
+  var status: String // "queued" | "sending" | "streaming" | "done" | "stopped" | "needs_auth" | "error"
   var targets: [MemberKey]
   var error: String?
   var stageLabel: String?
   var hopDepth: Int?
   var autoRoutedChannel: String?
+  var attachments: [GroupChatAttachment]?
+  var quote: GroupQuoteRef?
+
+  enum CodingKeys: String, CodingKey {
+    case id, role, sender, senderName, content, createdAtMs, status, targets
+    case error, stageLabel, hopDepth, autoRoutedChannel, attachments, quote
+  }
+
+  init(
+    id: String, role: String, sender: MemberKey?, senderName: String, content: String,
+    createdAtMs: Int64, status: String, targets: [MemberKey], error: String?,
+    stageLabel: String?, hopDepth: Int?, autoRoutedChannel: String?,
+    attachments: [GroupChatAttachment]? = nil, quote: GroupQuoteRef? = nil
+  ) {
+    self.id = id; self.role = role; self.sender = sender; self.senderName = senderName
+    self.content = content; self.createdAtMs = createdAtMs; self.status = status
+    self.targets = targets; self.error = error; self.stageLabel = stageLabel
+    self.hopDepth = hopDepth; self.autoRoutedChannel = autoRoutedChannel
+    self.attachments = attachments; self.quote = quote
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    role = (try? c.decodeIfPresent(String.self, forKey: .role)) ?? "assistant"
+    sender = try? c.decodeIfPresent(MemberKey.self, forKey: .sender)
+    senderName = (try? c.decodeIfPresent(String.self, forKey: .senderName)) ?? ""
+    content = (try? c.decodeIfPresent(String.self, forKey: .content)) ?? ""
+    createdAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .createdAtMs)) ?? nowMs()
+    status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? "done"
+    targets = (try? c.decodeIfPresent([MemberKey].self, forKey: .targets)) ?? []
+    error = try? c.decodeIfPresent(String.self, forKey: .error)
+    stageLabel = try? c.decodeIfPresent(String.self, forKey: .stageLabel)
+    hopDepth = try? c.decodeIfPresent(Int.self, forKey: .hopDepth)
+    autoRoutedChannel = try? c.decodeIfPresent(String.self, forKey: .autoRoutedChannel)
+    attachments = try? c.decodeIfPresent([GroupChatAttachment].self, forKey: .attachments)
+    quote = try? c.decodeIfPresent(GroupQuoteRef.self, forKey: .quote)
+  }
 }
 
 struct GroupChatRecord: Codable, Equatable {
@@ -661,6 +713,7 @@ struct UpdateState: Codable, Equatable {
   var downloadUrl: String?
   var assetName: String?
   var assetSize: Int64?
+  var assetSha256: String? = nil
   var publishedAt: String?
   var checkedAtMs: Int64?
   var progress: Double
@@ -711,6 +764,15 @@ struct ProxyTestResult: Codable {
   var targetHost: String
   var usedProxy: Bool
   var message: String
+  // Exit IP seen through the tested proxy. Nil when no proxy was
+  // configured (the lookup doesn't run then) or when it failed; the
+  // failure lands in exitIpError and is never masked by a direct lookup,
+  // which would report the machine's real IP instead. `ok` keeps
+  // describing muse.ai connectivity only.
+  var exitIp: String? = nil
+  // Two-letter country code for the exit IP, when the endpoint gives one.
+  var exitCountry: String? = nil
+  var exitIpError: String? = nil
 }
 
 struct SyncImportSummary: Codable {
@@ -754,12 +816,58 @@ struct WebDavPushResult: Codable {
   var sizeBytes: Int
 }
 
+struct MuseAccountDayUsage: Codable, Equatable {
+  var accountId: String
+  var alias: String
+  var turns: Int
+  var estimatedInputTokens: Int64
+  var estimatedOutputTokens: Int64
+  var quotaDeltaPercent: Int
+  var lastSeenUsedPercent: Int?
+}
+
+struct ByokModelDayUsage: Codable, Equatable {
+  var source: String // "external_api" | "group_chat"
+  var providerId: String
+  var providerName: String
+  var model: String
+  var requests: Int
+  var inputTokens: Int64
+  var outputTokens: Int64
+  var totalTokens: Int64
+  var exactRequests: Int
+}
+
+struct UsageDayBucket: Codable, Equatable {
+  var date: String
+  var museAccounts: [String: MuseAccountDayUsage]
+  var byokModels: [String: ByokModelDayUsage]
+}
+
+struct UsageHourBucket: Codable, Equatable {
+  var hourStartMs: Int64
+  var museAccounts: [String: MuseAccountDayUsage]
+  var byokModels: [String: ByokModelDayUsage]
+}
+
+struct UsageLedger: Codable, Equatable {
+  var version: Int
+  var updatedAtMs: Int64
+  var days: [UsageDayBucket]
+  var hours: [UsageHourBucket]?
+
+  static func empty() -> UsageLedger {
+    UsageLedger(version: 1, updatedAtMs: nowMs(), days: [], hours: [])
+  }
+}
+
 struct MuseStoreFile: Codable {
   var version: Int
   var accounts: [MuseAccountRecord]
   var lastActiveAccountId: String?
   var groupChats: [GroupChatRecord]
   var externalAgents: [ExternalAgentRecord]
+  var usageLedger: UsageLedger? = nil
   var skills: [SkillRecord]
   var plugins: [PluginRecord]
   var quickPrompts: [QuickPromptRecord]
@@ -817,6 +925,7 @@ struct ManagerSnapshot: Codable {
   var groupChats: [GroupChatRecord]
   var activeGroupId: String?
   var externalAgents: [ExternalAgentRecord]
+  var usageLedger: UsageLedger?
   var skills: [SkillRecord]
   var plugins: [PluginRecord]
   var quickPrompts: [QuickPromptRecord]
@@ -1071,16 +1180,16 @@ func builtinSiteAdapters() -> [SiteAdapterConfig] {
       id: "muse",
       name: "Muse · Meta",
       hostPatterns: ["muse.ai", "*.muse.ai"],
-      composerSelectors: ["textarea[placeholder*=\"消息\"]", "textarea[placeholder*=\"Message\" i]", "textarea"],
-      sendButtonSelectors: ["button[aria-label*=\"发送\"]", "button[title*=\"发送\"]", "button[aria-label*=\"Send\" i]", "button[type=\"submit\"]"],
+      composerSelectors: ["textarea[placeholder*=\"消息\"]", "textarea[placeholder*=\"訊息\"]", "textarea[placeholder*=\"Message\" i]", "textarea"],
+      sendButtonSelectors: ["button[aria-label*=\"发送\"]", "button[title*=\"发送\"]", "button[aria-label*=\"傳送\"]", "button[title*=\"傳送\"]", "button[aria-label*=\"送出\"]", "button[title*=\"送出\"]", "button[aria-label*=\"發送\"]", "button[title*=\"發送\"]", "button[aria-label*=\"Send\" i]", "button[title*=\"Send\" i]", "button[type=\"submit\"]"],
       stopButtonSelectors: ["button[aria-label*=\"停止\"]", "button[aria-label*=\"Stop\" i]", "button[data-testid*=\"stop\" i]"],
       messageListSelectors: ["[data-testid=\"message-list\"]"],
       assistantMessageSelectors: ["[data-message-author-role=\"assistant\"]", "[data-testid*=\"assistant\" i]"],
-      newChatSelectors: ["button[aria-label*=\"新对话\"]", "button[aria-label*=\"New chat\" i]", "a[aria-label*=\"New chat\" i]"],
+      newChatSelectors: ["button[aria-label*=\"新对话\"]", "button[aria-label*=\"新對話\"]", "button[aria-label*=\"开始旁聊\"]", "button[aria-label*=\"開始旁聊\"]", "button[aria-label*=\"发起旁聊\"]", "button[aria-label*=\"發起旁聊\"]", "button[aria-label*=\"新建旁聊\"]", "button[aria-label*=\"建立旁聊\"]", "button[aria-label*=\"新增旁聊\"]", "button[aria-label*=\"開啟旁聊\"]", "button[aria-label*=\"New side chat\" i]", "button[aria-label*=\"New chat\" i]", "a[aria-label*=\"新對話\"]", "a[aria-label*=\"New chat\" i]", "button[aria-label*=\"新副聊天室\"]", "button[aria-label*=\"新增副聊天室\"]", "button[aria-label*=\"建立副聊天室\"]", "button[aria-label*=\"開始副聊天室\"]", "button[aria-label*=\"開啟副聊天室\"]", "button[title*=\"新副聊天室\"]", "button[title*=\"建立副聊天室\"]", "a[aria-label*=\"新副聊天室\"]", "a[aria-label*=\"建立副聊天室\"]"],
       newChatUrl: "https://muse.ai/",
       threadUrlPatterns: ["/c/", "/chat/", "/thread/", "/s/"],
       transientStatusWords: [
-        "正在预热", "预热中", "空闲中", "已连接", "连接中", "正在连接", "仍在发送中", "发送中",
+        "正在预热", "预热中", "空闲中", "已连接", "连接中", "正在连接", "仍在发送中", "发送中", "仍在傳送中", "傳送中", "送出中", "正在傳送", "正在送出", "正在發送", "仍在發送中",
         "努力工作中", "工作中", "努力思考中", "检索中", "正在检索", "正在回复", "回复中",
         "正在分析", "分析中", "正在查询", "查询中", "正在处理", "处理中", "正在生成", "生成中",
         "正在准备", "准备中", "搜索中", "正在搜索", "正在搜索网页", "正在联网搜索",
@@ -1095,11 +1204,11 @@ func builtinSiteAdapters() -> [SiteAdapterConfig] {
       name: "Generic Adapter Fallback",
       hostPatterns: ["*"],
       composerSelectors: ["textarea", "[contenteditable=\"true\"]", "[role=\"textbox\"]"],
-      sendButtonSelectors: ["button[data-testid*=\"send\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]", "button[type=\"submit\"]"],
+      sendButtonSelectors: ["button[data-testid*=\"send\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]", "button[aria-label*=\"傳送\"]", "button[aria-label*=\"送出\"]", "button[aria-label*=\"發送\"]", "button[type=\"submit\"]"],
       stopButtonSelectors: ["button[aria-label*=\"Stop\" i]", "button[aria-label*=\"停止\"]", "button[data-testid*=\"stop\" i]", "[aria-busy=\"true\"]"],
       messageListSelectors: ["[data-testid=\"message-list\"]", "[data-testid*=\"chat-messages\" i]"],
       assistantMessageSelectors: ["[data-message-author-role=\"assistant\"]", "[data-role=\"assistant\"]"],
-      newChatSelectors: ["button[aria-label*=\"New chat\" i]", "button[aria-label*=\"新对话\"]"],
+      newChatSelectors: ["button[aria-label*=\"New chat\" i]", "button[aria-label*=\"新对话\"]", "button[aria-label*=\"新對話\"]", "button[aria-label*=\"New side chat\" i]", "button[aria-label*=\"新副聊天室\"]", "button[aria-label*=\"建立副聊天室\"]", "a[aria-label*=\"新副聊天室\"]"],
       newChatUrl: nil,
       threadUrlPatterns: ["/c/", "/chat/", "/app/", "/s/", "cid="],
       transientStatusWords: [],
@@ -1204,18 +1313,20 @@ enum StorePersistence {
 
   static func saveAtomic(_ store: MuseStoreFile, to url: URL) {
     let dir = url.deletingLastPathComponent()
-    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     guard let data = try? encoder.encode(store) else { return }
     let tmp = dir.appendingPathComponent(".muse-store.tmp.\(UUID().uuidString)")
     do {
       try data.write(to: tmp, options: .atomic)
+      try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp.path)
       if FileManager.default.fileExists(atPath: url.path) {
         _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
       } else {
         try FileManager.default.moveItem(at: tmp, to: url)
       }
+      try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     } catch {
       try? FileManager.default.removeItem(at: tmp)
     }

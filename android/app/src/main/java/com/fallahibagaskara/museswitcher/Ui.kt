@@ -81,6 +81,10 @@ object L10n {
         if (m.groupValues[group] == "Full") "Penuh" else "Terfilter"
 
     private val templates: List<Pair<Regex, (MatchResult) -> String>> = listOf(
+        Regex("""(\d+) photo\(s\) attached""") to { m -> "${m.groupValues[1]} foto terlampir" },
+        Regex("""(\d+) photo\(s\)""") to { m -> "${m.groupValues[1]} foto" },
+        Regex("""Template applied: (.+)""") to { m -> "Template diterapkan: ${m.groupValues[1]}" },
+        Regex("""Round (\d+)/(\d+)""") to { m -> "Ronde ${m.groupValues[1]}/${m.groupValues[2]}" },
         Regex("""(\d+) accounts""") to { m -> "${m.groupValues[1]} akun" },
         Regex("""(\d+) logged in · (\d+) quota checked""") to
             { m -> "${m.groupValues[1]} sudah masuk · kuota ${m.groupValues[2]} akun dicek" },
@@ -237,6 +241,29 @@ object L10n {
     )
 
     private val id: Map<String, String> = mapOf(
+        "Commander" to "Komandan",
+        "Stopped" to "Dihentikan",
+        "Quote" to "Kutip",
+        "Photo" to "Foto",
+        "Share" to "Bagikan",
+        "1 round" to "1 ronde",
+        "2 rounds" to "2 ronde",
+        "3 rounds" to "3 ronde",
+        "Quota multiplies." to "Kuota berlipat.",
+        "Share latest round as PNG" to "Bagikan ronde terakhir sebagai PNG",
+        "Share all as long PNG" to "Bagikan semua sebagai PNG panjang",
+        "Apply scenario template" to "Terapkan template skenario",
+        "Commander dispatch" to "Pembagian tugas komandan",
+        "Commander task" to "Tugas dari komandan",
+        "Commander synthesis" to "Kesimpulan komandan",
+        "Diagram" to "Diagram",
+        "Usage, last 24 hours" to "Penggunaan 24 jam terakhir",
+        "Scheduled tasks" to "Tugas terjadwal",
+        "None detected yet. Open an account — tasks the page itself loads are listed here, per account." to "Belum terdeteksi. Buka akun — tugas yang dimuat halaman itu sendiri akan terdaftar di sini, per akun.",
+        "No photo picker available." to "Pemilih foto tidak tersedia.",
+        "Share failed." to "Gagal membagikan.",
+        "No messages yet." to "Belum ada pesan.",
+        "Parallel: everyone answers the same prompt. Review: draft, cross-review, final synthesis. A2A relay: members can hand off to each other by @mention. Commander: first member assigns sub-tasks, others execute in parallel, commander synthesizes." to "Paralel: semua menjawab prompt yang sama. Review: draf, saling review, sintesis final. A2A relay: anggota bisa oper ke anggota lain lewat @mention. Komandan: anggota pertama membagi sub-tugas, yang lain eksekusi paralel, komandan menyusun kesimpulan.",
         // ---- General ----
         "Cancel" to "Batal",
         "Save" to "Simpan",

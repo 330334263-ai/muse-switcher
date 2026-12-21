@@ -53,12 +53,32 @@ struct QuotaSnapshot: Codable, Equatable {
 /// the Turbopack internals, the server-action name, and the subscription
 /// field names are all undocumented. When it breaks it breaks quietly:
 /// no new snapshot, the previous one stays, nothing is invented.
+struct ScheduledTaskItem: Codable, Equatable, Identifiable {
+    var title: String
+    var schedule: String
+    var nextRun: String
+    var status: String
+    var source: String
+    var id: String { title + "|" + schedule + "|" + nextRun }
+}
+
+/// One hour of observed plan-quota consumption (upstream hourly ledger,
+/// mobile form: positive planUsedPercent deltas between readings).
+struct UsageHourBucket: Codable, Equatable {
+    var hourStartMs: Int64
+    var accountID: String
+    var quotaDeltaPercent: Double
+    var readings: Int
+}
+
 @MainActor
 final class QuotaService: ObservableObject {
     static let shared = QuotaService()
 
     @Published private(set) var snapshots: [UUID: QuotaSnapshot] = [:]
     @Published private(set) var refreshing: Set<UUID> = []
+    @Published private(set) var scheduledByAccount: [UUID: [ScheduledTaskItem]] = [:]
+    @Published private(set) var hourlyBuckets: [UsageHourBucket] = []
 
     /// Minimum gap between automatic (non-forced) reads of one account.
     private static let autoRefreshInterval: TimeInterval = 30
@@ -81,12 +101,15 @@ final class QuotaService: ObservableObject {
     private var forgottenAccountIDs: Set<UUID> = []
 
     private let cacheURL: URL
+    private let hourlyURL: URL
 
     private init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         self.cacheURL = support.appendingPathComponent("quota-cache.json")
+        self.hourlyURL = support.appendingPathComponent("usage-hourly.json")
         loadCache()
+        loadHourly()
     }
 
     // MARK: - Refresh
@@ -147,6 +170,12 @@ final class QuotaService: ObservableObject {
         // main-actor stretch as publishing below: if the account was
         // deleted while this read was in flight, nothing is published
         // or re-cached for it.
+        if let schedRaw = (try? await webView.evaluateJavaScript(Self.readScheduledJs)) as? String,
+           let schedData = schedRaw.data(using: .utf8),
+           let tasks = try? JSONDecoder().decode([ScheduledTaskItem].self, from: schedData),
+           !forgottenAccountIDs.contains(accountID) {
+            scheduledByAccount[accountID] = Array(tasks.prefix(40))
+        }
         guard let raw = (try? await webView.evaluateJavaScript(Self.readDetailJs)) as? String,
               !forgottenAccountIDs.contains(accountID),
               let data = raw.data(using: .utf8),
@@ -160,6 +189,7 @@ final class QuotaService: ObservableObject {
         if let existing = snapshots[accountID], existing.checkedAt > snapshot.checkedAt {
             return
         }
+        recordHourlyDelta(accountID: accountID, previous: snapshots[accountID], next: snapshot)
         snapshots[accountID] = snapshot
         saveCache()
     }
@@ -198,11 +228,75 @@ final class QuotaService: ObservableObject {
         forgottenAccountIDs.formUnion(accountIDs)
         for id in accountIDs {
             snapshots.removeValue(forKey: id)
+            scheduledByAccount.removeValue(forKey: id)
             lastSuccessfulReadAt.removeValue(forKey: id)
         }
         refreshing.subtract(accountIDs)
+        hourlyBuckets.removeAll { accountIDs.contains(UUID(uuidString: $0.accountID) ?? UUID()) }
+        saveHourly()
         saveCache()
     }
+
+    // MARK: - Hourly usage + scheduled
+
+    private func recordHourlyDelta(accountID: UUID, previous: QuotaSnapshot?, next: QuotaSnapshot) {
+        guard let prevUsed = previous?.planUsedPercent, let nextUsed = next.planUsedPercent else { return }
+        let delta = Double(nextUsed - prevUsed)
+        // A reset (negative) or an unchanged reading is not consumption.
+        guard delta > 0, delta <= 100 else { return }
+        let hourMs = Int64(Date().timeIntervalSince1970 * 1000) / 3_600_000 * 3_600_000
+        if let idx = hourlyBuckets.firstIndex(where: { $0.hourStartMs == hourMs && $0.accountID == accountID.uuidString }) {
+            hourlyBuckets[idx].quotaDeltaPercent += delta
+            hourlyBuckets[idx].readings += 1
+        } else {
+            hourlyBuckets.append(UsageHourBucket(
+                hourStartMs: hourMs, accountID: accountID.uuidString,
+                quotaDeltaPercent: delta, readings: 1))
+        }
+        let cutoff = hourMs - 48 * 3_600_000
+        hourlyBuckets.removeAll { $0.hourStartMs < cutoff }
+        saveHourly()
+    }
+
+    /// Rolling 24h series (oldest first), total delta % per hour.
+    func hourlySeries24h(now: Date = Date()) -> [(hourStart: Date, deltaPercent: Double)] {
+        let current = Int64(now.timeIntervalSince1970 * 1000) / 3_600_000 * 3_600_000
+        return (0..<24).map { offset in
+            let start = current - Int64(23 - offset) * 3_600_000
+            let total = hourlyBuckets.filter { $0.hourStartMs == start }
+                .reduce(0.0) { $0 + $1.quotaDeltaPercent }
+            return (Date(timeIntervalSince1970: TimeInterval(start) / 1000), total)
+        }
+    }
+
+    private func loadHourly() {
+        guard let data = try? Data(contentsOf: hourlyURL),
+              let decoded = try? JSONDecoder().decode([UsageHourBucket].self, from: data) else { return }
+        hourlyBuckets = decoded
+    }
+
+    private func saveHourly() {
+        guard let data = try? JSONEncoder().encode(hourlyBuckets) else { return }
+        try? data.write(to: hourlyURL, options: .atomic)
+    }
+
+    private static let readScheduledJs = """
+    (() => {
+      try {
+        let tasks = Array.isArray(window.__museScheduledTasks) ? window.__museScheduledTasks : [];
+        if (!tasks.length) {
+          const raw = localStorage.getItem('__muse_cached_scheduled_tasks_v1__');
+          const parsed = raw ? JSON.parse(raw) : null;
+          if (parsed && Array.isArray(parsed.tasks)) tasks = parsed.tasks;
+        }
+        return JSON.stringify(tasks.slice(0, 40).map((t) => ({
+          title: String(t.title || ''), schedule: String(t.schedule || ''),
+          nextRun: String(t.nextRun || ''), status: String(t.status || ''),
+          source: String(t.source || 'network')
+        })));
+      } catch (_) { return '[]'; }
+    })();
+    """
 
     // MARK: - Disk cache
 
@@ -261,15 +355,21 @@ final class QuotaService: ObservableObject {
         const initHost = (location.hostname || '').toLowerCase();
         const isMuseHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai');
         const origFetch = window.fetch;
-        const authCheck = window.__museAuthCheck || { status: 'unknown', reason: '', checkedAt: 0, inflight: false };
+        const authCheck = window.__museAuthCheck || { status: 'unknown', reason: '', checkedAt: 0, inflight: false, failCount: 0 };
         window.__museAuthCheck = authCheck;
 
         const markAuthInvalid = (reason) => {
-          authCheck.status = 'invalid'; authCheck.reason = String(reason || 'unauthorized'); authCheck.checkedAt = Date.now();
-          window.__museQuota = null; window.__museQuotaDetail = null;
-          try { localStorage.removeItem('__muse_cached_quota__'); localStorage.removeItem('__muse_cached_quota_detail_v2__'); localStorage.removeItem('__muse_cached_quota_detail_v2_at__'); } catch (_) {}
+          authCheck.failCount = (authCheck.failCount || 0) + 1;
+          authCheck.reason = String(reason || 'unauthorized'); authCheck.checkedAt = Date.now();
+          // Upstream 947d9e6: >=2 core-auth 401s before invalid; transient
+          // proxy/WAF/network blips must not show false logged-out.
+          if (authCheck.failCount >= 2) {
+            authCheck.status = 'invalid';
+            window.__museQuota = null; window.__museQuotaDetail = null; window.__museScheduledTasks = [];
+            try { localStorage.removeItem('__muse_cached_quota__'); localStorage.removeItem('__muse_cached_quota_detail_v2__'); localStorage.removeItem('__muse_cached_quota_detail_v2_at__'); localStorage.removeItem('__muse_cached_scheduled_tasks_v1__'); } catch (_) {}
+          }
         };
-        const markAuthOk = () => { authCheck.status = 'ok'; authCheck.reason = ''; authCheck.checkedAt = Date.now(); };
+        const markAuthOk = () => { authCheck.failCount = 0; authCheck.status = 'ok'; authCheck.reason = ''; authCheck.checkedAt = Date.now(); };
 
         const setQuota = (text, pct) => {
           if (!text) return;
@@ -342,8 +442,47 @@ final class QuotaService: ObservableObject {
         // Quota-only trim of the desktop inspectNode: identity/email/avatar extraction,
         // integration-node detection, and the remaining_credits text fallback are dropped
         // (none of them fed __museQuotaDetail; mapMuseSub was called unconditionally).
+
+        // Scheduled tasks (upstream b2dc852, passive only): extract from
+        // JSON the page already fetched. No server action is invoked.
+        const SCHED_KEY_RE = /(?:scheduled_?tasks?|upcoming_?tasks?|recurring_?tasks?|goal_?scheduled_?tasks?|cron_?jobs?|automations?|routines?|human_?agent_?tasks?)/i;
+        const extractScheduled = (node, depth) => {
+          if (!node || typeof node !== 'object' || depth > 8) return;
+          if (Array.isArray(node)) { for (let i = 0; i < node.length && i < 40; i++) extractScheduled(node[i], depth + 1); return; }
+          const keys = Object.keys(node);
+          for (const k of keys.slice(0, 40)) {
+            const v = node[k];
+            if (SCHED_KEY_RE.test(k) && Array.isArray(v)) {
+              const found = [];
+              for (const item of v.slice(0, 40)) {
+                if (!item || typeof item !== 'object') continue;
+                const title = String(item.title || item.name || item.label || item.prompt || item.description || '').slice(0, 140).trim();
+                if (!title) continue;
+                const schedule = String(item.schedule_description || item.scheduleDescription || item.schedule_text || item.scheduleText || item.cron_expression || item.cronExpression || item.cron || item.recurrence_rule || item.recurrenceRule || item.recurrence || '').slice(0, 140);
+                const nextRun = String(item.next_run_at || item.nextRunAt || item.next_execution_at || item.nextExecutionAt || item.scheduled_at || item.scheduledAt || item.scheduled_for || item.scheduledFor || '').slice(0, 80);
+                const status = String(item.status || item.state || (item.enabled === false ? 'paused' : item.enabled === true ? 'enabled' : '')).slice(0, 40);
+                found.push({ title, schedule, nextRun, status, source: 'network' });
+              }
+              if (found.length) {
+                const prev = Array.isArray(window.__museScheduledTasks) ? window.__museScheduledTasks : [];
+                const seen = new Set(prev.map((t) => t.title + '|' + t.schedule + '|' + t.nextRun));
+                const merged = prev.concat(found.filter((t) => !seen.has(t.title + '|' + t.schedule + '|' + t.nextRun))).slice(0, 40);
+                window.__museScheduledTasks = merged;
+                try { localStorage.setItem('__muse_cached_scheduled_tasks_v1__', JSON.stringify({ tasks: merged, at: Date.now() })); } catch (_) {}
+              }
+            } else if (v && typeof v === 'object') {
+              extractScheduled(v, depth + 1);
+            }
+          }
+        };
+        try {
+          const cachedSched = JSON.parse(localStorage.getItem('__muse_cached_scheduled_tasks_v1__') || 'null');
+          if (cachedSched && Array.isArray(cachedSched.tasks)) window.__museScheduledTasks = cachedSched.tasks.slice(0, 40);
+        } catch (_) {}
+
         const inspectNode = (node, depth, skipSub) => {
           if (!node || typeof node !== 'object' || depth > 10) return;
+          if (depth === 0) { try { extractScheduled(node, 0); } catch (_) {} }
           if (Array.isArray(node)) { for (let i = 0; i < node.length && i < 30; i++) inspectNode(node[i], depth + 1, skipSub); return; }
           let nextSkip = Boolean(skipSub);
           if (!nextSkip) { const mapped = mapMuseSub(node); if (mapped) { saveDetail(mapped); nextSkip = true; } }
@@ -358,7 +497,7 @@ final class QuotaService: ObservableObject {
 
         const inspectText = (txt) => {
           if (typeof txt !== 'string' || txt.length < 2 || txt.length > 600000) return;
-          if (!/percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits|UNLIMITED|email|credits|allowance|balance|usage|tokens|billing|subscription|displayName|display_name/i.test(txt)) return;
+          if (!/percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits|UNLIMITED|email|credits|allowance|balance|usage|tokens|billing|subscription|displayName|display_name|scheduled|recurring|cron|automation|routine|next_run|nextRun/i.test(txt)) return;
           try { inspectNode(JSON.parse(txt), 0, false); return; } catch (_) {}
           const lines = txt.split('\n');
           for (let i = 0; i < lines.length && i < 400; i++) {
@@ -443,7 +582,7 @@ final class QuotaService: ObservableObject {
               if (r1 && r1.ok) {
                 try { r1.clone().text().then(inspectText).catch(() => {}); } catch (_) {}
                 const r2 = await fetchFn.call(window, '/api/auth/check', { method: 'POST', credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } });
-                if (r2 && (r2.status === 401 || r2.status === 403)) { markAuthInvalid('auth_check_' + r2.status); return; }
+                if (r2 && r2.status === 401) { markAuthInvalid('auth_check_401'); return; } // 403 = transient WAF/proxy/CSRF, never logout
                 if (r2 && r2.ok) { try { r2.clone().text().then(inspectText).catch(() => {}); } catch (_) {} markAuthOk(); return; }
               }
               authCheck.checkedAt = Date.now();
@@ -502,12 +641,7 @@ final class QuotaService: ObservableObject {
                 const mapped = mapMuseSub(res);
                 if (mapped) { markAuthOk(); window.__museQuotaFetchedAt = Date.now(); saveDetail(mapped); }
               }
-            } catch (err) {
-              const msg = String(err && (err.message || err));
-              if (/401|403|unauthenticated|unauthorized|authentication required|checkpoint/i.test(msg)) {
-                markAuthInvalid('muse_sub_auth');
-              }
-            } finally {
+            } catch (_) { /* subscription action failure never invalidates login */ } finally {
               window.__museQuotaInflight = false;
             }
           };
@@ -526,15 +660,9 @@ final class QuotaService: ObservableObject {
                   } catch (_) {}
                   const ct = (res.headers && res.headers.get('content-type')) || '';
                   if (reqPath && reqPath !== '/api/logout' && reqPath !== '/api/auth/checkpoint/terminate' && !reqPath.startsWith('/api/falco') && reqPath !== '/api/metaconfig/exposure_sessionless' && !reqPath.startsWith('/api/marketing/')) {
-                    if (res.status === 401) markAuthInvalid('http_401');
-                    else if (res.status === 403) {
-                      if (reqPath === '/api/auth/check') markAuthInvalid('auth_check_403');
-                      else if (ct.includes('json')) {
-                        res.clone().text().then((body) => {
-                          if (/"type"\s*:\s*"checkpointRequired"|"error"\s*:\s*"Authentication required"|"invalidation"/i.test(body)) markAuthInvalid('auth_403');
-                        }).catch(() => {});
-                      }
-                    } else if (res.ok && (reqPath === '/api/client-version' || reqPath === '/api/auth/check' || reqPath.startsWith('/api/messages') || reqPath.startsWith('/api/chat'))) {
+                    if (res.status === 401 && (reqPath === '/api/client-version' || reqPath === '/api/auth/check')) {
+                      markAuthInvalid('core_auth_401');
+                    } else if (res.ok && (reqPath === '/api/client-version' || reqPath === '/api/auth/check' || reqPath.startsWith('/api/messages') || reqPath.startsWith('/api/chat') || reqPath.startsWith('/api/conversations') || reqPath.startsWith('/api/threads'))) {
                       markAuthOk();
                     }
                   }

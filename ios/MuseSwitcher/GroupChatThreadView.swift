@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import PhotosUI
 
 /// One group chat, as an actual chat: the feed flows oldest to newest, the
 /// composer sits at the bottom with the desktop's target chips above it
@@ -41,9 +42,14 @@ struct GroupChatThreadView: View {
     @State private var alertTitle: String = ""
     @State private var alertText: String = ""
     @FocusState private var composerFocused: Bool
+    @State private var discussionRounds: Int = 1
+    @State private var quoteMessage: GroupChatMessage?
+    @State private var pendingAttachments: [GroupChatAttachment] = []
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var shareFile: ShareFileItem?
 
     private static let bottomID = "group-thread-bottom"
-    private static let allModes: [GroupWorkflowMode] = [.parallel, .review, .a2aRelay]
+    private static let allModes: [GroupWorkflowMode] = [.parallel, .review, .a2aRelay, .commander]
 
     var body: some View {
         Group {
@@ -66,6 +72,9 @@ struct GroupChatThreadView: View {
         }
         .sheet(isPresented: $showingInfo) {
             GroupChatInfoSheet()
+        }
+        .sheet(item: $shareFile) { item in
+            ShareSheet(items: [item.url])
         }
     }
 
@@ -116,6 +125,31 @@ struct GroupChatThreadView: View {
                                 Label(L("Save this round"), systemImage: "pin")
                             }
                             .disabled(GroupChatLogic.summarizeLatestRound(messages: group.messages) == nil)
+                        }
+                        if !group.messages.isEmpty {
+                            Button {
+                                sharePNG(group, latestRoundOnly: true)
+                            } label: {
+                                Label(L("Share latest round as PNG"), systemImage: "photo")
+                            }
+                            Button {
+                                sharePNG(group, latestRoundOnly: false)
+                            } label: {
+                                Label(L("Share all as long PNG"), systemImage: "photo.stack")
+                            }
+                        }
+                        if !group.isArchive {
+                            Menu {
+                                ForEach(GroupTemplates.all) { template in
+                                    Button {
+                                        applyTemplate(template)
+                                    } label: {
+                                        Text(template.name(appLanguage))
+                                    }
+                                }
+                            } label: {
+                                Label(L("Apply scenario template"), systemImage: "rectangle.stack")
+                            }
                         }
                         Button {
                             showingInfo = true
@@ -287,6 +321,7 @@ struct GroupChatThreadView: View {
         case .parallel: return "person.2"
         case .review: return "checklist"
         case .a2aRelay: return "arrow.left.arrow.right"
+        case .commander: return "person.badge.shield.checkmark"
         }
     }
 
@@ -298,6 +333,8 @@ struct GroupChatThreadView: View {
             return L("First member drafts → middle members cross-review → last member finalizes.")
         case .a2aRelay:
             return L("Members can @ another member in a reply to hand off automatically. Target one member to start a relay — @all leaves nobody to hand off to.")
+        case .commander:
+            return L("First target is commander: it assigns sub-tasks, the rest execute in parallel, then the commander synthesizes. Member order matters.")
         }
     }
 
@@ -319,7 +356,8 @@ struct GroupChatThreadView: View {
                             isEngineRunning: engine.isRunning,
                             onContinue: onContinue,
                             onSaveContext: { saveContext(message) },
-                            onRetry: { retry(message) }
+                            onRetry: { retry(message) },
+                            onQuote: group.isArchive ? nil : { quoteMessage = message; composerFocused = true }
                         )
                         .id(message.id)
                     }
@@ -457,6 +495,81 @@ extension GroupChatThreadView {
 
             if let token, !candidates.isEmpty {
                 mentionPicker(candidates, token: token)
+            }
+
+            if let quoteMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "quote.opening").foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(String(format: L("Replying to %@"), quoteMessage.senderName))
+                            .font(.caption.weight(.bold))
+                        Text(String(quoteMessage.content.prefix(120)))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Spacer(minLength: 4)
+                    Button { self.quoteMessage = nil } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel(L("Clear quote"))
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.09)))
+            }
+            if !pendingAttachments.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(pendingAttachments) { attachment in
+                            ZStack(alignment: .topTrailing) {
+                                if let image = attachmentImage(attachment) {
+                                    Image(uiImage: image)
+                                        .resizable().scaledToFill()
+                                        .frame(width: 56, height: 56)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                                Button {
+                                    pendingAttachments.removeAll { $0.id == attachment.id }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.white, .black.opacity(0.55))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                PhotosPicker(selection: $photoItems, maxSelectionCount: 4, matching: .images) {
+                    Label(L("Photo"), systemImage: "photo.badge.plus")
+                        .font(.caption.weight(.semibold))
+                }
+                .disabled(isRunningThisGroup)
+                Menu {
+                    ForEach(1...3, id: \.self) { rounds in
+                        Button {
+                            discussionRounds = rounds
+                        } label: {
+                            if rounds == discussionRounds {
+                                Label(rounds == 1 ? L("1 round") : String(format: L("%@ rounds"), "\(rounds)"), systemImage: "checkmark")
+                            } else {
+                                Text(rounds == 1 ? L("1 round") : String(format: L("%@ rounds"), "\(rounds)"))
+                            }
+                        }
+                    }
+                } label: {
+                    Label(discussionRounds == 1 ? L("1 round") : String(format: L("%@ rounds"), "\(discussionRounds)"),
+                          systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption.weight(.semibold))
+                }
+                .disabled(isRunningThisGroup || group.workflowMode == .a2aRelay)
+                Spacer(minLength: 0)
+                if discussionRounds > 1 {
+                    Text(L("Members reply to each other each extra round — quota multiplies."))
+                        .font(.caption2).foregroundStyle(.orange).lineLimit(2)
+                }
+            }
+            .onChange(of: photoItems) { _, items in
+                guard !items.isEmpty else { return }
+                Task { await loadPhotos(items) }
             }
 
             chipRow(alive)
@@ -803,7 +916,10 @@ extension GroupChatThreadView {
             chipTargetIDs: targets,
             autoClaude: autoClaude,
             accounts: store,
-            groups: groupStore
+            groups: groupStore,
+            discussionRounds: group.workflowMode == .a2aRelay ? 1 : discussionRounds,
+            quote: quoteMessage,
+            attachments: pendingAttachments
         ) {
             // The draft stays exactly as typed. Losing a long question to
             // a validation error is the desktop behaviour we came here
@@ -811,10 +927,142 @@ extension GroupChatThreadView {
             showAlert(title: L("Not sent"), text: "\(error)\n\n\(L("Your draft is still here."))")
         } else {
             draft = ""
+            quoteMessage = nil
+            pendingAttachments = []
+            photoItems = []
             pinnedToBottom = true
             composerFocused = false
             // Chips deliberately keep their selection, like desktop:
             // asking the same two members a follow-up is the common case.
+        }
+    }
+
+    private func attachmentImage(_ attachment: GroupChatAttachment) -> UIImage? {
+        guard let comma = attachment.dataUrl.firstIndex(of: ","),
+              let data = Data(base64Encoded: String(attachment.dataUrl[attachment.dataUrl.index(after: comma)...]))
+        else { return nil }
+        return UIImage(data: data)
+    }
+
+    @MainActor
+    private func loadPhotos(_ items: [PhotosPickerItem]) async {
+        var loaded: [GroupChatAttachment] = []
+        for item in items.prefix(4) {
+            guard let data = try? await item.loadTransferable(type: Data.self),
+                  let image = UIImage(data: data) else { continue }
+            let maxSide: CGFloat = 1280
+            let scale = min(1, maxSide / max(image.size.width, image.size.height, 1))
+            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            let resized = UIGraphicsImageRenderer(size: size).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: size))
+            }
+            var quality: CGFloat = 0.72
+            var jpeg = resized.jpegData(compressionQuality: quality)
+            while let current = jpeg, current.count > 620_000, quality > 0.3 {
+                quality -= 0.14
+                jpeg = resized.jpegData(compressionQuality: quality)
+            }
+            guard let jpeg, jpeg.count <= 900_000 else { continue }
+            loaded.append(GroupChatAttachment(
+                mimeType: "image/jpeg",
+                dataUrl: "data:image/jpeg;base64," + jpeg.base64EncodedString(),
+                name: "image-\(loaded.count + 1).jpg"))
+        }
+        if !loaded.isEmpty {
+            pendingAttachments = Array((pendingAttachments + loaded).prefix(4))
+            showNotice(String(format: L("%@ photo(s) attached"), "\(loaded.count)"))
+        }
+        photoItems = []
+    }
+
+    private func applyTemplate(_ template: GroupScenarioTemplate) {
+        guard var fresh = groupStore.group(id: groupID), !engine.isRunning else { return }
+        fresh.workflowMode = .commander
+        let roles = template.roles(appLanguage)
+        for index in fresh.members.indices {
+            fresh.members[index].role = roles[min(index, roles.count - 1)]
+        }
+        fresh.sharedContext = template.context(appLanguage)
+        groupStore.updateGroup(fresh)
+        groupStore.save()
+        engine.invalidateKnowledge(groupID: groupID)
+        showNotice(String(format: L("Template applied: %@"), template.name(appLanguage)))
+    }
+
+    /// Long PNG share (upstream share card, mobile renderer): emails and
+    /// keys are always redacted; height is capped by truncating each
+    /// message, never by dropping the newest round silently.
+    private func sharePNG(_ group: GroupChatGroup, latestRoundOnly: Bool) {
+        var messages = group.messages
+        if latestRoundOnly, let lastUser = messages.lastIndex(where: { $0.isUser }) {
+            messages = Array(messages[lastUser...])
+        }
+        messages = Array(messages.suffix(60))
+        guard !messages.isEmpty else { return }
+        let width: CGFloat = 900
+        let padding: CGFloat = 44
+        let titleFont = UIFont.systemFont(ofSize: 34, weight: .bold)
+        let nameFont = UIFont.systemFont(ofSize: 24, weight: .semibold)
+        let bodyFont = UIFont.systemFont(ofSize: 23)
+        let smallFont = UIFont.systemFont(ofSize: 19)
+        func height(of text: String, font: UIFont) -> CGFloat {
+            let rect = (text as NSString).boundingRect(
+                with: CGSize(width: width - padding * 2, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font], context: nil)
+            return ceil(rect.height)
+        }
+        let title = GroupChatLogic.redactSensitiveText(group.name)
+        var totalHeight = padding * 2 + height(of: title, font: titleFont) + 28
+        var blocks: [(name: String, body: String)] = []
+        for message in messages {
+            let name = GroupChatLogic.redactSensitiveText(
+                message.isUser ? L("Me") : message.senderName)
+                + (message.stageLabel.map { " · \(L($0))" } ?? "")
+            var body = GroupChatLogic.redactSensitiveText(String(message.content.prefix(2400)))
+            if let quote = message.quoteSnippet, !quote.isEmpty {
+                body = "> \(GroupChatLogic.redactSensitiveText(String(quote.prefix(300))))\n\n" + body
+            }
+            if let atts = message.attachments, !atts.isEmpty {
+                body += "\n[\(atts.count) photo(s)]"
+            }
+            blocks.append((name, body))
+            totalHeight += height(of: name, font: nameFont) + 6 + height(of: body, font: bodyFont) + 30
+        }
+        totalHeight += height(of: "Muse Switcher", font: smallFont)
+        let cappedHeight = min(totalHeight, 16000)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: cappedHeight))
+        let image = renderer.image { context in
+            UIColor.systemBackground.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: width, height: cappedHeight))
+            var y = padding
+            (title as NSString).draw(
+                in: CGRect(x: padding, y: y, width: width - padding * 2, height: height(of: title, font: titleFont)),
+                withAttributes: [.font: titleFont, .foregroundColor: UIColor.label])
+            y += height(of: title, font: titleFont) + 28
+            for block in blocks {
+                if y > cappedHeight - 80 { break }
+                (block.name as NSString).draw(
+                    in: CGRect(x: padding, y: y, width: width - padding * 2, height: height(of: block.name, font: nameFont)),
+                    withAttributes: [.font: nameFont, .foregroundColor: UIColor.systemIndigo])
+                y += height(of: block.name, font: nameFont) + 6
+                (block.body as NSString).draw(
+                    in: CGRect(x: padding, y: y, width: width - padding * 2, height: height(of: block.body, font: bodyFont)),
+                    withAttributes: [.font: bodyFont, .foregroundColor: UIColor.label])
+                y += height(of: block.body, font: bodyFont) + 30
+            }
+            ("Muse Switcher" as NSString).draw(
+                at: CGPoint(x: padding, y: cappedHeight - padding),
+                withAttributes: [.font: smallFont, .foregroundColor: UIColor.secondaryLabel])
+        }
+        guard let data = image.pngData() else { return }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("group-share-\(Int(Date().timeIntervalSince1970)).png")
+        do {
+            try data.write(to: url, options: .atomic)
+            shareFile = ShareFileItem(url: url)
+        } catch {
+            showAlert(title: L("Share failed"), text: error.localizedDescription)
         }
     }
 
@@ -961,6 +1209,7 @@ private struct GroupMessageRow: View {
     let onContinue: (UUID) -> Void
     let onSaveContext: () -> Void
     let onRetry: () -> Void
+    var onQuote: (() -> Void)? = nil
 
     @State private var copied = false
 
@@ -978,6 +1227,17 @@ private struct GroupMessageRow: View {
         HStack(alignment: .bottom, spacing: 0) {
             Spacer(minLength: 48)
             VStack(alignment: .trailing, spacing: 4) {
+                if let quote = message.quoteSnippet, !quote.isEmpty {
+                    Text("\(L("Replying to")) \(message.quoteSenderName ?? ""): \(String(quote.prefix(160)))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                }
+                if let atts = message.attachments, !atts.isEmpty {
+                    Label(String(format: L("%@ photo(s)"), "\(atts.count)"), systemImage: "photo")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
                 Text(message.content)
                     .font(.body)
                     .foregroundStyle(.white)
@@ -1013,7 +1273,7 @@ private struct GroupMessageRow: View {
                         : "exclamationmark.triangle"
                 )
                 .font(.caption)
-                .foregroundStyle(message.status == .cancelled ? Color.secondary : Color.orange)
+                .foregroundStyle(message.status == .cancelled || message.status == .stopped ? Color.secondary : Color.orange)
                 .fixedSize(horizontal: false, vertical: true)
             }
             if showsActions {
@@ -1090,11 +1350,7 @@ private struct GroupMessageRow: View {
     @ViewBuilder
     private var content: some View {
         if !message.content.isEmpty {
-            Text(message.content)
-                .font(.body)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
+            GroupRichText(text: message.content)
             if !message.status.isTerminal, let progressText {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -1135,7 +1391,7 @@ private struct GroupMessageRow: View {
     // MARK: Actions
 
     private var canRetry: Bool {
-        !isArchive && [.failed, .needsLogin, .timedOut].contains(message.status)
+        !isArchive && [.failed, .needsLogin, .timedOut, .stopped].contains(message.status)
     }
 
     private var showsActions: Bool {
@@ -1174,6 +1430,16 @@ private struct GroupMessageRow: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
 
+                    if let onQuote {
+                        Button {
+                            onQuote()
+                        } label: {
+                            Label(L("Quote"), systemImage: "quote.opening")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
                     if !isArchive {
                         Button {
                             onSaveContext()
@@ -1289,4 +1555,10 @@ private struct GroupChatInfoSheet: View {
             .appCard()
         }
     }
+}
+
+
+private struct ShareFileItem: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
 }

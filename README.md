@@ -99,6 +99,36 @@ to its authors.
 - **Release safety** — CI builds for every platform, and a release check
   that refuses to ship stale or wrong-version assets.
 
+### New in v1.8.6
+
+- **Group chat v1.9.0 on all four platforms (upstream, cherry-picked
+  and credited)** — commander dispatch (first target plans, workers run
+  in parallel, commander synthesises), four scenario templates,
+  multi-round discussion, stop, quote-reply, image attachments, Mermaid
+  diagrams, and redacted long-PNG share. Mobile uses a native Mermaid-lite
+  renderer and always-on redaction; desktop adds light/dark share themes
+  and copy-image.
+- **Dedicated group threads (upstream, cherry-picked and credited)** —
+  each group member now talks in its own bound muse.ai thread on all
+  four platforms: rounds return to that thread instead of whatever chat
+  was left open, replies are locked to it (anti-contamination poll),
+  Traditional-Chinese (zh-TW) page labels are recognised, busy Windows
+  group WebViews stay alive offscreen instead of being throttled, and
+  account avatars no longer grab generic sidebar icons.
+- **Auth fix (all four platforms)** — a single 401/403 or quota error no
+  longer marks an account logged out, and the app never auto-navigates to
+  the destructive `/api/logout`; only repeated core-auth 401s count.
+- **Hourly usage, scheduled tasks, OAuth popups** — 24-hour usage view on
+  desktop and in the mobile Monitor tab (mobile estimates from plan-quota
+  movement), scheduled-task detection with next run, and connector OAuth
+  popups contained in-app with the host visible.
+- **Security hardening (upstream post-v1.8.2, cherry-picked and
+  credited)** — relay size/replay bounds, updater redirect allowlist,
+  webhook SSRF/DNS protections, safer downloads/backups, proxy exit-IP
+  test result, and an automated audit gate. "Always allow" is still
+  never auto-clicked, and auto-approve/proxy settings stay local per
+  device.
+
 ### New in v1.8.5
 
 - **Windows authenticated proxy** — HTTP/SOCKS5 proxies with

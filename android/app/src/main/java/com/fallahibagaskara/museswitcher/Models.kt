@@ -461,11 +461,12 @@ data class QuotaSnapshot(
 enum class GroupChatStatus(val label: String) {
     QUEUED("Queued"), PREPARING("Preparing"), SENDING("Sending"),
     WAITING("Waiting for reply"), DONE("Done"), FAILED("Failed"),
-    NEEDS_LOGIN("Needs sign-in"), TIMED_OUT("Timed out"), CANCELLED("Cancelled");
+    NEEDS_LOGIN("Needs sign-in"), TIMED_OUT("Timed out"), CANCELLED("Cancelled"),
+    STOPPED("Stopped");
 
     val isTerminal: Boolean
         get() = this == DONE || this == FAILED || this == NEEDS_LOGIN ||
-            this == TIMED_OUT || this == CANCELLED
+            this == TIMED_OUT || this == CANCELLED || this == STOPPED
 
     companion object {
         fun of(s: String): GroupChatStatus =
@@ -476,7 +477,8 @@ enum class GroupChatStatus(val label: String) {
 enum class GroupWorkflowMode(val raw: String, val label: String) {
     PARALLEL("parallel", "Parallel"),
     REVIEW("review", "Review"),
-    A2A_RELAY("a2a_relay", "A2A relay");
+    A2A_RELAY("a2a_relay", "A2A relay"),
+    COMMANDER("commander", "Commander");
 
     companion object {
         fun of(s: String): GroupWorkflowMode =
@@ -515,6 +517,26 @@ data class GroupSharedSkill(
     }
 }
 
+data class GroupChatAttachment(
+    var id: String = newId(),
+    var mimeType: String = "image/jpeg",
+    var dataUrl: String = "",
+    var name: String? = null
+) {
+    fun toJson() = JSONObject().also { o ->
+        o.put("id", id); o.put("kind", "image"); o.put("mimeType", mimeType)
+        o.put("dataUrl", dataUrl); name?.let { o.put("name", it) }
+    }
+    companion object {
+        fun fromJson(o: JSONObject) = GroupChatAttachment(
+            o.optString("id").ifEmpty { newId() },
+            o.optString("mimeType").ifEmpty { "image/jpeg" },
+            o.optString("dataUrl"),
+            o.optString("name").ifEmpty { null }
+        )
+    }
+}
+
 /** Prompt and reply text only — never cookies or tokens. */
 data class GroupChatMessage(
     var id: String = newId(),
@@ -529,7 +551,11 @@ data class GroupChatMessage(
     var error: String? = null,
     var stageLabel: String? = null,
     var hopDepth: Int? = null,
-    var autoRouted: Boolean = false
+    var autoRouted: Boolean = false,
+    var quoteMessageId: String? = null,
+    var quoteSenderName: String? = null,
+    var quoteSnippet: String? = null,
+    var attachments: MutableList<GroupChatAttachment> = mutableListOf()
 ) {
     fun toJson() = JSONObject().also { o ->
         o.put("id", id); o.put("isUser", isUser)
@@ -542,6 +568,12 @@ data class GroupChatMessage(
         stageLabel?.let { o.put("stageLabel", it) }
         hopDepth?.let { o.put("hopDepth", it) }
         o.put("autoRouted", autoRouted)
+        quoteMessageId?.let { o.put("quoteMessageId", it) }
+        quoteSenderName?.let { o.put("quoteSenderName", it) }
+        quoteSnippet?.let { o.put("quoteSnippet", it) }
+        if (attachments.isNotEmpty()) {
+            o.put("attachments", JSONArray().also { a -> attachments.forEach { a.put(it.toJson()) } })
+        }
     }
     companion object {
         fun fromJson(o: JSONObject): GroupChatMessage {
@@ -562,7 +594,17 @@ data class GroupChatMessage(
                 error = o.optString("error").ifEmpty { null },
                 stageLabel = o.optString("stageLabel").ifEmpty { null },
                 hopDepth = if (o.has("hopDepth")) o.optInt("hopDepth") else null,
-                autoRouted = o.optBoolean("autoRouted")
+                autoRouted = o.optBoolean("autoRouted"),
+                quoteMessageId = o.optString("quoteMessageId").ifEmpty { null },
+                quoteSenderName = o.optString("quoteSenderName").ifEmpty { null },
+                quoteSnippet = o.optString("quoteSnippet").ifEmpty { null },
+                attachments = mutableListOf<GroupChatAttachment>().also { list ->
+                    o.optJSONArray("attachments")?.let { a ->
+                        for (i in 0 until a.length()) {
+                            a.optJSONObject(i)?.let { list.add(GroupChatAttachment.fromJson(it)) }
+                        }
+                    }
+                }
             )
         }
     }
@@ -629,6 +671,26 @@ data class GroupChatGroup(
  * One auto-approved click, for the audit log. Time + account + the
  * button label only — never the approval card's text.
  */
+data class ScheduledTaskItem(
+    var title: String = "", var schedule: String = "",
+    var nextRun: String = "", var status: String = "", var source: String = "network"
+)
+
+data class UsageHourBucket(
+    var hourStartMs: Long = 0, var accountId: String = "",
+    var quotaDeltaPercent: Double = 0.0, var readings: Int = 0
+) {
+    fun toJson() = JSONObject().also { o ->
+        o.put("hourStartMs", hourStartMs); o.put("accountId", accountId)
+        o.put("quotaDeltaPercent", quotaDeltaPercent); o.put("readings", readings)
+    }
+    companion object {
+        fun fromJson(o: JSONObject) = UsageHourBucket(
+            o.optLong("hourStartMs"), o.optString("accountId"),
+            o.optDouble("quotaDeltaPercent"), o.optInt("readings"))
+    }
+}
+
 data class AutoApproveLogEntry(
     var id: String = newId(),
     var accountId: String,
@@ -660,6 +722,8 @@ class AppStore(context: Context) {
     val quota = mutableMapOf<String, QuotaSnapshot>()
     /** Audit log of auto-approved clicks (newest last, capped at 100). */
     val autoApproveLog = mutableListOf<AutoApproveLogEntry>()
+    val scheduledByAccount = mutableMapOf<String, List<ScheduledTaskItem>>()
+    val hourlyBuckets = mutableListOf<UsageHourBucket>()
 
     init {
         readJson("accounts.json")?.optJSONArray("accounts")?.let { a ->
@@ -684,6 +748,11 @@ class AppStore(context: Context) {
         readJson("quota-cache.json")?.let { o ->
             for (key in o.keys()) o.optJSONObject(key)?.let { quota[key] = QuotaSnapshot.fromJson(it) }
         }
+        readJson("usage-hourly.json")?.optJSONArray("buckets")?.let { a ->
+            for (i in 0 until a.length()) a.optJSONObject(i)?.let {
+                hourlyBuckets.add(UsageHourBucket.fromJson(it))
+            }
+        }
         readJson("auto-approve-log.json")?.optJSONArray("entries")?.let { a ->
             for (i in 0 until a.length()) a.optJSONObject(i)?.let {
                 autoApproveLog.add(AutoApproveLogEntry.fromJson(it))
@@ -705,6 +774,38 @@ class AppStore(context: Context) {
     fun saveQuota() = writeJson("quota-cache.json", JSONObject().also { o ->
         for ((k, v) in quota) o.put(k, v.toJson())
     })
+
+    fun saveHourly() = writeJson("usage-hourly.json", JSONObject().also { o ->
+        o.put("buckets", JSONArray().also { a -> hourlyBuckets.forEach { a.put(it.toJson()) } })
+    })
+
+    /** Positive plan-quota delta between readings -> current hour bucket. */
+    fun recordHourlyDelta(accountId: String, previous: QuotaSnapshot?, next: QuotaSnapshot) {
+        val prev = previous?.planUsedPercent ?: return
+        val cur = next.planUsedPercent ?: return
+        val delta = (cur - prev).toDouble()
+        if (delta <= 0 || delta > 100) return
+        val hourMs = System.currentTimeMillis() / 3_600_000L * 3_600_000L
+        val existing = hourlyBuckets.firstOrNull {
+            it.hourStartMs == hourMs && it.accountId == accountId
+        }
+        if (existing != null) {
+            existing.quotaDeltaPercent += delta; existing.readings++
+        } else {
+            hourlyBuckets.add(UsageHourBucket(hourMs, accountId, delta, 1))
+        }
+        hourlyBuckets.removeAll { it.hourStartMs < hourMs - 48 * 3_600_000L }
+        saveHourly()
+    }
+
+    fun hourlySeries24h(): List<Pair<Long, Double>> {
+        val current = System.currentTimeMillis() / 3_600_000L * 3_600_000L
+        return (0 until 24).map { offset ->
+            val start = current - (23 - offset) * 3_600_000L
+            start to hourlyBuckets.filter { it.hourStartMs == start }
+                .sumOf { it.quotaDeltaPercent }
+        }
+    }
 
     /** Appends drained page-side clicks to the audit log. */
     fun appendAutoApproveLog(entries: List<AutoApproveLogEntry>) {

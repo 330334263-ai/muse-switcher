@@ -20,7 +20,7 @@ for x in xmls:
     except Exception as e: check(f"xml {x.name}: {e}", False)
 check(f"{len(xmls)} XML files parse", True)
 adapter = json.loads((ROOT/"app/src/main/assets/adapter.json").read_text())
-check("adapter.json parses, 34 transient words", len(adapter["transientStatusWords"]) == 34)
+check("adapter.json parses, 41 transient words", len(adapter["transientStatusWords"]) == 41)
 man = (ROOT/"app/src/main/AndroidManifest.xml").read_text()
 check("manifest: minimal permissions (INTERNET + opt-in background auto-approve + update install)",
       all(s in man for s in ("INTERNET", "FOREGROUND_SERVICE",
@@ -34,15 +34,18 @@ check("manifest: launcher MainActivity, no backup", ".MainActivity" in man and '
 gradle = (ROOT/"app/build.gradle.kts").read_text()
 check("universal APK: no abiFilters / ndk / splits",
       not re.search(r"abiFilters|ndk\s*\{|splits\s*\{", gradle))
-check("version 1.8.5/46, min26 target35",
-      all(s in gradle for s in ('versionName = "1.8.5"',"versionCode = 46","minSdk = 26","targetSdk = 35","compileSdk = 35")))
+check("version 1.8.6/47, min26 target35",
+      all(s in gradle for s in ('versionName = "1.8.6"',"versionCode = 47","minSdk = 26","targetSdk = 35","compileSdk = 35")))
 check("deps only webkit+coroutines", gradle.count("implementation(") == 2)
 
 # ---------- JS syntax ----------
 for js in sorted((ROOT/"app/src/main/assets").glob("*.js")):
     s = js.read_text()
     for k,v in {"__MUSE_ADAPTER_JSON__":json.dumps(adapter),"__MUSE_JOB_JSON__":'"job_1"',
-                "__MUSE_PROMPT_JSON__":'"hi"',"__MUSE_ALIAS_JSON__":'"A"'}.items():
+                "__MUSE_PROMPT_JSON__":'"hi"',"__MUSE_ALIAS_JSON__":'"A"',
+                "__MUSE_ATTACHMENTS_JSON__":"[]","__MUSE_BOUND_JSON__":"null",
+                "__MUSE_EXPECTED_NEW__":"false",
+                "__MUSE_URL_JSON__":'"https://muse.ai/c/x"'}.items():
         s = s.replace(k,v)
     p = pathlib.Path("/tmp/_check.js"); p.write_text(s)
     r = subprocess.run(["node","--check",str(p)],capture_output=True,text=True)
@@ -88,21 +91,32 @@ for api in ["WebViewCompat.setProfile","ProfileStore.getInstance().getOrCreatePr
     check(f"API used: {api}", api in src)
 
 # ---------- BUG 2: login stays in-app (host rule mirrors desktop verbatim) ----------
+OAUTH_DOMAINS = [
+    "muse.ai", "meta.com", "meta.ai", "facebook.com", "fb.com", "instagram.com",
+    "google.com", "googleapis.com", "googleusercontent.com",
+    "apple.com", "icloud.com",
+    "microsoft.com", "microsoftonline.com", "live.com", "onedrive.com", "sharepoint.com",
+    "dropbox.com", "box.com", "notion.so", "notion.com",
+    "github.com", "gitlab.com", "slack.com", "atlassian.com",
+    "linear.app", "figma.com", "zoom.us", "discord.com",
+    "x.com", "twitter.com", "spotify.com", "airtable.com",
+    "calendly.com", "hubspot.com", "salesforce.com", "stripe.com",
+]
 def is_in_app_host(h):
     h = (h or "").lower()
     if not h: return False
-    return (h == "muse.ai" or h.endswith(".muse.ai")
-        or h == "meta.com" or h.endswith(".meta.com")
-        or h == "facebook.com" or h.endswith(".facebook.com")
-        or "google.com" in h or "apple.com" in h)
+    return any(h == d or h.endswith("." + d) for d in OAUTH_DOMAINS)
 for host, want in [
     ("muse.ai", True), ("www.muse.ai", True), ("accountscenter.meta.com", True),
     ("meta.com", True), ("facebook.com", True), ("www.facebook.com", True),
     ("accounts.google.com", True), ("appleid.apple.com", True),
     ("idmsa.apple.com", True), ("example.com", False), ("notmuse.ai", False),
     ("fakemeta.com", False), ("", False), (None, False),
-    # desktop 'contains' rule, kept verbatim — do not 'fix' alone:
-    ("evilgoogle.com", True), ("google.com.evil.com", True),
+    # v1.8.6: exact-or-subdomain only; contains() quirk removed on mobile:
+    ("evilgoogle.com", False), ("google.com.evil.com", False),
+    ("accounts.google.com", True), ("drive.google.com", True),
+    ("login.microsoftonline.com", True), ("github.com", True),
+    ("evilgithub.com", False), ("github.com.evil.com", False),
 ]:
     check(f"in-app host {host!r} -> {want}", is_in_app_host(host) == want)
 check("WebViews: isInAppHost defined + used by shouldOverrideUrlLoading",

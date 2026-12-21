@@ -1,8 +1,23 @@
 import AppKit
+import CryptoKit
 import Foundation
 import UniformTypeIdentifiers
 import UserNotifications
 import WebKit
+
+private func deterministicDataStoreUUID(for accountId: String) -> UUID {
+  if let u = UUID(uuidString: accountId) { return u }
+  let digest = Array(SHA256.hash(data: Data("muse-account:\(accountId)".utf8)))
+  var b = Array(digest.prefix(16))
+  b[6] = (b[6] & 0x0f) | 0x50
+  b[8] = (b[8] & 0x3f) | 0x80
+  return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
+}
+
+private func isSafeExternalHttpUrl(_ url: URL) -> Bool {
+  guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
+  return !(url.host ?? "").isEmpty
+}
 
 private let SIDEBAR_WIDTH: CGFloat = 284
 private let TOP_BAR_HEIGHT: CGFloat = 44
@@ -62,7 +77,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     self.appliedProxyUrl = account.proxyUrl
     self.appliedTimezone = account.timezone
     self.appliedDataStoreId = account.effectiveDataStoreId
-    let uuid = UUID(uuidString: account.effectiveDataStoreId) ?? UUID()
+    let uuid = deterministicDataStoreUUID(for: account.effectiveDataStoreId)
     let store = WKWebsiteDataStore(forIdentifier: uuid)
     // Applied before the web view exists or loads anything; an
     // unusable proxy fails closed instead of leaking the real IP.
@@ -217,31 +232,59 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
 
   func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
     let url = navigationAction.request.url
+    let urlStr = url?.absoluteString ?? ""
     let host = (url?.host ?? "").lowercased()
-    let isMuseOrAuth = url == nil
-      || url?.absoluteString == "about:blank"
-      || host == "muse.ai" || host.hasSuffix(".muse.ai")
-      || host == "meta.com" || host.hasSuffix(".meta.com")
-      || host == "facebook.com" || host.hasSuffix(".facebook.com")
-      || host.contains("google.com") || host.contains("apple.com")
+    let scheme = (url?.scheme ?? "").lowercased()
+    let hasExplicitPopupFeatures = windowFeatures.width != nil || windowFeatures.height != nil
+    let isOAuthFlowUrl = urlStr.range(
+      of: #"(?i)(/oauth|/authorize|/auth/|/login|/signin|/connect|[?&](client_id|redirect_uri|response_type|oauth_token|scope)=)"#,
+      options: .regularExpression
+    ) != nil
+    let matchesDomain: (String) -> Bool = { domain in
+      host == domain || host.hasSuffix(".\(domain)")
+    }
+    let oauthDomains = [
+      "muse.ai", "meta.com", "facebook.com",
+      "google.com", "googleapis.com", "googleusercontent.com",
+      "apple.com", "icloud.com",
+      "microsoft.com", "microsoftonline.com", "live.com", "onedrive.com", "sharepoint.com",
+      "dropbox.com", "box.com", "notion.so", "notion.com",
+      "github.com", "gitlab.com", "slack.com", "atlassian.com",
+      "linear.app", "figma.com", "zoom.us", "discord.com",
+      "x.com", "twitter.com", "spotify.com", "airtable.com",
+      "calendly.com", "hubspot.com", "salesforce.com", "stripe.com"
+    ]
+    let isSafePopupScheme = url == nil || urlStr == "about:blank" || scheme == "https" || scheme == "http"
+    let isMuseOrAuth = isSafePopupScheme && (
+      url == nil
+      || urlStr == "about:blank"
+      || hasExplicitPopupFeatures
+      || isOAuthFlowUrl
+      || oauthDomains.contains(where: matchesDomain)
+    )
 
     if !isMuseOrAuth, let externalUrl = url {
-      NSWorkspace.shared.open(externalUrl)
+      if isSafeExternalHttpUrl(externalUrl) {
+        NSWorkspace.shared.open(externalUrl)
+      }
       return nil
     }
+    guard isSafePopupScheme else { return nil }
 
-    // Open Muse cloud browser / OAuth / sub-window in a real isolated popup window sharing this account's dataStore & proxy
+    // Open Muse cloud browser / OAuth / cloud-drive connector / sub-window in a real isolated popup window
+    // sharing this account's WKWebsiteDataStore, proxy, and window.opener / postMessage channel.
     configuration.mediaTypesRequiringUserActionForPlayback = []
     configuration.preferences.isElementFullscreenEnabled = true
-    let w = max(640, CGFloat(windowFeatures.width?.doubleValue ?? 1080))
-    let h = max(520, CGFloat(windowFeatures.height?.doubleValue ?? 740))
+    configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+    let w = max(520, CGFloat(windowFeatures.width?.doubleValue ?? 960))
+    let h = max(480, CGFloat(windowFeatures.height?.doubleValue ?? 720))
     let popWin = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: w, height: h),
       styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered,
       defer: false
     )
-    popWin.title = "Muse · Separate Window"
+    popWin.title = "Muse · Authorize / Separate Window"
     popWin.center()
     popWin.isReleasedWhenClosed = false
     let popWv = WKWebView(frame: popWin.contentView?.bounds ?? NSRect(x: 0, y: 0, width: w, height: h), configuration: configuration)
@@ -249,23 +292,28 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     popWv.customUserAgent = webView.customUserAgent
     popWv.navigationDelegate = self
     popWv.uiDelegate = self
-    // Keep popup hidden until didCommit proves it's a real webpage (not a target="_blank" file download!)
-    // so downloading files NEVER flashes or leaves behind a blank white "Muse · Separate Window"!
     popWin.contentView = popWv
     popupWindows.removeAll { !$0.isVisible && !pendingPopupWindows.contains(ObjectIdentifier($0)) }
     popupWindows.append(popWin)
-    pendingPopupWindows.insert(ObjectIdentifier(popWin))
-    // If opened with about:blank or JS window.open() without an immediate URL, reveal after a brief check
-    // only if it wasn't immediately converted into a download.
-    if url == nil || url?.absoluteString == "about:blank" {
-      Task { @MainActor [weak self, weak popWin, weak popWv] in
-        try? await Task.sleep(nanoseconds: 450_000_000)
-        guard let self, let popWin, let popWv else { return }
-        if self.pendingPopupWindows.contains(ObjectIdentifier(popWin)) && !popWv.isLoading {
-          let cur = popWv.url?.absoluteString ?? ""
-          if !cur.isEmpty && cur != "about:blank" {
-            self.pendingPopupWindows.remove(ObjectIdentifier(popWin))
-            popWin.makeKeyAndOrderFront(nil)
+
+    // Explicit JS popups (e.g. Google Drive / OneDrive / Dropbox OAuth window.open with width/height or OAuth URL)
+    // reveal immediately so connectors never think popups are blocked or stall on about:blank redirect chains.
+    // Plain target="_blank" links stay hidden until didCommit so file downloads never flash a blank white window.
+    if hasExplicitPopupFeatures || isOAuthFlowUrl {
+      popWin.makeKeyAndOrderFront(nil)
+      NSApp.activate(ignoringOtherApps: true)
+    } else {
+      pendingPopupWindows.insert(ObjectIdentifier(popWin))
+      if url == nil || urlStr == "about:blank" {
+        Task { @MainActor [weak self, weak popWin, weak popWv] in
+          try? await Task.sleep(nanoseconds: 450_000_000)
+          guard let self, let popWin, let popWv else { return }
+          if self.pendingPopupWindows.contains(ObjectIdentifier(popWin)) {
+            let cur = popWv.url?.absoluteString ?? ""
+            if !cur.isEmpty && cur != "about:blank" {
+              self.pendingPopupWindows.remove(ObjectIdentifier(popWin))
+              popWin.makeKeyAndOrderFront(nil)
+            }
           }
         }
       }
@@ -383,10 +431,15 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
       ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
     try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
 
-    let raw = suggestedFilename.trimmingCharacters(in: .whitespacesAndNewlines)
-    let safeName = (raw.isEmpty ? "muse-file-\(nowMs())" : raw)
+    let raw = URL(fileURLWithPath: suggestedFilename.trimmingCharacters(in: .whitespacesAndNewlines)).lastPathComponent
+    var cleaned = raw
       .replacingOccurrences(of: "/", with: "_")
+      .replacingOccurrences(of: "\\", with: "_")
       .replacingOccurrences(of: ":", with: "_")
+      .replacingOccurrences(of: "\0", with: "")
+    while cleaned.hasPrefix(".") { cleaned.removeFirst() }
+    cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    let safeName = (cleaned.isEmpty || cleaned == "." || cleaned == "..") ? "muse-file-\(nowMs())" : cleaned
 
     var candidate = downloadsDir.appendingPathComponent(safeName)
     if !FileManager.default.fileExists(atPath: candidate.path) {
@@ -399,6 +452,10 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
       let nextName = ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)"
       candidate = downloadsDir.appendingPathComponent(nextName)
       n += 1
+    }
+    if FileManager.default.fileExists(atPath: candidate.path) {
+      let tsName = ext.isEmpty ? "\(base)-\(nowMs())" : "\(base)-\(nowMs()).\(ext)"
+      candidate = downloadsDir.appendingPathComponent(tsName)
     }
     return candidate
   }
@@ -453,7 +510,7 @@ private final class MobileMirrorView: NSObject, WKNavigationDelegate {
     self.accountId = accountId
     self.appliedProxyUrl = account.proxyUrl
     self.appliedDataStoreId = account.effectiveDataStoreId
-    let uuid = UUID(uuidString: account.effectiveDataStoreId) ?? UUID()
+    let uuid = deterministicDataStoreUUID(for: account.effectiveDataStoreId)
     let store = WKWebsiteDataStore(forIdentifier: uuid)
     applyProxyConfiguration(to: store, proxyUrl: account.proxyUrl)
     let cfg = WKWebViewConfiguration()
@@ -557,6 +614,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private let storeUrl: URL
   private let skillsDir: URL
   private var store: MuseStoreFile
+  private let usageTracker: UsageTracker
 
   private var activeSection: String = "dashboard"
   private var activeAccountId: String?
@@ -582,6 +640,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var busyMembers: Set<String> = []
   private var inFlightGroupCounts: [String: Int] = [:]
   private var activeMemberTurns: Set<String> = []
+  private var groupRunGen: [String: Int] = [:]
+  private var activeGroupTasks: [String: [UUID: Task<Void, Never>]] = [:]
   private var cooldownUntilMs: [String: Int64] = [:]
   private var lastAssignedMs: [String: Int64] = [:]
   private var stickyChannelAccount: [String: MemberKey] = [:]
@@ -619,6 +679,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     self.skillsDir = userDataDir.appendingPathComponent("skills", isDirectory: true)
     try? FileManager.default.createDirectory(at: skillsDir, withIntermediateDirectories: true)
     self.store = StorePersistence.load(from: storeUrl)
+    self.usageTracker = UsageTracker(userDataDir: userDataDir)
     super.init()
 
     if let last = store.lastActiveAccountId, store.accounts.contains(where: { $0.id == last }) {
@@ -885,6 +946,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     let ver = currentAppVersion()
     let expectedSize = updateState.assetSize
+    let expectedSha = updateState.assetSha256
     updateState.status = "downloading"
     updateState.progress = 0.02
     updateState.message = "Preparing to download the update…"
@@ -894,6 +956,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let prepared = try await downloadAndPrepareAutoUpdate(
         downloadUrl: dlUrl,
         expectedSize: expectedSize,
+        expectedSha256: expectedSha,
         currentVersion: ver
       ) { [weak self] status, progress, msg in
         Task { @MainActor [weak self] in
@@ -1083,7 +1146,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     liveDownloads.removeValue(forKey: id)
     if liveDownloads.isEmpty {
       downloadProgressTimer?.invalidate()
-    relayService?.stop()
       downloadProgressTimer = nil
     }
     let finalSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
@@ -1103,7 +1165,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     liveDownloads.removeValue(forKey: id)
     if liveDownloads.isEmpty {
       downloadProgressTimer?.invalidate()
-    relayService?.stop()
       downloadProgressTimer = nil
     }
     if let idx = downloadItems.firstIndex(where: { $0.id == id }) {
@@ -1407,7 +1468,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let isSecondary = splitActive && accId == splitSecondaryAccountId
       let shouldShow = isPrimary || isSecondary
       let targetFrame = isSecondary ? rightFrame : leftFrame
-      if (shouldShow || !entry.hasPaintedOnce) && entry.webView.frame != targetFrame {
+      // Busy group / relay / auto-approve views stay unhidden behind
+      // the UI; keep their frame at the current stage size too, so a
+      // mid-turn window resize does not leave them rendering (and
+      // measuring) at stale geometry.
+      let keepLiveInBackground = busyMembers.contains("muse:\(accId)")
+        || (relayActiveUntilMs[accId] ?? 0) > nowMs()
+        || isAutoApproveOn(accId)
+      if (shouldShow || !entry.hasPaintedOnce || keepLiveInBackground)
+        && entry.webView.frame != targetFrame {
         entry.webView.frame = targetFrame
       }
       let becameForeground = shouldShow && !entry.isForeground
@@ -1494,6 +1563,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       groupChats: store.groupChats,
       activeGroupId: activeGroupId,
       externalAgents: store.externalAgents,
+      usageLedger: usageTracker.snapshot(),
       skills: store.skills,
       plugins: store.plugins,
       quickPrompts: store.quickPrompts,
@@ -1568,7 +1638,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   /// the same configuration is idempotent.
   private func accountDataStore(for acc: MuseAccountRecord) -> WKWebsiteDataStore {
     if let entry = warmPool[acc.id] { return entry.dataStore }
-    let uuid = UUID(uuidString: acc.effectiveDataStoreId) ?? UUID()
+    let uuid = deterministicDataStoreUUID(for: acc.effectiveDataStoreId)
     let ds = WKWebsiteDataStore(forIdentifier: uuid)
     applyProxyConfiguration(to: ds, proxyUrl: acc.proxyUrl)
     return ds
@@ -1979,7 +2049,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     guard let acc = store.accounts.first(where: { $0.id == accountId }) else { return 0 }
     let dataStore = accountDataStore(for: acc)
     var count = 0
-    for spec in cookies {
+    for spec in cookies where isMuseAllowedCookieDomain(spec.domain) {
       if let hc = makeHTTPCookie(from: spec) {
         await dataStore.httpCookieStore.setCookie(hc)
         count += 1
@@ -2095,7 +2165,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
 
     if (obj["loggedOut"] as? Bool) == true {
-      let wasAuth = store.accounts[idx].authState == "authenticated"
       if store.accounts[idx].authState != "logged_out" {
         store.accounts[idx].authState = "logged_out"
         store.accounts[idx].quotaText = nil
@@ -2104,9 +2173,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.accounts[idx].cookieExpiresAtMs = nil
         store.accounts[idx].cookieSessionOnly = false
         changed = true
-      }
-      if (obj["staleSession"] as? Bool) == true && wasAuth && customWebView == nil {
-        targetWv.load(URLRequest(url: URL(string: "https://muse.ai/api/logout")!))
       }
     } else if (obj["auth"] as? Bool) == true {
       if store.accounts[idx].authState != "authenticated" {
@@ -2158,6 +2224,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.accounts[idx].quotaText = (obj["quotaText"] as? String) ?? qd.planValue
         store.accounts[idx].quotaPercent = obj["quotaPct"] as? Int
         store.accounts[idx].lastSyncedAtMs = nowMs()
+        if let usedPct = qd.planUsedPercent {
+          _ = usageTracker.recordMuseQuota(accountId: accountId, alias: store.accounts[idx].alias, usedPercent: usedPct)
+        }
         changed = true
       }
     } else if let qt = obj["quotaText"] as? String, !qt.isEmpty, qt != "正在同步额度…", store.accounts[idx].quotaDetail == nil {
@@ -2352,6 +2421,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     guard prev != nextStatus else { return false }
     accountBotStates[accountId] = nextStatus
     updateTrayTooltip()
+    if prev == "working" && nextStatus == "idle",
+       !activeMemberTurns.contains("muse:\(accountId)"),
+       let alias = store.accounts.first(where: { $0.id == accountId })?.alias,
+       let entry = warmPool[accountId], entry.ready {
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        if let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String,
+           let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+           let msgs = obj["messages"] as? [[String: Any]] {
+          let lastAssistant = (msgs.last(where: { ($0["role"] as? String) == "assistant" })?["content"] as? String) ?? ""
+          let lastUser = (msgs.last(where: { ($0["role"] as? String) == "user" })?["content"] as? String) ?? ""
+          if !lastAssistant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.usageTracker.recordMuseTurn(accountId: accountId, alias: alias, inputText: lastUser, outputText: lastAssistant)
+            self.emitSnapshot()
+          }
+        }
+      }
+    }
     if allowNotify {
       let isBackgroundOrHidden = (accountId != activeAccountId) || !NSApp.isActive || !(window?.isVisible ?? true)
       if isBackgroundOrHidden, let alias = store.accounts.first(where: { $0.id == accountId })?.alias {
@@ -2551,9 +2638,41 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return snap
   }
 
+  // MARK: - Shell WebView Navigation & Bridge Origin Guard
+
+  private func isBundledUiUrl(_ url: URL?) -> Bool {
+    guard let url, url.isFileURL,
+          let uiDir = Bundle.main.resourceURL?.appendingPathComponent("ui", isDirectory: true).standardizedFileURL.resolvingSymlinksInPath() else {
+      return false
+    }
+    let targetPath = url.standardizedFileURL.resolvingSymlinksInPath().path
+    let basePath = uiDir.path.hasSuffix("/") ? uiDir.path : uiDir.path + "/"
+    return targetPath.hasPrefix(basePath)
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+    if webView === uiWebView {
+      if isBundledUiUrl(navigationAction.request.url) {
+        decisionHandler(.allow)
+      } else {
+        if let u = navigationAction.request.url, isSafeExternalHttpUrl(u) {
+          NSWorkspace.shared.open(u)
+        }
+        decisionHandler(.cancel)
+      }
+      return
+    }
+    decisionHandler(.allow)
+  }
+
   // MARK: - Bridge Router (WKScriptMessageHandlerWithReply)
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
+    guard message.webView === uiWebView,
+          message.frameInfo.isMainFrame,
+          isBundledUiUrl(message.frameInfo.request.url) else {
+      return (nil, "Bridge call from an untrusted origin rejected")
+    }
     guard let body = message.body as? [String: Any],
           let method = body["method"] as? String else {
       return (nil, "Invalid bridge request")
@@ -2599,6 +2718,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     case "setSidebarCollapsed":
       sidebarCollapsed = (args.first as? Bool) ?? false
       layoutWebViews()
+      return true
+
+    case "reportStageLayout":
+      // WKWebView layout already follows the window; nothing to reconcile.
       return true
 
     case "startWindowDrag":
@@ -2674,11 +2797,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "scanScheduledTasks":
       var results: [[String: Any]] = []
+      var retryAccounts: [(MuseAccountRecord, WKWebView)] = []
+      var seenAccounts: Set<String> = []
       for acc in store.accounts {
-        guard let entry = warmPool[acc.id], entry.ready else { continue }
+        guard let entry = warmPool[acc.id], (entry.ready || acc.id == activeAccountId) else { continue }
         let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.scanScheduledTasksJs)) as? String ?? "{}"
-        guard let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
-              let list = obj["tasks"] as? [[String: Any]] else { continue }
+        let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any]
+        let list = (obj?["tasks"] as? [[String: Any]]) ?? []
+        let hasRefreshable = (obj?["hasRefreshableActions"] as? Bool) ?? false
+        if list.isEmpty && hasRefreshable {
+          retryAccounts.append((acc, entry.webView))
+          continue
+        }
+        seenAccounts.insert(acc.id)
         for (idx, item) in list.enumerated() {
           results.append([
             "id": "\(acc.id)_\(idx)",
@@ -2687,7 +2818,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             "title": (item["title"] as? String) ?? "",
             "schedule": (item["schedule"] as? String) ?? "",
             "status": (item["status"] as? String) ?? "",
+            "nextRun": (item["nextRun"] as? String) ?? "",
+            "source": (item["source"] as? String) ?? "dom",
           ])
+        }
+      }
+      if !retryAccounts.isEmpty {
+        try? await Task.sleep(nanoseconds: 650_000_000)
+        for (acc, webView) in retryAccounts where !seenAccounts.contains(acc.id) {
+          let raw = (try? await webView.evaluateJavaScript(MuseScripts.scanScheduledTasksRetryJs)) as? String ?? "{}"
+          guard let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                let list = obj["tasks"] as? [[String: Any]] else { continue }
+          for (idx, item) in list.enumerated() {
+            results.append([
+              "id": "\(acc.id)_\(idx)",
+              "accountId": acc.id,
+              "accountAlias": acc.alias,
+              "title": (item["title"] as? String) ?? "",
+              "schedule": (item["schedule"] as? String) ?? "",
+              "status": (item["status"] as? String) ?? "",
+              "nextRun": (item["nextRun"] as? String) ?? "",
+              "source": (item["source"] as? String) ?? "action",
+            ])
+          }
         }
       }
       return results
@@ -2871,11 +3024,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let removed = store.accounts.remove(at: idx)
       if let entry = warmPool.removeValue(forKey: id) { entry.webView.removeFromSuperview() }
       if let mv = mobileMirrorPool.removeValue(forKey: id) { mv.webView.stopLoading(); mv.webView.removeFromSuperview() }
-      if let uuid = UUID(uuidString: removed.effectiveDataStoreId) {
-        try? await WKWebsiteDataStore.remove(forIdentifier: uuid)
-      }
-      if removed.effectiveDataStoreId != id, let uuid = UUID(uuidString: id) {
-        try? await WKWebsiteDataStore.remove(forIdentifier: uuid)
+      try? await WKWebsiteDataStore.remove(forIdentifier: deterministicDataStoreUUID(for: removed.effectiveDataStoreId))
+      if removed.effectiveDataStoreId != id {
+        try? await WKWebsiteDataStore.remove(forIdentifier: deterministicDataStoreUUID(for: id))
       }
       accountErrors.removeValue(forKey: id)
       proxyStateByAccount.removeValue(forKey: id)
@@ -3135,7 +3286,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return try toJsonObj(persistAndEmit())
 
     case "openExternalUrl":
-      if let s = args.first as? String, let u = URL(string: s) { NSWorkspace.shared.open(u) }
+      if let s = args.first as? String, let u = URL(string: s), isSafeExternalHttpUrl(u) {
+        NSWorkspace.shared.open(u)
+      }
       return true
 
     case "revealDownload":
@@ -3160,7 +3313,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       if liveDownloads.isEmpty {
         downloadProgressTimer?.invalidate()
-    relayService?.stop()
         downloadProgressTimer = nil
       }
       return try toJsonObj(makeSnapshot())
@@ -3203,12 +3355,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       notice = "Pairing key reset. Existing devices need to scan the code to pair again"
       return try toJsonObj(persistAndEmit())
 
+    case "resetUsageStats":
+      let scope = (args.first as? String) ?? "all"
+      usageTracker.reset(scope: scope)
+      notice = scope == "muse" ? "Muse account usage stats cleared" : scope == "byok" ? "External API usage stats cleared" : "All usage stats cleared"
+      return try toJsonObj(persistAndEmit())
+
     case "injectTextToActiveMuse":
       guard let id = activeAccountId else { return ["ok": false, "error": "No Muse account selected"] }
       let text = (args.first as? String) ?? ""
       let autoSub = (args.count > 1 ? args[1] as? Bool : nil) ?? false
       let entry = try await ensureAccountView(id, foreground: true)
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"Injection failed\"}"
+      if autoSub, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+         let acc = store.accounts.first(where: { $0.id == id }) {
+        usageTracker.recordMuseTurn(accountId: id, alias: acc.alias, inputText: text, outputText: "")
+      }
       return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
 
     case "injectTextToAccount":
@@ -3221,6 +3383,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let isFg = id == activeAccountId || id == splitSecondaryAccountId
       let entry = try await ensureAccountView(id, foreground: isFg)
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"Injection failed\"}"
+      if autoSub, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+         let acc = store.accounts.first(where: { $0.id == id }) {
+        usageTracker.recordMuseTurn(accountId: id, alias: acc.alias, inputText: text, outputText: "")
+      }
       return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
 
     case "readActiveMuseLatestReply":
@@ -3295,7 +3461,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return try toJsonObj(persistAndEmit())
 
     case "updateGroupChat":
-      guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("Group chat not found") }
+      guard let gid = args.first as? String, args.count >= 3, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("Group chat not found or missing parameters") }
       let name = ((args[1] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let members = try decodeArg(args[2], as: [MemberKey].self)
       guard !name.isEmpty, !members.isEmpty else { throw AppError("Name and members cannot be empty") }
@@ -3305,6 +3471,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "deleteGroupChat":
       guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("Group chat not found") }
+      cancelGroupTasksOnly(groupId: gid)
       store.groupChats.remove(at: idx)
       if activeGroupId == gid { activeGroupId = store.groupChats.first?.id }
       return try toJsonObj(persistAndEmit())
@@ -3320,7 +3487,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "appendGroupSharedContext":
       guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("Group chat not found") }
-      let snippet = ((args[1] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let snippet = ((args.count > 1 ? args[1] as? String : nil) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       guard !snippet.isEmpty else { throw AppError("Shared context content cannot be empty") }
       let prev = store.groupChats[idx].sharedContext.trimmingCharacters(in: .whitespacesAndNewlines)
       store.groupChats[idx].sharedContext = String((prev.isEmpty ? snippet : "\(prev)\n\n\(snippet)").suffix(8000))
@@ -3335,13 +3502,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "updateGroupWorkflow":
       guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("Group chat not found") }
-      store.groupChats[idx].workflowMode = (args[1] as? String) ?? "parallel"
-      store.groupChats[idx].maxRelayHops = max(1, min(3, (args[2] as? Int) ?? 2))
+      let rawMode = (args.count > 1 ? args[1] as? String : nil) ?? "parallel"
+      let validModes = Set(["parallel", "review", "a2a_relay", "commander"])
+      store.groupChats[idx].workflowMode = validModes.contains(rawMode) ? rawMode : "parallel"
+      store.groupChats[idx].maxRelayHops = max(1, min(3, (args.count > 2 ? args[2] as? Int : nil) ?? 2))
       return try toJsonObj(persistAndEmit())
 
     case "startGroupNewTopic":
       guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("Group chat not found") }
       let keep = (args.count > 1 ? args[1] as? Bool : nil) ?? true
+      cancelGroupTasksOnly(groupId: gid)
       store.groupChats[idx].messages = []
       store.groupChats[idx].threadBindings = []
       if !keep { store.groupChats[idx].sharedContext = "" }
@@ -3355,10 +3525,30 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let content = ((p["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let targets = p["targetMembers"] != nil ? (try? decodeArg(p["targetMembers"], as: [MemberKey].self)) : nil
       let channels = p["autoChannels"] as? [String]
-      return try toJsonObj(try await sendGroupMessage(groupId: gid, content: content, targetMembers: targets, autoChannels: channels))
+      let rawAttachments = p["attachments"] != nil ? (try? decodeArg(p["attachments"], as: [GroupChatAttachment].self)) : nil
+      let quote = p["quote"] != nil ? (try? decodeArg(p["quote"], as: GroupQuoteRef.self)) : nil
+      let discussionRounds = (p["discussionRounds"] as? NSNumber)?.intValue ?? 1
+      return try toJsonObj(try await sendGroupMessage(
+        groupId: gid,
+        content: content,
+        targetMembers: targets,
+        autoChannels: channels,
+        attachments: rawAttachments,
+        quote: quote,
+        discussionRounds: discussionRounds
+      ))
+
+    case "stopGroupGeneration":
+      guard let gid = args.first as? String else { throw AppError("Missing group chat ID") }
+      return try toJsonObj(stopGroupGeneration(groupId: gid))
+
+    case "saveGroupShareImage":
+      guard let dataUrl = args.first as? String else { throw AppError("Missing image data") }
+      let suggestedRaw = (args.count > 1 ? args[1] as? String : nil) ?? "muse-group-share.png"
+      return try saveGroupShareImage(dataUrl: dataUrl, suggestedName: suggestedRaw)
 
     case "retryGroupMessage":
-      guard let gid = args.first as? String, let mid = args[1] as? String else { throw AppError("Missing parameter") }
+      guard let gid = args.first as? String, args.count > 1, let mid = args[1] as? String else { throw AppError("Missing parameter") }
       return try toJsonObj(try await retryGroupMessage(groupId: gid, messageId: mid))
 
     // MARK: External Agents
@@ -3418,7 +3608,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "toggleSkill":
       guard let id = args.first as? String, let idx = store.skills.firstIndex(where: { $0.id == id }) else { throw AppError("Skill not found") }
-      store.skills[idx].enabled = (args[1] as? Bool) ?? true
+      store.skills[idx].enabled = (args.count > 1 ? args[1] as? Bool : nil) ?? true
       await syncPluginsToAllViews()
       return try toJsonObj(persistAndEmit())
 
@@ -3481,7 +3671,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return ["savedPath": NSNull()]
 
     case "attachSkillToGroup":
-      guard let sid = args.first as? String, let gid = args[1] as? String,
+      guard let sid = args.first as? String, args.count > 1, let gid = args[1] as? String,
             let sk = store.skills.first(where: { $0.id == sid }),
             let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("Skill or group chat not found") }
       if let sIdx = store.groupChats[idx].sharedSkills.firstIndex(where: { $0.name == sk.name }) {
@@ -3495,7 +3685,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "togglePlugin":
       guard let pid = args.first as? String, let idx = store.plugins.firstIndex(where: { $0.id == pid }) else { throw AppError("Plugin not found") }
-      let enabled = (args[1] as? Bool) ?? true
+      let enabled = (args.count > 1 ? args[1] as? Bool : nil) ?? true
       store.plugins[idx].enabled = enabled
       // Auto-approve is per-account opt-in; this toggle enables nothing.
       if pid == "builtin-auto-approve" { store.settings.autoApprove = false; store.plugins[idx].enabled = false }
@@ -3506,7 +3696,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "updatePluginConfig":
       guard let pid = args.first as? String, let idx = store.plugins.firstIndex(where: { $0.id == pid }) else { throw AppError("Plugin not found") }
-      if let cfgRaw = args[1] as? [String: Any] {
+      if args.count > 1, let cfgRaw = args[1] as? [String: Any] {
         for (k, v) in cfgRaw {
           if let b = v as? Bool { store.plugins[idx].config[k] = .bool(b) }
           else if let i = v as? Int { store.plugins[idx].config[k] = .int(i) }
@@ -3589,7 +3779,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return try toJsonObj(persistAndEmit())
 
     case "runPluginWebhook":
-      guard let pid = args.first as? String, let wid = args[1] as? String,
+      guard let pid = args.first as? String, args.count > 1, let wid = args[1] as? String,
             let pl = store.plugins.first(where: { $0.id == pid && $0.enabled }),
             let action = pl.webhooks?.first(where: { $0.id == wid }) else { throw AppError("Webhook action unavailable") }
       let input = (args.count > 2 ? args[2] as? String : nil) ?? ""
@@ -3698,7 +3888,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       panel.nameFieldStringValue = "muse-switcher-backup.musebackup"
       if panel.runModal() == .OK, let url = panel.url {
         let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted]
-        try enc.encode(env).write(to: url)
+        try enc.encode(env).write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         notice = "Exported \(env.summary.accountCount) accounts (encrypted)"
         emitSnapshot()
         return ["savedPath": url.path, "accountCount": env.summary.accountCount, "cookieAccountCount": env.summary.cookieAccountCount]
@@ -3828,7 +4019,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "pushWebDav":
       let cfg = try decodeArg(args.first, as: WebDavConfig.self)
-      let pass = (args[1] as? String) ?? ""
+      let pass = (args.count > 1 ? args[1] as? String : nil) ?? ""
       store.settings.webdav = cfg
       StorePersistence.saveAtomic(store, to: storeUrl)
       let res = try await pushEncryptedWebDav(cfg, payload: await buildBackupPayload(), passphrase: pass)
@@ -3838,7 +4029,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "pullWebDav":
       let cfg = try decodeArg(args.first, as: WebDavConfig.self)
-      let pass = (args[1] as? String) ?? ""
+      let pass = (args.count > 1 ? args[1] as? String : nil) ?? ""
       store.settings.webdav = cfg
       StorePersistence.saveAtomic(store, to: storeUrl)
       let payload = try await pullEncryptedWebDav(cfg, passphrase: pass)
@@ -3897,12 +4088,154 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return usable[0].member
   }
 
-  private func sendGroupMessage(groupId: String, content: String, targetMembers: [MemberKey]?, autoChannels: [String]?) async throws -> ManagerSnapshot {
+  private func isGroupRunCancelled(_ groupId: String, expectedGen: Int) -> Bool {
+    Task.isCancelled || (groupRunGen[groupId] ?? 0) != expectedGen
+  }
+
+  private func trackGroupTask(groupId: String, _ work: @escaping @MainActor () async -> Void) {
+    let token = UUID()
+    let task = Task { @MainActor [weak self] in
+      defer {
+        if let self {
+          self.activeGroupTasks[groupId]?.removeValue(forKey: token)
+          if self.activeGroupTasks[groupId]?.isEmpty == true {
+            self.activeGroupTasks.removeValue(forKey: groupId)
+          }
+        }
+      }
+      await work()
+    }
+    var bucket = activeGroupTasks[groupId] ?? [:]
+    bucket[token] = task
+    activeGroupTasks[groupId] = bucket
+  }
+
+  private func cancelGroupTasksOnly(groupId: String) {
+    groupRunGen[groupId, default: 0] += 1
+    if let tasks = activeGroupTasks.removeValue(forKey: groupId) {
+      for (_, t) in tasks { t.cancel() }
+    }
+    if let g = store.groupChats.first(where: { $0.id == groupId }) {
+      let museIds = Set(
+        g.messages
+          .filter { $0.role == "assistant" && ($0.status == "sending" || $0.status == "streaming") }
+          .compactMap { $0.sender?.kind == "muse" ? $0.sender?.id : nil }
+      )
+      for accId in museIds {
+        if let entry = warmPool[accId] {
+          let host = entry.webView.url?.host ?? "muse.ai"
+          let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
+          let stopJs = MuseScripts.buildStopGroupWebViewJs(adapter: adapter)
+          entry.webView.evaluateJavaScript(stopJs, completionHandler: nil)
+        }
+      }
+    }
+  }
+
+  private func stopGroupGeneration(groupId: String) -> ManagerSnapshot {
+    cancelGroupTasksOnly(groupId: groupId)
+    if let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }) {
+      for i in store.groupChats[gIdx].messages.indices {
+        let st = store.groupChats[gIdx].messages[i].status
+        if store.groupChats[gIdx].messages[i].role == "assistant" && (st == "queued" || st == "sending" || st == "streaming") {
+          store.groupChats[gIdx].messages[i].status = "stopped"
+          store.groupChats[gIdx].messages[i].error = nil
+        }
+      }
+    }
+    notice = "Stopped this group generation"
+    return persistAndEmit()
+  }
+
+  private func saveGroupShareImage(dataUrl: String, suggestedName: String) throws -> [String: Any] {
+    let trimmed = dataUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.lowercased().hasPrefix("data:image/png;base64,"),
+          let comma = trimmed.firstIndex(of: ",") else {
+      throw AppError("Only PNG images can be saved")
+    }
+    let b64 = String(trimmed[trimmed.index(after: comma)...])
+    let pngMagic: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    guard b64.count <= 34_000_000,
+          let pngData = Data(base64Encoded: b64),
+          pngData.count >= 8,
+          pngData.starts(with: pngMagic) else {
+      throw AppError("Image data is invalid, not a PNG, or too large")
+    }
+    let cleanBase = String(
+      suggestedName
+        .replacingOccurrences(of: #"[^a-zA-Z0-9_\-\u4e00-\u9fa5\.]+"#, with: "-", options: .regularExpression)
+        .replacingOccurrences(of: #"\.{2,}"#, with: ".", options: .regularExpression)
+        .trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
+        .prefix(80)
+    )
+    let fileName = cleanBase.isEmpty ? "muse-group-share.png" : (cleanBase.lowercased().hasSuffix(".png") ? cleanBase : "\(cleanBase).png")
+    let panel = NSSavePanel()
+    panel.allowedContentTypes = [.png]
+    panel.nameFieldStringValue = fileName
+    panel.canCreateDirectories = true
+    if panel.runModal() == .OK, let url = panel.url {
+      try pngData.write(to: url, options: .atomic)
+      notice = "Share image saved to \(url.lastPathComponent)"
+      emitSnapshot()
+      return ["savedPath": url.path]
+    }
+    return ["canceled": true]
+  }
+
+  private func validateGroupAttachments(_ raw: [GroupChatAttachment]?) -> [GroupChatAttachment] {
+    guard let raw, !raw.isEmpty else { return [] }
+    var out: [GroupChatAttachment] = []
+    for item in raw.prefix(4) {
+      guard isValidGroupImageDataUrl(item.dataUrl) else { continue }
+      let mime = item.mimeType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let safeMime = ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"].contains(mime) ? mime : "image/png"
+      let safeName = String(item.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+      out.append(GroupChatAttachment(
+        id: item.id.isEmpty ? UUID().uuidString.lowercased() : String(item.id.prefix(64)),
+        name: safeName.isEmpty ? "image-\(out.count + 1).png" : safeName,
+        mimeType: safeMime,
+        dataUrl: item.dataUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+        sizeBytes: item.sizeBytes
+      ))
+    }
+    return out
+  }
+
+  private func effectiveGroupPrompt(content: String, quote: GroupQuoteRef?, hasAttachments: Bool) -> String {
+    let base = content.trimmingCharacters(in: .whitespacesAndNewlines)
+    let text = base.isEmpty && hasAttachments ? "Please look at the attached image(s) and analyze them." : base
+    guard let quote else { return text }
+    let who = quote.senderName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let snip = String(quote.snippet.trimmingCharacters(in: .whitespacesAndNewlines).prefix(320))
+    guard !snip.isEmpty else { return text }
+    return "[Quoting \(who.isEmpty ? "an earlier message" : who)]\n\(snip)\n\n\(text)"
+  }
+
+  private func sendGroupMessage(
+    groupId: String,
+    content: String,
+    targetMembers: [MemberKey]?,
+    autoChannels: [String]?,
+    attachments rawAttachments: [GroupChatAttachment]? = nil,
+    quote rawQuote: GroupQuoteRef? = nil,
+    discussionRounds rawRounds: Int = 1
+  ) async throws -> ManagerSnapshot {
     guard let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }) else { throw AppError("Group chat not found") }
-    guard !content.isEmpty else { throw AppError("Message content cannot be empty") }
+    let attachments = validateGroupAttachments(rawAttachments)
+    guard !content.isEmpty || !attachments.isEmpty else { throw AppError("Message content cannot be empty") }
     let g = store.groupChats[gIdx]
     let eligible = eligibleMembers(for: g)
     guard !eligible.isEmpty else { throw AppError("No online members available in this group chat") }
+    let totalRounds = g.workflowMode == "a2a_relay" ? 1 : max(1, min(5, rawRounds))
+    let cleanQuote: GroupQuoteRef? = rawQuote.flatMap { q in
+      let snip = String(q.snippet.trimmingCharacters(in: .whitespacesAndNewlines).prefix(320))
+      guard !snip.isEmpty else { return nil }
+      return GroupQuoteRef(
+        messageId: String(q.messageId.prefix(64)),
+        senderName: String(q.senderName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48)),
+        snippet: snip
+      )
+    }
 
     let parsed = parseAtMentions(content, eligible: eligible)
     var dispatchList: [(member: EligibleMember, autoChannel: String?)] = []
@@ -3928,17 +4261,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     store.groupChats[gIdx].messages.append(GroupChatMessage(
       id: UUID().uuidString.lowercased(), role: "user", sender: nil, senderName: "Me",
       content: content, createdAtMs: ts, status: "done", targets: dispatchList.map(\.member.key),
-      error: nil, stageLabel: nil, hopDepth: 0, autoRoutedChannel: nil
+      error: nil, stageLabel: totalRounds >= 2 ? "Discussion (\(totalRounds) rounds)" : nil, hopDepth: 0, autoRoutedChannel: nil,
+      attachments: attachments.isEmpty ? nil : attachments, quote: cleanQuote
     ))
 
     var jobs: [(member: EligibleMember, msgId: String, autoCh: String?)] = []
     let total = dispatchList.count
     for (idx, item) in dispatchList.enumerated() {
       var stage: String? = nil
-      if g.workflowMode == "review" && total >= 2 {
+      if g.workflowMode == "commander" && total >= 2 {
+        stage = idx == 0 ? "Commander dispatch" : "Expert execution"
+      } else if g.workflowMode == "review" && total >= 2 {
         if idx == 0 { stage = "Initial draft" }
         else if idx == total - 1 && total >= 3 { stage = "Final synthesis" }
         else { stage = "Cross review" }
+      } else if totalRounds >= 2 {
+        stage = "Discussion 1/\(totalRounds)"
       }
       let mid = UUID().uuidString.lowercased()
       store.groupChats[gIdx].messages.append(GroupChatMessage(
@@ -3949,9 +4287,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       jobs.append((item.member, mid, item.autoChannel))
     }
     let snap = persistAndEmit()
+    let runGen = groupRunGen[groupId] ?? 0
+    let promptText = effectiveGroupPrompt(content: content, quote: cleanQuote, hasAttachments: !attachments.isEmpty)
 
-    if g.workflowMode == "review" && jobs.count >= 2 {
-      Task { @MainActor in await runReviewPipeline(groupId: groupId, rawContent: content, jobs: jobs) }
+    if g.workflowMode == "commander" && jobs.count >= 2 {
+      trackGroupTask(groupId: groupId) { [weak self] in
+        guard let self else { return }
+        let round1Replies = await self.runCommanderPipeline(groupId: groupId, rawContent: promptText, jobs: jobs, attachments: attachments, expectedGen: runGen)
+        if totalRounds >= 2 && !round1Replies.isEmpty && !self.isGroupRunCancelled(groupId, expectedGen: runGen) {
+          await self.runExtraDiscussionRounds(groupId: groupId, rawContent: promptText, participants: jobs.map { ($0.member, $0.autoCh) }, initialReplies: round1Replies, totalRounds: totalRounds, expectedGen: runGen)
+        }
+      }
+    } else if g.workflowMode == "review" && jobs.count >= 2 {
+      trackGroupTask(groupId: groupId) { [weak self] in
+        guard let self else { return }
+        let round1Replies = await self.runReviewPipeline(groupId: groupId, rawContent: promptText, jobs: jobs, attachments: attachments, expectedGen: runGen)
+        if totalRounds >= 2 && !round1Replies.isEmpty && !self.isGroupRunCancelled(groupId, expectedGen: runGen) {
+          await self.runExtraDiscussionRounds(groupId: groupId, rawContent: promptText, participants: jobs.map { ($0.member, $0.autoCh) }, initialReplies: round1Replies, totalRounds: totalRounds, expectedGen: runGen)
+        }
+      }
     } else if g.workflowMode == "a2a_relay" {
       let visited = jobs.map(\.member.key)
       for job in jobs where job.member.key.kind == "muse" {
@@ -3959,9 +4313,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       layoutWebViews()
       for job in jobs {
-        Task { @MainActor in
-          defer { if job.member.key.kind == "muse" { releaseGroupMember(job.member.key.keyId) } }
-          await runA2aChain(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: content, hopDepth: 0, visited: visited, autoCh: job.autoCh)
+        trackGroupTask(groupId: groupId) { [weak self] in
+          guard let self else { return }
+          defer { if job.member.key.kind == "muse" { self.releaseGroupMember(job.member.key.keyId) } }
+          await self.runA2aChain(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: promptText, hopDepth: 0, visited: visited, autoCh: job.autoCh, attachments: attachments, expectedGen: runGen)
         }
       }
     } else {
@@ -3970,10 +4325,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         retainGroupMember(job.member.key.keyId)
       }
       layoutWebViews()
-      for job in jobs {
-        Task { @MainActor in
-          defer { if job.member.key.kind == "muse" { releaseGroupMember(job.member.key.keyId) } }
-          _ = await runMemberTurnWithFailover(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: content, stageInstr: nil, hopDepth: 0, autoCh: job.autoCh)
+      trackGroupTask(groupId: groupId) { [weak self] in
+        guard let self else { return }
+        defer {
+          for job in jobs where job.member.key.kind == "muse" {
+            self.releaseGroupMember(job.member.key.keyId)
+          }
+        }
+        var round1Replies: [(String, String)] = []
+        await withTaskGroup(of: (String, String)?.self) { tg in
+          for job in jobs {
+            tg.addTask { @MainActor in
+              if let res = await self.runMemberTurnWithFailover(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: promptText, stageInstr: nil, hopDepth: 0, autoCh: job.autoCh, attachments: attachments, expectedGen: runGen) {
+                return (res.member.alias, res.reply)
+              }
+              return nil
+            }
+          }
+          for await item in tg {
+            if let item { round1Replies.append(item) }
+          }
+        }
+        if totalRounds >= 2 && !round1Replies.isEmpty && !self.isGroupRunCancelled(groupId, expectedGen: runGen) {
+          await self.runExtraDiscussionRounds(groupId: groupId, rawContent: promptText, participants: jobs.map { ($0.member, $0.autoCh) }, initialReplies: round1Replies, totalRounds: totalRounds, expectedGen: runGen)
         }
       }
     }
@@ -3984,16 +4358,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     guard let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }),
           let mIdx = store.groupChats[gIdx].messages.firstIndex(where: { $0.id == messageId && $0.role == "assistant" }),
           let sender = store.groupChats[gIdx].messages[mIdx].sender else { throw AppError("No retryable message found") }
-    let userContent = store.groupChats[gIdx].messages[..<mIdx].last(where: { $0.role == "user" })?.content ?? ""
-    guard !userContent.isEmpty else { throw AppError("Missing original question") }
+    let origUser = store.groupChats[gIdx].messages[..<mIdx].last(where: { $0.role == "user" })
+    let userContent = origUser?.content ?? ""
+    let attachments = origUser?.attachments ?? []
+    guard !userContent.isEmpty || !attachments.isEmpty else { throw AppError("Missing original question") }
+    let promptText = effectiveGroupPrompt(content: userContent, quote: origUser?.quote, hasAttachments: !attachments.isEmpty)
     let alias = store.groupChats[gIdx].messages[mIdx].senderName
     let autoCh = store.groupChats[gIdx].messages[mIdx].autoRoutedChannel
     store.groupChats[gIdx].messages[mIdx].status = "queued"
     store.groupChats[gIdx].messages[mIdx].content = ""
     store.groupChats[gIdx].messages[mIdx].error = nil
     let snap = persistAndEmit()
-    Task { @MainActor in
-      _ = await runMemberTurnWithFailover(groupId: groupId, member: EligibleMember(key: sender, alias: alias), msgId: messageId, rawContent: userContent, stageInstr: nil, hopDepth: 0, autoCh: autoCh)
+    let runGen = groupRunGen[groupId] ?? 0
+    trackGroupTask(groupId: groupId) { [weak self] in
+      guard let self else { return }
+      _ = await self.runMemberTurnWithFailover(groupId: groupId, member: EligibleMember(key: sender, alias: alias), msgId: messageId, rawContent: promptText, stageInstr: nil, hopDepth: 0, autoCh: autoCh, attachments: attachments, expectedGen: runGen)
     }
     return snap
   }
@@ -4009,64 +4388,224 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     if persist { persistAndEmit() } else { emitSnapshot() }
   }
 
-  private func runReviewPipeline(groupId: String, rawContent: String, jobs: [(member: EligibleMember, msgId: String, autoCh: String?)]) async {
+  private func runCommanderPipeline(
+    groupId: String,
+    rawContent: String,
+    jobs: [(member: EligibleMember, msgId: String, autoCh: String?)],
+    attachments: [GroupChatAttachment],
+    expectedGen: Int
+  ) async -> [(String, String)] {
+    let commanderJob = jobs[0]
+    let workerJobs = Array(jobs.dropFirst())
+    let rolesMap: [String: String] = {
+      guard let g = store.groupChats.first(where: { $0.id == groupId }) else { return [:] }
+      return Dictionary(
+        g.memberRoles.map { ($0.member.keyId, $0.role.trimmingCharacters(in: .whitespacesAndNewlines)) },
+        uniquingKeysWith: { _, new in new }
+      )
+    }()
+    let peers = workerJobs.map { (alias: $0.member.alias, role: rolesMap[$0.member.key.keyId] ?? "") }
+
+    guard let planRes = await runMemberTurnWithFailover(
+      groupId: groupId,
+      member: commanderJob.member,
+      msgId: commanderJob.msgId,
+      rawContent: rawContent,
+      stageInstr: buildCommanderStageInstruction(stage: "dispatch", commanderAlias: commanderJob.member.alias, peers: peers),
+      hopDepth: 0,
+      autoCh: commanderJob.autoCh,
+      attachments: attachments,
+      expectedGen: expectedGen
+    ) else {
+      if !isGroupRunCancelled(groupId, expectedGen: expectedGen) {
+        for rest in workerJobs { updateMsg(groupId: groupId, msgId: rest.msgId, status: "error", error: .some("Commander dispatch failed; expert tasks skipped"), persist: true) }
+      }
+      return []
+    }
+    guard !isGroupRunCancelled(groupId, expectedGen: expectedGen) else { return [(planRes.member.alias, planRes.reply)] }
+
+    for wj in workerJobs where wj.member.key.kind == "muse" {
+      retainGroupMember(wj.member.key.keyId)
+    }
+    layoutWebViews()
+    var workerResults: [(String, String)] = []
+    await withTaskGroup(of: (String, String)?.self) { tg in
+      for wj in workerJobs {
+        let wRole = rolesMap[wj.member.key.keyId] ?? ""
+        let execInstr = buildCommanderStageInstruction(
+          stage: "execute",
+          commanderAlias: planRes.member.alias,
+          peers: peers,
+          planText: planRes.reply,
+          workerAlias: wj.member.alias,
+          workerRole: wRole
+        )
+        tg.addTask { @MainActor in
+          if let res = await self.runMemberTurnWithFailover(groupId: groupId, member: wj.member, msgId: wj.msgId, rawContent: rawContent, stageInstr: execInstr, hopDepth: 0, autoCh: wj.autoCh, attachments: attachments, expectedGen: expectedGen) {
+            return (res.member.alias, res.reply)
+          }
+          return nil
+        }
+      }
+      for await item in tg {
+        if let item { workerResults.append(item) }
+      }
+    }
+    for wj in workerJobs where wj.member.key.kind == "muse" {
+      releaseGroupMember(wj.member.key.keyId)
+    }
+
+    var allReplies = [(planRes.member.alias, planRes.reply)] + workerResults
+    guard !workerResults.isEmpty, !isGroupRunCancelled(groupId, expectedGen: expectedGen),
+          let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }) else {
+      return allReplies
+    }
+
+    let synthMsgId = UUID().uuidString.lowercased()
+    store.groupChats[gIdx].messages.append(GroupChatMessage(
+      id: synthMsgId, role: "assistant", sender: planRes.member.key, senderName: planRes.member.alias,
+      content: "", createdAtMs: nowMs(), status: "queued", targets: [], error: nil,
+      stageLabel: "Commander synthesis", hopDepth: 0, autoRoutedChannel: commanderJob.autoCh
+    ))
+    persistAndEmit()
+    let synthInstr = buildCommanderStageInstruction(
+      stage: "synthesize",
+      commanderAlias: planRes.member.alias,
+      peers: peers,
+      planText: planRes.reply,
+      workerResults: workerResults
+    )
+    if let synthRes = await runMemberTurnWithFailover(groupId: groupId, member: planRes.member, msgId: synthMsgId, rawContent: rawContent, stageInstr: synthInstr, hopDepth: 0, autoCh: commanderJob.autoCh, attachments: [], expectedGen: expectedGen) {
+      allReplies.append((synthRes.member.alias, synthRes.reply))
+    }
+    return allReplies
+  }
+
+  private func runExtraDiscussionRounds(
+    groupId: String,
+    rawContent: String,
+    participants: [(member: EligibleMember, autoCh: String?)],
+    initialReplies: [(String, String)],
+    totalRounds: Int,
+    expectedGen: Int
+  ) async {
+    var prevReplies = initialReplies
+    guard totalRounds >= 2, !participants.isEmpty else { return }
+    for roundIdx in 2...totalRounds {
+      guard !isGroupRunCancelled(groupId, expectedGen: expectedGen), !prevReplies.isEmpty else { break }
+      guard let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }) else { break }
+      var roundJobs: [(member: EligibleMember, msgId: String, autoCh: String?)] = []
+      let baseTs = nowMs()
+      for (i, p) in participants.enumerated() {
+        let mid = UUID().uuidString.lowercased()
+        store.groupChats[gIdx].messages.append(GroupChatMessage(
+          id: mid, role: "assistant", sender: p.member.key, senderName: p.member.alias,
+          content: "", createdAtMs: baseTs + Int64(i), status: "queued", targets: [], error: nil,
+          stageLabel: "Discussion \(roundIdx)/\(totalRounds)", hopDepth: 0, autoRoutedChannel: p.autoCh
+        ))
+        roundJobs.append((p.member, mid, p.autoCh))
+      }
+      persistAndEmit()
+
+      for job in roundJobs where job.member.key.kind == "muse" {
+        retainGroupMember(job.member.key.keyId)
+      }
+      layoutWebViews()
+      var nextReplies: [(String, String)] = []
+      await withTaskGroup(of: (String, String)?.self) { tg in
+        for job in roundJobs {
+          let instr = buildDiscussionRoundInstruction(roundIndex: roundIdx, totalRounds: totalRounds, memberAlias: job.member.alias, prevRoundReplies: prevReplies)
+          tg.addTask { @MainActor in
+            if let res = await self.runMemberTurnWithFailover(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: rawContent, stageInstr: instr, hopDepth: 0, autoCh: job.autoCh, attachments: [], expectedGen: expectedGen) {
+              return (res.member.alias, res.reply)
+            }
+            return nil
+          }
+        }
+        for await item in tg {
+          if let item { nextReplies.append(item) }
+        }
+      }
+      for job in roundJobs where job.member.key.kind == "muse" {
+        releaseGroupMember(job.member.key.keyId)
+      }
+      prevReplies = nextReplies
+    }
+  }
+
+  private func runReviewPipeline(groupId: String, rawContent: String, jobs: [(member: EligibleMember, msgId: String, autoCh: String?)], attachments: [GroupChatAttachment], expectedGen: Int) async -> [(String, String)] {
     let draftJob = jobs[0]
     guard let draftRes = await runMemberTurnWithFailover(
       groupId: groupId, member: draftJob.member, msgId: draftJob.msgId, rawContent: rawContent,
       stageInstr: buildReviewStageInstruction(stage: "draft", draftText: "", draftAuthor: draftJob.member.alias),
-      hopDepth: 0, autoCh: draftJob.autoCh
+      hopDepth: 0, autoCh: draftJob.autoCh, attachments: attachments, expectedGen: expectedGen
     ) else {
-      for rest in jobs.dropFirst() { updateMsg(groupId: groupId, msgId: rest.msgId, status: "error", error: .some("Draft failed, review skipped"), persist: true) }
-      return
+      if !isGroupRunCancelled(groupId, expectedGen: expectedGen) {
+        for rest in jobs.dropFirst() { updateMsg(groupId: groupId, msgId: rest.msgId, status: "error", error: .some("Draft failed, review skipped"), persist: true) }
+      }
+      return []
     }
+    var collected = [(draftRes.member.alias, draftRes.reply)]
+    guard !isGroupRunCancelled(groupId, expectedGen: expectedGen) else { return collected }
     let hasSynth = jobs.count >= 3
     let critiqueJobs = hasSynth ? Array(jobs[1..<(jobs.count - 1)]) : Array(jobs[1...])
     let critInstr = buildReviewStageInstruction(stage: "critique", draftText: draftRes.reply, draftAuthor: draftRes.member.alias)
     var critiques: [(String, String)] = []
     for cj in critiqueJobs {
-      if let res = await runMemberTurnWithFailover(groupId: groupId, member: cj.member, msgId: cj.msgId, rawContent: rawContent, stageInstr: critInstr, hopDepth: 0, autoCh: cj.autoCh) {
+      if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return collected }
+      if let res = await runMemberTurnWithFailover(groupId: groupId, member: cj.member, msgId: cj.msgId, rawContent: rawContent, stageInstr: critInstr, hopDepth: 0, autoCh: cj.autoCh, attachments: attachments, expectedGen: expectedGen) {
         critiques.append((res.member.alias, res.reply))
+        collected.append((res.member.alias, res.reply))
       }
     }
-    if hasSynth, let synthJob = jobs.last {
+    if hasSynth, !isGroupRunCancelled(groupId, expectedGen: expectedGen), let synthJob = jobs.last {
       let synthInstr = buildReviewStageInstruction(stage: "synthesis", draftText: draftRes.reply, draftAuthor: draftRes.member.alias, critiques: critiques)
-      _ = await runMemberTurnWithFailover(groupId: groupId, member: synthJob.member, msgId: synthJob.msgId, rawContent: rawContent, stageInstr: synthInstr, hopDepth: 0, autoCh: synthJob.autoCh)
+      if let synthRes = await runMemberTurnWithFailover(groupId: groupId, member: synthJob.member, msgId: synthJob.msgId, rawContent: rawContent, stageInstr: synthInstr, hopDepth: 0, autoCh: synthJob.autoCh, attachments: [], expectedGen: expectedGen) {
+        collected.append((synthRes.member.alias, synthRes.reply))
+      }
     }
+    return collected
   }
 
-  private func runA2aChain(groupId: String, member: EligibleMember, msgId: String, rawContent: String, hopDepth: Int, visited: [MemberKey], autoCh: String?) async {
-    guard let res = await runMemberTurnWithFailover(groupId: groupId, member: member, msgId: msgId, rawContent: rawContent, stageInstr: nil, hopDepth: hopDepth, autoCh: autoCh),
+  private func runA2aChain(groupId: String, member: EligibleMember, msgId: String, rawContent: String, hopDepth: Int, visited: [MemberKey], autoCh: String?, attachments: [GroupChatAttachment], expectedGen: Int) async {
+    guard !isGroupRunCancelled(groupId, expectedGen: expectedGen),
+          let res = await runMemberTurnWithFailover(groupId: groupId, member: member, msgId: msgId, rawContent: rawContent, stageInstr: nil, hopDepth: hopDepth, autoCh: autoCh, attachments: hopDepth == 0 ? attachments : [], expectedGen: expectedGen),
+          !isGroupRunCancelled(groupId, expectedGen: expectedGen),
           let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }),
           hopDepth < store.groupChats[gIdx].maxRelayHops else { return }
     let eligible = eligibleMembers(for: store.groupChats[gIdx])
     let parsed = parseAtMentions(res.reply, eligible: eligible)
     let nextKeys = parsed.keys.filter { !visited.contains($0) }.prefix(2)
     for nk in nextKeys {
+      guard !isGroupRunCancelled(groupId, expectedGen: expectedGen) else { return }
+      guard let curIdx = store.groupChats.firstIndex(where: { $0.id == groupId }) else { return }
       guard let nextM = eligible.first(where: { $0.key == nk }) else { continue }
       let nextMsgId = UUID().uuidString.lowercased()
-      store.groupChats[gIdx].messages.append(GroupChatMessage(
+      store.groupChats[curIdx].messages.append(GroupChatMessage(
         id: nextMsgId, role: "assistant", sender: nextM.key, senderName: nextM.alias,
         content: "", createdAtMs: nowMs(), status: "queued", targets: [], error: nil,
         stageLabel: "A2A Handoff #\(hopDepth + 1)", hopDepth: hopDepth + 1, autoRoutedChannel: nil
       ))
       persistAndEmit()
       let handoff = "Previous member \"\(res.member.alias)\" is handing off to you:\n---\n\(res.reply.prefix(3200))\n---\nOriginal question: \(rawContent)"
-      await runA2aChain(groupId: groupId, member: nextM, msgId: nextMsgId, rawContent: handoff, hopDepth: hopDepth + 1, visited: visited + [nk], autoCh: nil)
+      await runA2aChain(groupId: groupId, member: nextM, msgId: nextMsgId, rawContent: handoff, hopDepth: hopDepth + 1, visited: visited + [nk], autoCh: nil, attachments: [], expectedGen: expectedGen)
     }
   }
 
-  private func runMemberTurnWithFailover(groupId: String, member: EligibleMember, msgId: String, rawContent: String, stageInstr: String?, hopDepth: Int, autoCh: String?) async -> (member: EligibleMember, reply: String)? {
-    if let reply = await runSingleMemberTurn(groupId: groupId, member: member, msgId: msgId, rawContent: rawContent, stageInstr: stageInstr, hopDepth: hopDepth) {
+  private func runMemberTurnWithFailover(groupId: String, member: EligibleMember, msgId: String, rawContent: String, stageInstr: String?, hopDepth: Int, autoCh: String?, attachments: [GroupChatAttachment], expectedGen: Int) async -> (member: EligibleMember, reply: String)? {
+    if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+    if let reply = await runSingleMemberTurn(groupId: groupId, member: member, msgId: msgId, rawContent: rawContent, stageInstr: stageInstr, hopDepth: hopDepth, attachments: attachments, expectedGen: expectedGen) {
       stickyChannelAccount["\(groupId):\(member.key.kind)"] = member.key
       cooldownUntilMs.removeValue(forKey: member.key.keyId)
       return (member, reply)
     }
+    if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
     cooldownUntilMs[member.key.keyId] = nowMs() + AUTO_ROUTE_COOLDOWN_MS
     guard let ch = autoCh, let g = store.groupChats.first(where: { $0.id == groupId }) else { return nil }
     guard let nextM = try? pickAutoChannel(group: g, channel: ch, eligible: eligibleMembers(for: g), excluded: [member.key]) else { return nil }
     lastAssignedMs[nextM.key.keyId] = nowMs()
     updateMsg(groupId: groupId, msgId: msgId, status: "queued", content: "", error: .some(nil), sender: nextM.key, senderName: nextM.alias, persist: true)
-    if let reply2 = await runSingleMemberTurn(groupId: groupId, member: nextM, msgId: msgId, rawContent: rawContent, stageInstr: stageInstr, hopDepth: hopDepth) {
+    if let reply2 = await runSingleMemberTurn(groupId: groupId, member: nextM, msgId: msgId, rawContent: rawContent, stageInstr: stageInstr, hopDepth: hopDepth, attachments: attachments, expectedGen: expectedGen) {
       stickyChannelAccount["\(groupId):\(nextM.key.kind)"] = nextM.key
       return (nextM, reply2)
     }
@@ -4099,14 +4638,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     try? await Task.sleep(nanoseconds: 380_000_000)
     if connecting {
       for _ in 0..<7 {
+        if Task.isCancelled { return }
         try? await Task.sleep(nanoseconds: 450_000_000)
         if !(await evalWake()) { break }
       }
     }
   }
 
-  private func runSingleMemberTurn(groupId: String, member: EligibleMember, msgId: String, rawContent: String, stageInstr: String?, hopDepth: Int) async -> String? {
-    guard let g = store.groupChats.first(where: { $0.id == groupId }) else { return nil }
+  private func runSingleMemberTurn(groupId: String, member: EligibleMember, msgId: String, rawContent: String, stageInstr: String?, hopDepth: Int, attachments: [GroupChatAttachment], expectedGen: Int) async -> String? {
+    guard !isGroupRunCancelled(groupId, expectedGen: expectedGen),
+          let g = store.groupChats.first(where: { $0.id == groupId }) else { return nil }
     let busyKey = member.key.keyId
     retainGroupMember(busyKey)
     layoutWebViews()
@@ -4114,8 +4655,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     // Serialize turns targeting the exact same account so two prompts never collide in one tab
     while activeMemberTurns.contains(busyKey) {
+      if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
       try? await Task.sleep(nanoseconds: 250_000_000)
     }
+    if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
     activeMemberTurns.insert(busyKey)
     defer { activeMemberTurns.remove(busyKey) }
 
@@ -4135,14 +4678,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
         let reply: String
         if ext.kind == "openai_api" {
-          reply = try await executeOpenAiApiTurn(agent: ext, systemPrompt: prompts.systemPrompt, userPrompt: prompts.userPrompt) { [weak self] partial in
-            Task { @MainActor in self?.updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: partial) }
-          }
+          reply = try await executeOpenAiApiTurn(agent: ext, systemPrompt: prompts.systemPrompt, userPrompt: prompts.userPrompt, attachments: attachments, onProgress: { [weak self] partial in
+            Task { @MainActor in
+              guard let self, !self.isGroupRunCancelled(groupId, expectedGen: expectedGen) else { return }
+              self.updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: partial)
+            }
+          })
         } else {
           reply = try await executeLocalCliTurn(agent: ext, fullPrompt: prompts.combinedWebPrompt) { [weak self] partial in
-            Task { @MainActor in self?.updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: partial) }
+            Task { @MainActor in
+              guard let self, !self.isGroupRunCancelled(groupId, expectedGen: expectedGen) else { return }
+              self.updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: partial)
+            }
           }
         }
+        if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
         updateMsg(groupId: groupId, msgId: msgId, status: "done", content: reply, error: .some(nil), persist: true)
         return reply
       }
@@ -4157,100 +4707,366 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
       }
       for _ in 0..<60 where !entry.ready {
+        if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
         try? await Task.sleep(nanoseconds: 350_000_000)
       }
 
-      for retryRound in 0..<2 {
-        await wakeAndSettleGroupWebView(entry)
-        let host = entry.webView.url?.host ?? "muse.ai"
-        let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
-        let jobId = "job_\(UUID().uuidString.prefix(8))"
-        let sendJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt)
+      await wakeAndSettleGroupWebView(entry)
+      if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+      let host = entry.webView.url?.host ?? "muse.ai"
+      let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
 
-        var sendObj: [String: Any] = [:]
-        for attempt in 0..<20 {
-          if let sendRaw = (try? await entry.webView.evaluateJavaScript(sendJs)) as? String,
-             let parsed = try? JSONSerialization.jsonObject(with: Data(sendRaw.utf8)) as? [String: Any] {
-            sendObj = parsed
-            let ok = (parsed["ok"] as? Bool) == true
-            let st = (parsed["status"] as? String) ?? "error"
-            if ok || (st != "no_composer" && st != "retry_soon") || attempt == 19 {
+      func evalJsonObj(_ js: String) async -> [String: Any]? {
+        guard let raw = (try? await entry.webView.evaluateJavaScript(js)) as? String,
+              let parsed = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else { return nil }
+        return parsed
+      }
+
+      func saveThreadBinding(_ url: String) {
+        guard let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }) else { return }
+        if let bIdx = store.groupChats[gIdx].threadBindings.firstIndex(where: { $0.member == member.key }) {
+          if store.groupChats[gIdx].threadBindings[bIdx].threadUrl == url { return }
+          store.groupChats[gIdx].threadBindings[bIdx] = GroupThreadBinding(member: member.key, threadUrl: url, updatedAtMs: nowMs())
+        } else {
+          store.groupChats[gIdx].threadBindings.append(GroupThreadBinding(member: member.key, threadUrl: url, updatedAtMs: nowMs()))
+        }
+        _ = persistAndEmit()
+      }
+
+      var boundThreadUrl: String? = store.groupChats
+        .first(where: { $0.id == groupId })?
+        .threadBindings
+        .first(where: { $0.member == member.key })
+        .flatMap { GroupThreadHelper.normalizeGroupThreadUrl($0.threadUrl, patterns: adapter.threadUrlPatterns) }
+      var expectedNewThread = false
+      let probeJs = MuseScripts.buildGroupThreadProbeJs(adapter: adapter)
+
+      if let existingBound = boundThreadUrl {
+        let probe = (await evalJsonObj(probeJs)) ?? [:]
+        let wvUrlStr = entry.webView.url?.absoluteString ?? ""
+        let curUrl = GroupThreadHelper.captureThreadUrl(
+          wvUrl: wvUrlStr,
+          jsLocationHref: probe["url"] as? String,
+          anchored: false,
+          patterns: adapter.threadUrlPatterns
+        ) ?? wvUrlStr
+        if GroupThreadHelper.boundThreadUrlMismatch(currentUrl: curUrl, boundThreadUrl: existingBound) {
+          let retJs = MuseScripts.buildGroupReturnToThreadJs(boundThreadUrl: existingBound)
+          var arrived = false
+          for _ in 0..<2 {
+            if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+            _ = await evalJsonObj(retJs)
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            let p2 = (await evalJsonObj(probeJs)) ?? [:]
+            let u2 = GroupThreadHelper.captureThreadUrl(
+              wvUrl: entry.webView.url?.absoluteString ?? "",
+              jsLocationHref: p2["url"] as? String,
+              anchored: false,
+              patterns: adapter.threadUrlPatterns
+            ) ?? ""
+            if !GroupThreadHelper.boundThreadUrlMismatch(currentUrl: u2, boundThreadUrl: existingBound) {
+              arrived = true
               break
             }
           }
-          try? await Task.sleep(nanoseconds: 500_000_000)
+          if !arrived, let targetUrl = URL(string: existingBound) {
+            entry.ready = false
+            entry.webView.load(URLRequest(url: targetUrl))
+            for _ in 0..<35 where !entry.ready {
+              if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+              try? await Task.sleep(nanoseconds: 350_000_000)
+            }
+          }
         }
+      } else if GroupThreadHelper.isMuseHost(host) {
+        let probe = (await evalJsonObj(probeJs)) ?? [:]
+        if let adopted = GroupThreadHelper.canAdoptCurrentEmptyThread(probe: probe, patterns: adapter.threadUrlPatterns) {
+          boundThreadUrl = adopted
+          saveThreadBinding(adopted)
+        } else {
+          let beforeFormal = GroupThreadHelper.probeThreadUrl(probe: probe, patterns: adapter.threadUrlPatterns)
+          let newClickJs = MuseScripts.buildGroupNewThreadClickJs(adapter: adapter)
+          var clickRes = (await evalJsonObj(newClickJs)) ?? [:]
+          if (clickRes["clicked"] as? Bool) != true {
+            _ = await evalJsonObj(MuseScripts.relayOpenSideChatsJs)
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            clickRes = (await evalJsonObj(newClickJs)) ?? [:]
+          }
+          if (clickRes["clicked"] as? Bool) == true {
+            expectedNewThread = true
+            for _ in 0..<8 {
+              if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+              try? await Task.sleep(nanoseconds: 350_000_000)
+              let p2 = (await evalJsonObj(probeJs)) ?? [:]
+              let afterFormal = GroupThreadHelper.probeThreadUrl(probe: p2, patterns: adapter.threadUrlPatterns)
+              let hasComp = (p2["hasComposer"] as? Bool) ?? false
+              if let newU = afterFormal, newU != beforeFormal {
+                boundThreadUrl = newU
+                saveThreadBinding(newU)
+                break
+              }
+              let curPath = (p2["pathname"] as? String) ?? ""
+              if hasComp && curPath.contains("/new") {
+                break
+              }
+            }
+          }
+        }
+      }
 
-        guard (sendObj["ok"] as? Bool) == true else {
-          let st = (sendObj["status"] as? String) ?? "error"
-          let finalStatus = (st == "needs_auth" || st == "logged_out") ? "needs_auth" : "error"
-          updateMsg(groupId: groupId, msgId: msgId, status: finalStatus, error: .some((sendObj["error"] as? String) ?? "Send failed"), persist: true)
+      if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+      let jobId = "job_\(UUID().uuidString.prefix(8))"
+      let sendJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments)
+
+      var sendObj: [String: Any] = [:]
+      for attempt in 0..<20 {
+        if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+        if let parsed = await evalJsonObj(sendJs) {
+          sendObj = parsed
+          let ok = (parsed["ok"] as? Bool) == true
+          let st = (parsed["status"] as? String) ?? "error"
+          if ok || (st != "no_composer" && st != "retry_soon") || attempt == 19 {
+            break
+          }
+        }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+      }
+
+      if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+      guard (sendObj["ok"] as? Bool) == true else {
+        let st = (sendObj["status"] as? String) ?? "error"
+        let finalStatus = (st == "needs_auth" || st == "logged_out") ? "needs_auth" : "error"
+        updateMsg(groupId: groupId, msgId: msgId, status: finalStatus, error: .some((sendObj["error"] as? String) ?? "Send failed"), persist: true)
+        return nil
+      }
+
+      groupContextSynced[syncKey] = fp
+      updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: "", error: .some(nil))
+
+      var lastRealText = ""
+      var lastDisplayed = ""
+      var boundLockedOrSampled = false
+      var mismatchSinceMs: Int64? = nil
+      var returnAttempts = 0
+      var navigateRecoveryDone = false
+      var sendRetries = 0
+      var sendingStallReconcileDone = false
+
+      for _ in 0..<700 {
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        if isGroupRunCancelled(groupId, expectedGen: expectedGen) {
+          if !lastRealText.isEmpty && true {
+            updateMsg(groupId: groupId, msgId: msgId, status: "stopped", content: lastRealText, error: .some(nil), persist: true)
+          }
           return nil
         }
+        let pollJs = MuseScripts.buildGroupPollJs(
+          adapter: adapter,
+          jobId: jobId,
+          memberAlias: member.alias,
+          boundThreadUrl: boundThreadUrl,
+          expectedNewThread: expectedNewThread
+        )
+        guard let pObj = await evalJsonObj(pollJs) else { continue }
+        if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+        let state = (pObj["state"] as? String) ?? "streaming"
+        let isTransient = (pObj["transient"] as? Bool) ?? false
+        let txt = ((pObj["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let diag = pObj["diag"] as? [String: Any]
+        let jsLocationHref = diag?["locationHref"] as? String
+        let jsThreadIdRaw = diag?["jsThreadId"] as? String
+        let jsThreadId = (jsThreadIdRaw?.isEmpty == false) ? jsThreadIdRaw : nil
+        let anchorConfirmed = (diag?["anchorConfirmed"] as? Bool) ?? false
+        let anchorEvidence = diag?["anchorEvidence"] as? String
+        let jsUrlMismatch = (diag?["jsUrlMismatch"] as? Bool) ?? false
+        let jsUrlMatch = (diag?["urlMatch"] as? Bool) == true
+        let deliveryEv = (diag?["deliveryEvidence"] as? String) ?? ""
+        let strongDelivery = deliveryEv == "user_turn_formal_thread" || deliveryEv == "strong_placeholder"
+        let statusSending = (diag?["statusTextKind"] as? String) == "sending"
+        let sendingStatusMs = (diag?["sendingStatusMs"] as? Int) ?? 0
+        let candidateLength = (diag?["candidateLength"] as? Int) ?? 0
+        let assistantTurnPresent = (diag?["assistantTurnPresent"] as? Bool) ?? false
+        let stillUnsent = diag?["stillUnsent"] as? Bool
+        let composerHasPrompt = diag?["composerHasPrompt"] as? Bool
+        let newThreadCreated = (diag?["newThreadCreated"] as? Bool) ?? false
+        let signals = (diag?["signals"] as? [String]) ?? []
+        let strongGenerating = signals.contains("stop_selector") || signals.contains("stop_label") || signals.contains("composer_stop_icon")
+        let networkActive = signals.contains("network")
 
-        groupContextSynced[syncKey] = fp
-        updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: "", error: .some(nil))
+        let wvUrlStr = entry.webView.url?.absoluteString ?? ""
+        let boundId = boundThreadUrl.flatMap { GroupThreadHelper.threadIdFromUrl($0) }
+        let staleRecovery = GroupThreadHelper.staleBoundRecovery(
+          expectedNewThread: expectedNewThread,
+          boundThreadId: boundId,
+          currentThreadId: jsThreadId,
+          anchorConfirmed: anchorConfirmed,
+          anchorEvidence: anchorEvidence,
+          boundLockedOrSampled: boundLockedOrSampled
+        )
 
-        let pollJs = MuseScripts.buildGroupPollJs(adapter: adapter, jobId: jobId, memberAlias: member.alias)
-        var lastRealText = ""
-        var lastDisplayed = ""
-        var triggerReloadRetry = false
+        if boundThreadUrl == nil || staleRecovery {
+          if let captured = GroupThreadHelper.captureThreadUrl(
+            wvUrl: wvUrlStr,
+            jsLocationHref: jsLocationHref,
+            anchored: anchorConfirmed || staleRecovery,
+            patterns: adapter.threadUrlPatterns
+          ), captured != boundThreadUrl {
+            boundThreadUrl = captured
+            saveThreadBinding(captured)
+          }
+        }
 
-        for _ in 0..<400 {
-          try? await Task.sleep(nanoseconds: 450_000_000)
-          guard let pollRaw = (try? await entry.webView.evaluateJavaScript(pollJs)) as? String,
-                let pObj = try? JSONSerialization.jsonObject(with: Data(pollRaw.utf8)) as? [String: Any] else { continue }
-          let state = (pObj["state"] as? String) ?? "streaming"
-          let isTransient = (pObj["transient"] as? Bool) ?? false
-          let txt = ((pObj["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let boundIdNow = boundThreadUrl.flatMap { GroupThreadHelper.threadIdFromUrl($0) }
+        let managerMismatch = GroupThreadHelper.boundThreadUrlMismatch(currentUrl: wvUrlStr, boundThreadUrl: boundThreadUrl)
+        let managerMatch = boundThreadUrl != nil && !managerMismatch
+        let diffFormal = boundIdNow != nil && jsThreadId != nil && boundIdNow != jsThreadId
+        let anchorTrusted = anchorConfirmed && !diffFormal
+        if anchorTrusted && boundIdNow != nil {
+          boundLockedOrSampled = true
+        }
 
-          if state == "stalled_retry" {
-            if retryRound == 0 {
-              triggerReloadRetry = true
-              break
+        let mismatchBlocked = GroupThreadHelper.urlMismatchBlocked(
+          managerUrlMismatch: managerMismatch,
+          managerUrlMatch: managerMatch,
+          jsUrlMismatch: jsUrlMismatch,
+          jsUrlMatch: jsUrlMatch,
+          anchorTrusted: anchorTrusted,
+          boundThreadId: boundIdNow,
+          currentThreadId: jsThreadId,
+          staleBoundRecovery: staleRecovery
+        )
+
+        if mismatchBlocked && state != "done" {
+          let nowTs = nowMs()
+          if mismatchSinceMs == nil { mismatchSinceMs = nowTs }
+          let mismatchMs = Int(max(0, nowTs - (mismatchSinceMs ?? nowTs)))
+          if GroupThreadHelper.mismatchPreservedDone(mismatchMs: mismatchMs, candidateLen: lastRealText.count) {
+            usageTracker.recordMuseTurn(accountId: member.key.id, alias: member.alias, inputText: prompts.combinedWebPrompt, outputText: lastRealText)
+            updateMsg(groupId: groupId, msgId: msgId, status: "done", content: lastRealText, error: .some(nil), persist: true)
+            return lastRealText
+          }
+          let action = GroupThreadHelper.mismatchAction(
+            isForeground: entry.isForeground,
+            mismatchMs: mismatchMs,
+            returnAttempts: returnAttempts,
+            navigateRecoveryDone: navigateRecoveryDone,
+            hasCandidate: !lastRealText.isEmpty
+          )
+          if action == "return", let bu = boundThreadUrl {
+            returnAttempts += 1
+            _ = await evalJsonObj(MuseScripts.buildGroupReturnToThreadJs(boundThreadUrl: bu))
+          } else if action == "navigate_recover", let bu = boundThreadUrl, let targetUrl = URL(string: bu) {
+            navigateRecoveryDone = true
+            entry.ready = false
+            entry.webView.load(URLRequest(url: targetUrl))
+            for _ in 0..<35 where !entry.ready {
+              if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+              try? await Task.sleep(nanoseconds: 350_000_000)
             }
-            updateMsg(groupId: groupId, msgId: msgId, status: "error", content: "", error: .some("Message stuck in sending for a long time. Check the network on that account's page and retry"), persist: true)
+            let recJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments, recoverOnly: true, recoverLastText: lastRealText)
+            _ = await evalJsonObj(recJs)
+          } else if action == "error_foreground" || action == "error_background" {
+            updateMsg(groupId: groupId, msgId: msgId, status: "error", content: lastRealText, error: .some("This member's page left its dedicated chat. Switch back to the original chat and retry."), persist: true)
             return nil
-          } else if state == "streaming" {
-            if !isTransient && !txt.isEmpty {
-              lastRealText = txt
-              if txt != lastDisplayed {
-                lastDisplayed = txt
-                updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: txt)
-              }
-            } else if isTransient && lastRealText.isEmpty && !txt.isEmpty && txt != lastDisplayed {
+          }
+          continue
+        } else {
+          mismatchSinceMs = nil
+        }
+
+        let stallAct = GroupThreadHelper.sendingStallAction(
+          strongDelivery: strongDelivery,
+          statusSending: statusSending,
+          sendingStatusMs: sendingStatusMs,
+          candidateLength: candidateLength,
+          assistantTurnPresent: assistantTurnPresent,
+          networkActive: networkActive,
+          reconcileDone: sendingStallReconcileDone
+        )
+        if state == "sending_stall_reconcile" || stallAct != "wait_generating" {
+          if stallAct == "reconcile_reload" {
+            sendingStallReconcileDone = true
+            updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: "Looks stuck in sending — reloading to confirm…")
+            entry.ready = false
+            if let bu = boundThreadUrl, let targetUrl = URL(string: bu) {
+              entry.webView.load(URLRequest(url: targetUrl))
+            } else {
+              entry.webView.reload()
+            }
+            for _ in 0..<35 where !entry.ready {
+              if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+              try? await Task.sleep(nanoseconds: 350_000_000)
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            let recJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments, recoverOnly: true, recoverLastText: lastRealText)
+            let recRes = (await evalJsonObj(recJs)) ?? [:]
+            if (recRes["status"] as? String) == "recover_anchor_not_found" {
+              _ = await evalJsonObj(sendJs)
+            }
+            continue
+          } else if stallAct == "error_sending_stall" {
+            updateMsg(groupId: groupId, msgId: msgId, status: "error", content: lastRealText, error: .some("Message stayed stuck in \"sending\" (sending_stall_confirmed). Check the network on that account's page and retry."), persist: true)
+            return nil
+          }
+        }
+
+        if state == "stalled_retry" {
+          let retryAct = GroupThreadHelper.stalledRetryAction(
+            strongDelivery: strongDelivery,
+            anchorConfirmed: anchorConfirmed,
+            strongGenerating: strongGenerating,
+            stillUnsent: stillUnsent,
+            composerHasPrompt: composerHasPrompt,
+            candidateLength: candidateLength,
+            sendRetries: sendRetries,
+            expectedNewThread: expectedNewThread,
+            newThreadCreated: newThreadCreated,
+            statusSending: statusSending
+          )
+          if retryAct == "retry_send" {
+            sendRetries += 1
+            _ = await evalJsonObj(sendJs)
+            continue
+          } else if retryAct == "error_still_unsent" {
+            updateMsg(groupId: groupId, msgId: msgId, status: "error", content: lastRealText, error: .some("Message could not trigger sending automatically. Check the input box or network on that account's page and retry."), persist: true)
+            return nil
+          }
+          continue
+        } else if state == "streaming" {
+          if !isTransient && !txt.isEmpty {
+            boundLockedOrSampled = true
+            lastRealText = txt
+            if txt != lastDisplayed {
               lastDisplayed = txt
               updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: txt)
             }
-          } else if state == "done" {
-            let finalReply = !txt.isEmpty ? txt : lastRealText
-            updateMsg(groupId: groupId, msgId: msgId, status: "done", content: finalReply, error: .some(nil), persist: true)
-            return finalReply
-          } else {
-            let finalSt = state == "needs_auth" ? "needs_auth" : "error"
-            updateMsg(groupId: groupId, msgId: msgId, status: finalSt, content: lastRealText, error: .some((pObj["error"] as? String) ?? "Reply error"), persist: true)
-            return nil
+          } else if isTransient && lastRealText.isEmpty && !txt.isEmpty && txt != lastDisplayed {
+            lastDisplayed = txt
+            updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: txt)
           }
+        } else if state == "done" {
+          let finalReply = !txt.isEmpty ? txt : lastRealText
+          usageTracker.recordMuseTurn(accountId: member.key.id, alias: member.alias, inputText: prompts.combinedWebPrompt, outputText: finalReply)
+          updateMsg(groupId: groupId, msgId: msgId, status: "done", content: finalReply, error: .some(nil), persist: true)
+          return finalReply
+        } else {
+          let finalSt = state == "needs_auth" ? "needs_auth" : "error"
+          updateMsg(groupId: groupId, msgId: msgId, status: finalSt, content: lastRealText, error: .some((pObj["error"] as? String) ?? "Reply error"), persist: true)
+          return nil
         }
-
-        if triggerReloadRetry {
-          entry.ready = false
-          entry.webView.reload()
-          for _ in 0..<40 where !entry.ready {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-          }
-          continue
-        }
-
-        if !lastRealText.isEmpty {
-          updateMsg(groupId: groupId, msgId: msgId, status: "done", content: lastRealText, error: .some(nil), persist: true)
-          return lastRealText
-        }
-        updateMsg(groupId: groupId, msgId: msgId, status: "error", content: "", error: .some("Timed out waiting for a reply"), persist: true)
-        return nil
       }
+
+      if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+      if !lastRealText.isEmpty {
+        updateMsg(groupId: groupId, msgId: msgId, status: "done", content: lastRealText, error: .some(nil), persist: true)
+        return lastRealText
+      }
+      updateMsg(groupId: groupId, msgId: msgId, status: "error", content: "", error: .some("Timed out waiting for a reply"), persist: true)
+      return nil
+    } catch is CancellationError {
       return nil
     } catch {
+      if isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
       updateMsg(groupId: groupId, msgId: msgId, status: "error", error: .some(error.localizedDescription), persist: true)
       return nil
     }
@@ -4270,6 +5086,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return BackupPayload(
       version: 1, exportedAtMs: nowMs(), accounts: strippedAccounts, accountCookies: ckMap,
       groupChats: store.groupChats, externalAgents: store.externalAgents,
+      quickPrompts: store.quickPrompts,
       skills: store.skills, plugins: store.plugins, siteAdapterOverrides: store.siteAdapterOverrides
     )
   }
@@ -4304,6 +5121,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
     for e in payload.externalAgents where !store.externalAgents.contains(where: { $0.id == e.id }) {
       store.externalAgents.append(e); s.mergedExternalAgents += 1
+    }
+    for qp in payload.quickPrompts ?? [] where !store.quickPrompts.contains(where: { $0.id == qp.id }) {
+      store.quickPrompts.append(qp)
     }
     for g in payload.groupChats where !store.groupChats.contains(where: { $0.id == g.id }) {
       store.groupChats.append(g); s.mergedGroups += 1

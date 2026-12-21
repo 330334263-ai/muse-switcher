@@ -1,4 +1,5 @@
 mod crypto_backup;
+mod group_thread;
 mod group_engine;
 mod manager;
 mod models;
@@ -6,6 +7,7 @@ mod muse_scripts;
 mod proxy_relay;
 mod relay;
 mod updater;
+mod usage;
 
 use manager::AppManager;
 use serde_json::Value;
@@ -129,12 +131,10 @@ pub fn run() {
         }
         tauri::WindowEvent::CloseRequested { api, .. } => {
           if !QUIT_REQUESTED.load(Ordering::SeqCst) {
-            let a = app_for_ev.clone();
-            let m = Arc::clone(&mgr_for_ev);
-            let minimize = tauri::async_runtime::block_on(async { m.minimize_to_tray_enabled().await });
+            let minimize = mgr_for_ev.minimize_to_tray_enabled_fast();
             if minimize {
               api.prevent_close();
-              if let Some(win) = a.get_window("main") {
+              if let Some(win) = app_for_ev.get_window("main") {
                 let _ = win.hide();
               }
             }

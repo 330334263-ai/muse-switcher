@@ -175,6 +175,68 @@ func buildReviewStageInstruction(stage: String, draftText: String, draftAuthor: 
   return "You are responsible for the \"Final draft\" stage. Here is the draft by \"\(draftAuthor)\" and the review feedback:\n--- Draft ---\n\(draftText.prefix(2500))\n--- Review feedback ---\n\(summary.prefix(4000))\n---\nPlease incorporate the reasonable suggestions and produce the final version."
 }
 
+func buildCommanderStageInstruction(
+  stage: String,
+  commanderAlias: String,
+  peers: [(alias: String, role: String)],
+  planText: String = "",
+  workerAlias: String = "",
+  workerRole: String = "",
+  workerResults: [(String, String)] = []
+) -> String {
+  if stage == "dispatch" {
+    let roster = peers.enumerated().map { idx, p in
+      let roleStr = p.role.isEmpty ? "" : " (role: \(p.role))"
+      return "\(idx + 1). @\(p.alias)\(roleStr)"
+    }.joined(separator: "\n")
+    return [
+      "You are the Commander (\(commanderAlias)) for this round. Break the task down and dispatch it to these expert members:",
+      roster,
+      "Produce a clear task breakdown and assignment plan: for each member (@name), state the sub-task goal, scope boundaries, and deliverables. Keep it concise and actionable.",
+    ].joined(separator: "\n")
+  }
+  if stage == "execute" {
+    let roleSuffix = workerRole.isEmpty ? "" : ", role: \(workerRole)"
+    return [
+      "You are executing the expert sub-task assigned by Commander \"\(commanderAlias)\" (you are \"\(workerAlias)\"\(roleSuffix)).",
+      "--- Commander assignment plan ---",
+      String(planText.prefix(3200)),
+      "---",
+      "Focus on your assigned sub-task and your area of expertise. Give solid, verifiable results or analysis; do not repeat other members' parts.",
+    ].joined(separator: "\n")
+  }
+  let resultsText = workerResults.map { "[\($0.0) deliverable]\n\($0.1.prefix(2000))" }.joined(separator: "\n\n")
+  return [
+    "You are the Commander (\(commanderAlias)); this is the synthesis and decision stage.",
+    "--- Your earlier assignment plan ---",
+    String(planText.prefix(1600)),
+    "--- Expert deliverables ---",
+    String(resultsText.prefix(4800)),
+    "---",
+    "Integrate all expert deliverables, resolve disagreements, fill the gaps, and produce the final actionable conclusion and action list.",
+  ].joined(separator: "\n")
+}
+
+func buildDiscussionRoundInstruction(
+  roundIndex: Int,
+  totalRounds: Int,
+  memberAlias: String,
+  prevRoundReplies: [(String, String)]
+) -> String {
+  let prevSummary = prevRoundReplies.map { "【\($0.0)】\n\($0.1.prefix(1500))" }.joined(separator: "\n\n")
+  let isFinal = roundIndex >= totalRounds
+  let tail = isFinal
+    ? "This is the final round: converge on the points of disagreement and give your revised final position and practical recommendations (no pleasantries)."
+    : "Respond directly to the other members: say what you agree or disagree with, add key missing points, and push the discussion toward an actionable conclusion."
+  return [
+    "Multi-round discussion, round \(roundIndex)/\(totalRounds) (you are \"\(memberAlias)\"). Here are the members' views from the previous round:",
+    "---",
+    String(prevSummary.prefix(4200)),
+    "---",
+    tail,
+  ].joined(separator: "\n")
+}
+
 func summarizeLatestRound(_ group: GroupChatRecord) -> String? {
   guard let lastUserIdx = group.messages.lastIndex(where: { $0.role == "user" }) else { return nil }
   let userMsg = group.messages[lastUserIdx]

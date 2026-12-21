@@ -200,16 +200,32 @@ class WebViewManager(
          * containment below already keeps them in-app if a login reaches
          * them mid-flow.
          */
+        /** Upstream b2dc852 OAuth/connector domains, exact-or-subdomain.
+         *  The old contains("google.com") matched google.com.evil.com;
+         *  that quirk is deliberately not kept on mobile. */
+        val OAUTH_DOMAINS = listOf(
+            "muse.ai", "meta.com", "meta.ai", "facebook.com", "fb.com", "instagram.com",
+            "google.com", "googleapis.com", "googleusercontent.com",
+            "apple.com", "icloud.com",
+            "microsoft.com", "microsoftonline.com", "live.com", "onedrive.com", "sharepoint.com",
+            "dropbox.com", "box.com", "notion.so", "notion.com",
+            "github.com", "gitlab.com", "slack.com", "atlassian.com",
+            "linear.app", "figma.com", "zoom.us", "discord.com",
+            "x.com", "twitter.com", "spotify.com", "airtable.com",
+            "calendly.com", "hubspot.com", "salesforce.com", "stripe.com"
+        )
+
         fun isInAppHost(host: String?): Boolean {
             val h = host?.lowercase(Locale.ROOT).orEmpty()
             if (h.isEmpty()) return false
-            return isMuseHost(h)
-                || h == "meta.com" || h.endsWith(".meta.com")
-                || h == "meta.ai" || h.endsWith(".meta.ai")
-                || h == "facebook.com" || h.endsWith(".facebook.com")
-                || h == "fb.com" || h.endsWith(".fb.com")
-                || h == "instagram.com" || h.endsWith(".instagram.com")
-                || h.contains("google.com") || h.contains("apple.com")
+            return OAUTH_DOMAINS.any { h == it || h.endsWith(".$it") }
+        }
+
+        fun isOAuthFlowUrl(url: Uri): Boolean {
+            val text = url.toString()
+            return Regex(
+                "(?i)(/oauth|/authorize|/auth/|/login|/signin|/connect|[?&](client_id|redirect_uri|response_type|oauth_token|scope)=)"
+            ).containsMatchIn(text)
         }
         /** Extensions that are files, not pages (same list as iOS). */
         val DOWNLOAD_EXTENSIONS = setOf(
@@ -1629,6 +1645,11 @@ class WebViewManager(
                 Log.d(NAV_TAG, "decision=in-app-armed host=$host")
                 return false
             }
+            if (isOAuthFlowUrl(url)) {
+                armAuthFlow(accountId)
+                Log.d(NAV_TAG, "decision=in-app-oauth-url host=$host")
+                return false
+            }
             if (isDownloadUrl(url)) {
                 // A file, not a page: let WebView load it so the
                 // DownloadListener fires and DownloadManager saves it,
@@ -1813,7 +1834,12 @@ class QuotaService(
     fun forget(ids: Set<String>) {
         if (ids.isEmpty()) return
         forgotten.addAll(ids)
-        ids.forEach { store.quota.remove(it); lastSuccessfulReadAt.remove(it) }
+        ids.forEach {
+            store.quota.remove(it); lastSuccessfulReadAt.remove(it)
+            store.scheduledByAccount.remove(it)
+        }
+        store.hourlyBuckets.removeAll { it.accountId in ids }
+        store.saveHourly()
         refreshing.removeAll(ids)
         store.saveQuota()
     }
@@ -1833,6 +1859,21 @@ class QuotaService(
             delay(720)
             if (!JsResult.asBoolean(webView.evalJs("Boolean(window.__museQuotaInflight)"))) break
         }
+        // Scheduled tasks: passive cache only, no server action invoked.
+        JsResult.asString(webView.evalJs(READ_SCHEDULED_JS))?.let { raw ->
+            try {
+                val array = org.json.JSONArray(raw)
+                val tasks = mutableListOf<ScheduledTaskItem>()
+                for (i in 0 until minOf(array.length(), 40)) {
+                    val o = array.optJSONObject(i) ?: continue
+                    tasks.add(ScheduledTaskItem(
+                        o.optString("title"), o.optString("schedule"),
+                        o.optString("nextRun"), o.optString("status"),
+                        o.optString("source").ifEmpty { "network" }))
+                }
+                if (accountId !in forgotten) store.scheduledByAccount[accountId] = tasks
+            } catch (e: Exception) { }
+        }
         val result = webView.evalJson(READ_DETAIL_JS) ?: return
         if (accountId in forgotten) return
         val detail = result.optJSONObject("detail") ?: return
@@ -1840,6 +1881,7 @@ class QuotaService(
         lastSuccessfulReadAt[accountId] = System.currentTimeMillis()
         val existing = store.quota[accountId]
         if (existing != null && existing.checkedAt > snapshot.checkedAt) return
+        store.recordHourlyDelta(accountId, existing, snapshot)
         store.quota[accountId] = snapshot
         store.saveQuota()
     }
@@ -1877,6 +1919,24 @@ class QuotaService(
     }
 
     companion object {
+        private val READ_SCHEDULED_JS = """
+            (() => {
+              try {
+                let tasks = Array.isArray(window.__museScheduledTasks) ? window.__museScheduledTasks : [];
+                if (!tasks.length) {
+                  const raw = localStorage.getItem('__muse_cached_scheduled_tasks_v1__');
+                  const parsed = raw ? JSON.parse(raw) : null;
+                  if (parsed && Array.isArray(parsed.tasks)) tasks = parsed.tasks;
+                }
+                return JSON.stringify(tasks.slice(0, 40).map((t) => ({
+                  title: String(t.title || ''), schedule: String(t.schedule || ''),
+                  nextRun: String(t.nextRun || ''), status: String(t.status || ''),
+                  source: String(t.source || 'network')
+                })));
+              } catch (_) { return '[]'; }
+            })();
+        """.trimIndent()
+
         private val READ_DETAIL_JS = """
             (() => {
               try {

@@ -31,6 +31,8 @@ final class RelayService: @unchecked Sendable {
   private var wsLastRecvAtMs: Int64 = 0
   private var wsDisconnectHandledGen: Int = -1
   private var isSystemSleeping: Bool = false
+  private var wsUsingLegacyV1Worker: Bool = false
+  private var seenE2eeReplayKeys: [String: Int64] = [:]
 
   init(
     mobileDistDir: URL,
@@ -356,23 +358,44 @@ final class RelayService: @unchecked Sendable {
     readHttpRequest(conn: conn, buffer: Data())
   }
 
-  private func readHttpRequest(conn: NWConnection, buffer: Data) {
+  private func readHttpRequest(conn: NWConnection, buffer: Data, deadline: DispatchTime = .now() + .seconds(10)) {
+    var done = false
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    timer.schedule(deadline: deadline)
+    timer.setEventHandler {
+      guard !done else { return }
+      done = true
+      conn.cancel()
+    }
+    timer.resume()
+
     conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
       guard let self else {
+        timer.cancel()
         conn.cancel()
         return
       }
+      guard !done else { return }
+      timer.cancel()
       var buf = buffer
       if let data, !data.isEmpty {
         buf.append(data)
       }
-      if buf.count > 2 * 1024 * 1024 {
+      let maxRelayHeaderBytes = 64 * 1024
+      let maxRelayBodyBytes = 2 * 1024 * 1024
+      if buf.count > maxRelayHeaderBytes + maxRelayBodyBytes {
+        done = true
         self.sendHttp(conn: conn, status: "413 Payload Too Large", contentType: "text/plain", body: Data("Too large".utf8))
         return
       }
 
       let sep = Data("\r\n\r\n".utf8)
       if let range = buf.range(of: sep) {
+        if range.lowerBound > maxRelayHeaderBytes {
+          done = true
+          self.sendHttp(conn: conn, status: "431 Request Header Fields Too Large", contentType: "text/plain", body: Data("Header too large".utf8))
+          return
+        }
         let headerData = buf.subdata(in: 0..<range.lowerBound)
         let bodyStart = range.upperBound
         let headerStr = String(data: headerData, encoding: .utf8) ?? ""
@@ -384,29 +407,51 @@ final class RelayService: @unchecked Sendable {
             let k = line[..<idx].trimmingCharacters(in: .whitespaces).lowercased()
             let v = line[line.index(after: idx)...].trimmingCharacters(in: .whitespaces)
             headers[k] = v
-            if k == "content-length", let cl = Int(v) {
-              contentLength = max(0, cl)
+            if k == "content-length" {
+              guard let cl = Int(v), cl >= 0 else {
+                done = true
+                self.sendHttp(conn: conn, status: "400 Bad Request", contentType: "text/plain", body: Data("Invalid Content-Length".utf8))
+                return
+              }
+              guard cl <= maxRelayBodyBytes else {
+                done = true
+                self.sendHttp(conn: conn, status: "413 Payload Too Large", contentType: "text/plain", body: Data("Too large".utf8))
+                return
+              }
+              contentLength = cl
             }
           }
         }
         let receivedBody = buf.count - bodyStart
         if receivedBody >= contentLength || isComplete || error != nil {
+          done = true
           let reqLine = (lines.first ?? "").split(separator: " ")
           let method = reqLine.count > 0 ? String(reqLine[0]) : "GET"
           let rawTarget = reqLine.count > 1 ? String(reqLine[1]) : "/"
           let path = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"
-          let bodyEnd = min(buf.count, bodyStart + contentLength)
+          let (sum, overflow) = bodyStart.addingReportingOverflow(contentLength)
+          guard !overflow else {
+            self.sendHttp(conn: conn, status: "400 Bad Request", contentType: "text/plain", body: Data("Invalid length".utf8))
+            return
+          }
+          let bodyEnd = min(buf.count, sum)
           let body = contentLength > 0 ? buf.subdata(in: bodyStart..<bodyEnd) : Data()
           self.routeHttpRequest(conn: conn, method: method, path: path, headers: headers, body: body)
           return
         }
+      } else if buf.count > maxRelayHeaderBytes {
+        done = true
+        self.sendHttp(conn: conn, status: "431 Request Header Fields Too Large", contentType: "text/plain", body: Data("Header too large".utf8))
+        return
       }
 
       if isComplete || error != nil {
+        done = true
         conn.cancel()
         return
       }
-      self.readHttpRequest(conn: conn, buffer: buf)
+      done = true
+      self.readHttpRequest(conn: conn, buffer: buf, deadline: deadline)
     }
   }
 
@@ -420,17 +465,20 @@ final class RelayService: @unchecked Sendable {
   }
 
   private func allowedCorsOrigin(_ rawOrigin: String?) -> String? {
-    guard let o = rawOrigin?.trimmingCharacters(in: .whitespacesAndNewlines), !o.isEmpty,
-          let u = URL(string: o),
-          let host = u.host?.lowercased() else { return nil }
+    guard let raw = rawOrigin?.trimmingCharacters(in: .whitespaces), !raw.isEmpty,
+          !raw.contains(where: { $0.isNewline || ($0.asciiValue ?? 32) < 32 || $0.asciiValue == 127 }),
+          let u = URL(string: raw),
+          let scheme = u.scheme?.lowercased(), (scheme == "http" || scheme == "https"),
+          let host = u.host?.lowercased(), !host.isEmpty else { return nil }
+    let canonical = u.port != nil ? "\(scheme)://\(host):\(u.port!)" : "\(scheme)://\(host)"
     if host == "fallahibagaskara.github.io" || host == "localhost" || host == "127.0.0.1" {
-      return o
+      return canonical
     }
     let parts = host.split(separator: ".").compactMap { Int($0) }
-    if parts.count == 4 && parts.allSatisfy({ $0 >= 0 && $0 <= 255 }) {
+    if parts.count == 4 && parts.allSatisfy({ $0 >= 0 && $0 <= 255 }) && parts.map(String.init).joined(separator: ".") == host {
       let (a, b) = (parts[0], parts[1])
       if a == 10 || a == 127 || (a == 192 && b == 168) || (a == 172 && (16...31).contains(b)) || (a == 100 && (64...127).contains(b)) {
-        return o
+        return canonical
       }
     }
     return nil
@@ -640,6 +688,7 @@ final class RelayService: @unchecked Sendable {
       return ["ok": false, "normalizedUrl": norm.wsBase, "summary": "Relay check failed", "hint": "Check the address spelling", "steps": steps]
     }
 
+    var supportsHeaderAuth = true
     do {
       let (data, resp) = try await session.data(from: healthUrl)
       let ms = Int(Date().timeIntervalSince(t0) * 1000)
@@ -647,13 +696,18 @@ final class RelayService: @unchecked Sendable {
       let bodyText = String(data: data, encoding: .utf8) ?? ""
       let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
       let service = (json["service"] as? String) ?? ""
+      let workerVersion = (json["version"] as? Int) ?? 1
+      let authHeaderCap = (json["authHeader"] as? Bool) ?? false
       if statusCode == 200 && service == "muse-switcher-relay" {
+        supportsHeaderAuth = authHeaderCap || workerVersion >= 2
         steps.append([
           "id": "health",
           "label": "Relay service reachability (/health)",
           "ok": true,
           "ms": ms,
-          "detail": "Muse Switcher relay service detected (\(ms)ms)",
+          "detail": supportsHeaderAuth
+            ? "Muse Switcher relay service v\(workerVersion) detected (\(ms)ms, header auth supported)"
+            : "Legacy v1 relay Worker detected (\(ms)ms; run npx wrangler deploy to upgrade to v2)",
         ])
       } else if statusCode == 404 {
         steps.append([
@@ -720,16 +774,21 @@ final class RelayService: @unchecked Sendable {
       ]
     }
 
-    // Step 3: Real WebSocket handshake + ping/pong
+    // Step 3: Real WebSocket handshake + ping/pong (Header auth on v2+, legacy query compat only on confirmed v1 Worker)
     let diagRoom = "diag\(generateRandomHex(6))"
     let diagToken = generateRandomHex(16)
-    guard let wsUrl = URL(string: "\(norm.wsBase)/ws?room=\(diagRoom)&role=host&token=\(diagToken)") else {
+    let wsUrlStr = supportsHeaderAuth
+      ? "\(norm.wsBase)/ws?room=\(diagRoom)&role=host"
+      : "\(norm.wsBase)/ws?room=\(diagRoom)&role=host&token=\(diagToken)"
+    guard let wsUrl = URL(string: wsUrlStr) else {
       steps.append(["id": "ws", "label": "Live encrypted channel handshake (WebSocket)", "ok": false, "detail": "Invalid WebSocket address"])
       return ["ok": false, "normalizedUrl": norm.wsBase, "summary": "WebSocket channel unavailable", "hint": "Check the address format", "steps": steps]
     }
 
     let wsStart = Date()
-    let wsTask = session.webSocketTask(with: wsUrl)
+    var wsReq = URLRequest(url: wsUrl)
+    wsReq.setValue("Bearer \(diagToken)", forHTTPHeaderField: "Authorization")
+    let wsTask = session.webSocketTask(with: wsReq)
     wsTask.resume()
     defer { wsTask.cancel(with: .normalClosure, reason: nil) }
 
@@ -758,14 +817,20 @@ final class RelayService: @unchecked Sendable {
         "label": "Live encrypted channel handshake (WebSocket)",
         "ok": true,
         "ms": wsMs,
-        "detail": "Two-way encrypted channel is working (handshake \(wsMs)ms, room isolation ready)",
+        "detail": supportsHeaderAuth
+          ? "Two-way encrypted channel is working (handshake \(wsMs)ms, header auth enabled)"
+          : "Two-way encrypted channel is working (handshake \(wsMs)ms, legacy v1 compatibility mode)",
       ])
       let _ = gotReply
       return [
         "ok": true,
         "normalizedUrl": norm.wsBase,
-        "summary": "Relay service is fully working (latency \(wsMs)ms). You can scan the code to pair your phone!",
-        "hint": "",
+        "summary": supportsHeaderAuth
+          ? "Relay service is fully working (latency \(wsMs)ms). You can scan the code to pair your phone!"
+          : "Relay service is working (latency \(wsMs)ms, legacy v1 compatibility mode)",
+        "hint": supportsHeaderAuth
+          ? ""
+          : "Your deployed relay-worker is still v1; the desktop connected in compatibility mode. Pull the latest code and run npx wrangler deploy in the relay-worker directory to upgrade to v2 header auth.",
         "steps": steps,
       ]
     } catch {
@@ -822,6 +887,31 @@ final class RelayService: @unchecked Sendable {
     timer.resume()
   }
 
+  /// Probes `/health` to distinguish v2 (Authorization header) vs legacy v1 (query token) self-hosted Workers.
+  /// Defaults to `true` (header-only) on any network/format uncertainty so tokens are never leaked to unknown endpoints.
+  private static func probeRelayWorkerSupportsHeaderAuth(httpBase: String) async -> Bool {
+    guard let url = URL(string: "\(httpBase)/health") else { return true }
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.timeoutIntervalForRequest = 4
+    cfg.timeoutIntervalForResource = 5
+    let session = URLSession(configuration: cfg)
+    defer { session.finishTasksAndInvalidate() }
+    do {
+      let (data, resp) = try await session.data(from: url)
+      let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+      guard code == 200,
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            (obj["service"] as? String) == "muse-switcher-relay" else {
+        return true
+      }
+      let ver = (obj["version"] as? Int) ?? 1
+      let authHeader = (obj["authHeader"] as? Bool) ?? false
+      return authHeader || ver >= 2
+    } catch {
+      return true
+    }
+  }
+
   private func startRemoteWsLocked() {
     guard config.enabled, !isSystemSleeping else { return }
     let raw = config.relayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -833,6 +923,9 @@ final class RelayService: @unchecked Sendable {
       wsBase = "ws://" + wsBase.dropFirst(7)
     }
     while wsBase.hasSuffix("/") { wsBase.removeLast() }
+    let httpBase = wsBase
+      .replacingOccurrences(of: "wss://", with: "https://", options: [.anchored, .caseInsensitive])
+      .replacingOccurrences(of: "ws://", with: "http://", options: [.anchored, .caseInsensitive])
     let hostToken: String = {
       if let rawKey = Self.decodeBase64Url(config.e2eeKey), rawKey.count == 32 {
         var payload = Data("muse-relay-host:".utf8)
@@ -842,10 +935,6 @@ final class RelayService: @unchecked Sendable {
       }
       return config.token
     }()
-    guard let url = URL(string: "\(wsBase)/ws?room=\(config.roomId)&role=host&token=\(hostToken)") else {
-      state.error = "Invalid public relay address format"
-      return
-    }
 
     wsPingTimer?.cancel()
     wsPingTimer = nil
@@ -859,41 +948,57 @@ final class RelayService: @unchecked Sendable {
     wsActiveGen += 1
     let gen = wsActiveGen
     wsLastRecvAtMs = nowMs()
-
-    let sessionCfg = URLSessionConfiguration.ephemeral
-    sessionCfg.timeoutIntervalForRequest = 15
-    sessionCfg.waitsForConnectivity = false
-    let session = URLSession(configuration: sessionCfg)
-    self.wsSession = session
-    let task = session.webSocketTask(with: url)
-    self.wsTask = task
-    task.resume()
-
     state.remotePairUrl = buildRemotePairUrlLocked()
     publishStateLocked()
 
-    // Active heartbeat + half-open zombie socket watchdog:
-    // Sends ping every 15s, checks send errors, and forces reconnect if >34s elapse with zero RX/pong.
-    let ping = DispatchSource.makeTimerSource(queue: queue)
-    ping.schedule(deadline: .now() + 12, repeating: 15)
-    ping.setEventHandler { [weak self] in
-      guard let self, self.wsActiveGen == gen, !self.isSystemSleeping, let t = self.wsTask else { return }
-      let idleMs = nowMs() - self.wsLastRecvAtMs
-      if idleMs > 34_000 {
-        self.handleWsDisconnectLocked(gen: gen, reason: "heartbeat timed out (sleep or network change)")
-        return
-      }
-      t.send(.string("{\"type\":\"ping\"}")) { [weak self] err in
-        guard let self, let err else { return }
-        self.queue.async {
-          self.handleWsDisconnectLocked(gen: gen, reason: err.localizedDescription)
+    let roomId = config.roomId
+    Task { [weak self] in
+      let supportsHeader = await Self.probeRelayWorkerSupportsHeaderAuth(httpBase: httpBase)
+      self?.queue.async {
+        guard let self, self.wsActiveGen == gen, self.config.enabled, !self.isSystemSleeping else { return }
+        self.wsUsingLegacyV1Worker = !supportsHeader
+        let wsUrlStr = supportsHeader
+          ? "\(wsBase)/ws?room=\(roomId)&role=host"
+          : "\(wsBase)/ws?room=\(roomId)&role=host&token=\(hostToken)"
+        guard let url = URL(string: wsUrlStr) else {
+          self.state.error = "Invalid public relay address format"
+          self.publishStateLocked()
+          return
         }
+        let sessionCfg = URLSessionConfiguration.ephemeral
+        sessionCfg.timeoutIntervalForRequest = 15
+        sessionCfg.waitsForConnectivity = false
+        let session = URLSession(configuration: sessionCfg)
+        self.wsSession = session
+        var wsReq = URLRequest(url: url)
+        wsReq.setValue("Bearer \(hostToken)", forHTTPHeaderField: "Authorization")
+        let task = session.webSocketTask(with: wsReq)
+        self.wsTask = task
+        task.resume()
+
+        // Active heartbeat + half-open zombie socket watchdog:
+        let ping = DispatchSource.makeTimerSource(queue: self.queue)
+        ping.schedule(deadline: .now() + 12, repeating: 15)
+        ping.setEventHandler { [weak self] in
+          guard let self, self.wsActiveGen == gen, !self.isSystemSleeping, let t = self.wsTask else { return }
+          let idleMs = nowMs() - self.wsLastRecvAtMs
+          if idleMs > 34_000 {
+            self.handleWsDisconnectLocked(gen: gen, reason: "heartbeat timed out (sleep or network change)")
+            return
+          }
+          t.send(.string("{\"type\":\"ping\"}")) { [weak self] err in
+            guard let self, let err else { return }
+            self.queue.async {
+              self.handleWsDisconnectLocked(gen: gen, reason: err.localizedDescription)
+            }
+          }
+        }
+        ping.resume()
+        self.wsPingTimer = ping
+
+        self.receiveWsLoop(task: task, gen: gen)
       }
     }
-    ping.resume()
-    wsPingTimer = ping
-
-    receiveWsLoop(task: task, gen: gen)
   }
 
   private func handleWsDisconnectLocked(gen: Int, reason: String) {
@@ -920,7 +1025,9 @@ final class RelayService: @unchecked Sendable {
           self.wsLastRecvAtMs = nowMs()
           if !self.state.remoteConnected {
             self.state.remoteConnected = true
-            self.state.error = nil
+            self.state.error = self.wsUsingLegacyV1Worker
+              ? "Connected to a legacy v1 relay Worker in compatibility mode; run npx wrangler deploy in the relay-worker directory to upgrade to v2 header auth"
+              : nil
             self.publishStateLocked()
           }
           let rawText: String
@@ -997,14 +1104,58 @@ final class RelayService: @unchecked Sendable {
       let method = req["method"] as? String
     else { return }
 
+    let sendEncryptedError: (String) -> Void = { errMsg in
+      let respObj: [String: Any] = ["id": reqId, "ok": false, "dir": "h2c", "roomId": self.config.roomId, "error": errMsg]
+      guard
+        let respPlain = try? JSONSerialization.data(withJSONObject: respObj),
+        let sealed = try? AES.GCM.seal(respPlain, using: symKey)
+      else { return }
+      var combinedCt = Data()
+      combinedCt.append(sealed.ciphertext)
+      combinedCt.append(sealed.tag)
+      let envelope: [String: Any] = [
+        "v": 1,
+        "type": "e2ee",
+        "id": reqId,
+        "iv": Data(sealed.nonce).base64EncodedString(),
+        "ct": combinedCt.base64EncodedString(),
+      ]
+      if let envData = try? JSONSerialization.data(withJSONObject: envelope),
+         let envStr = String(data: envData, encoding: .utf8) {
+        task.send(.string(envStr)) { _ in }
+      }
+    }
+
+    let now = nowMs()
+    if let dir = req["dir"] as? String, dir != "c2h" { return }
+    if let rRoom = req["roomId"] as? String, !rRoom.isEmpty, rRoom != config.roomId { return }
+    if let tsNum = req["ts"] as? NSNumber {
+      let skew = abs(now - tsNum.int64Value)
+      if skew > 90_000 {
+        sendEncryptedError("Request timestamp is off by more than 90 seconds; check the phone and computer clocks and retry")
+        return
+      }
+    } else {
+      sendEncryptedError("The mobile page is outdated (missing security timestamp); pull to refresh or reopen fallahibagaskara.github.io/muse-switcher/mobile/ and retry")
+      return
+    }
+    let replayKey = "\(reqId):\(ivB64)"
+    seenE2eeReplayKeys = seenE2eeReplayKeys.filter { now - $0.value <= 120_000 }
+    if seenE2eeReplayKeys.count > 2048 {
+      seenE2eeReplayKeys.removeAll(keepingCapacity: true)
+    }
+    if seenE2eeReplayKeys[replayKey] != nil { return }
+    seenE2eeReplayKeys[replayKey] = now
+
     let params = (req["params"] as? [String: Any]) ?? [:]
-    state.lastClientAtMs = nowMs()
+    state.lastClientAtMs = now
     publishStateLocked()
 
     let handler = self.rpcHandler
+    let roomIdForResp = self.config.roomId
     Task { @MainActor in
       let res = await handler(method, params)
-      var respObj: [String: Any] = ["id": reqId, "ok": res.ok]
+      var respObj: [String: Any] = ["id": reqId, "ok": res.ok, "dir": "h2c", "roomId": roomIdForResp]
       if let d = res.data { respObj["data"] = d }
       if let e = res.error { respObj["error"] = e }
       guard

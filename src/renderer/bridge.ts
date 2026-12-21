@@ -2,7 +2,9 @@ import type {
   AppSection,
   AppSettings,
   ExternalAgentKind,
+  GroupChatAttachment,
   GroupMemberRole,
+  GroupQuoteRef,
   GroupSharedSkill,
   GroupWorkflowMode,
   ManagerSnapshot,
@@ -24,6 +26,13 @@ export interface MuseDesktopApi {
   setSection: (section: AppSection) => Promise<ManagerSnapshot>;
   setModalOpen: (open: boolean) => Promise<void>;
   setSidebarCollapsed: (collapsed: boolean) => Promise<void>;
+  reportStageLayout: (layout: {
+    sidebarWidth: number | null;
+    stageTop: number | null;
+    topBarHeight: number | null;
+    viewportWidth: number;
+    viewportHeight: number;
+  }) => Promise<void>;
   startWindowDrag: () => Promise<void>;
   toggleWindowZoom: () => Promise<void>;
   setMiniMode: (enabled: boolean) => Promise<{ mini: boolean }>;
@@ -34,6 +43,7 @@ export interface MuseDesktopApi {
   setActiveMuseZoom: (deltaOrZero: number) => Promise<{ zoomPercent: number }>;
   freeBackgroundMemory: () => Promise<{ freed: number; warmCount: number }>;
   scanScheduledTasks: () => Promise<ScheduledTaskItem[]>;
+  resetUsageStats: (scope?: "all" | "muse" | "byok") => Promise<ManagerSnapshot>;
   readActiveMuseLatestReply: () => Promise<{ ok: boolean; text: string; accountId?: string }>;
 
   createAccount: (payload: {
@@ -121,8 +131,16 @@ export interface MuseDesktopApi {
     content: string;
     targetMembers?: MemberKey[];
     autoChannels?: MemberKind[];
+    attachments?: GroupChatAttachment[];
+    quote?: GroupQuoteRef | null;
+    discussionRounds?: number;
   }) => Promise<ManagerSnapshot>;
+  stopGroupGeneration: (groupId: string) => Promise<ManagerSnapshot>;
   retryGroupMessage: (groupId: string, messageId: string) => Promise<ManagerSnapshot>;
+  saveGroupShareImage: (
+    dataUrl: string,
+    suggestedName: string
+  ) => Promise<{ savedPath: string | null }>;
 
   upsertExternalAgent: (payload: {
     id?: string;
@@ -256,6 +274,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     setSection: (section) => invoke("setSection", section),
     setModalOpen: (open) => invoke("setModalOpen", open),
     setSidebarCollapsed: (collapsed) => invoke("setSidebarCollapsed", collapsed),
+    reportStageLayout: (layout) => invoke("reportStageLayout", layout),
     startWindowDrag: () => invoke("startWindowDrag"),
     toggleWindowZoom: () => invoke("toggleWindowZoom"),
     setMiniMode: (enabled) => invoke("setMiniMode", Boolean(enabled)),
@@ -264,6 +283,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     setActiveMuseZoom: (deltaOrZero) => invoke("setActiveMuseZoom", Number(deltaOrZero)),
     freeBackgroundMemory: () => invoke("freeBackgroundMemory"),
     scanScheduledTasks: () => invoke("scanScheduledTasks"),
+    resetUsageStats: (scope) => invoke("resetUsageStats", scope ?? "all"),
     readActiveMuseLatestReply: () => invoke("readActiveMuseLatestReply"),
 
     createAccount: (payload) => invoke("createAccount", payload),
@@ -307,7 +327,10 @@ export function createNativeMuseApi(): MuseDesktopApi {
     startGroupNewTopic: (groupId, keepSharedContext) =>
       invoke("startGroupNewTopic", groupId, keepSharedContext),
     sendGroupMessage: (payload) => invoke("sendGroupMessage", payload),
+    stopGroupGeneration: (groupId) => invoke("stopGroupGeneration", groupId),
     retryGroupMessage: (groupId, messageId) => invoke("retryGroupMessage", groupId, messageId),
+    saveGroupShareImage: (dataUrl, suggestedName) =>
+      invoke("saveGroupShareImage", dataUrl, suggestedName),
 
     upsertExternalAgent: (payload) => invoke("upsertExternalAgent", payload),
     deleteExternalAgent: (id) => invoke("deleteExternalAgent", id),

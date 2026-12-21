@@ -15,11 +15,17 @@ import android.net.Uri
 import android.Manifest
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
@@ -55,9 +61,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import android.util.Base64
 import kotlin.math.abs
 
 /**
@@ -108,6 +117,10 @@ class MainActivity : Activity() {
     private val chipTargets = mutableSetOf<String>()
     private var chipAuto = false
     private var chipGroupId: String? = null
+    private var discussionRounds = 1
+    private var quoteMessage: GroupChatMessage? = null
+    private val pendingAttachments = mutableListOf<GroupChatAttachment>()
+    private var threadExtras: LinearLayout? = null
 
     private var pendingExport: String? = null
     private var pendingExportName: String = "muse-switcher-cookies.json"
@@ -173,6 +186,7 @@ class MainActivity : Activity() {
         private const val REQ_IMPORT_FILE = 41
         private const val REQ_EXPORT_FILE = 42
         private const val REQ_WEB_FILE = 43
+        private const val REQ_GROUP_PHOTO = 44
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -594,6 +608,13 @@ class MainActivity : Activity() {
                 webLayer.addView(view, FrameLayout.LayoutParams(ui.match, ui.match))
             }
             view.visibility = View.VISIBLE
+        }
+        // A busy group member may have been onPause()d earlier as a
+        // rotated-out auto-approve watcher page; the watcher does not
+        // run while a group round owns the route, so resume mounted
+        // group views here or they stay paused for the whole turn.
+        for (view in engine.mountedWebViews) {
+            try { view.onResume() } catch (e: Exception) { }
         }
     }
 
@@ -1807,6 +1828,63 @@ class MainActivity : Activity() {
                 col.addView(ui.spacer(16))
             }
         }
+
+        // Hourly usage 24h (observed plan-quota deltas) + scheduled tasks.
+        val hourlyInner = ui.column()
+        hourlyInner.addView(ui.title("Usage, last 24 hours", 20f))
+        hourlyInner.addView(ui.spacer(8))
+        val series = store.hourlySeries24h()
+        val maxDelta = maxOf(series.maxOfOrNull { it.second } ?: 0.0, 0.1)
+        val totalDelta = series.sumOf { it.second }
+        hourlyInner.addView(ui.mutedLabel(
+            "+${totalDelta.toInt()}% plan quota observed on this phone. " +
+                "A reset or a missed reading is never counted as usage.", 12f))
+        hourlyInner.addView(ui.spacer(10))
+        val bars = ui.row()
+        bars.gravity = Gravity.BOTTOM
+        val hourFmt = SimpleDateFormat("HH", Locale.getDefault())
+        for ((hourMs, delta) in series) {
+            val barCol = ui.column()
+            barCol.gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
+            val bar = View(this).apply {
+                setBackgroundColor(if (delta > 0) ui.accent else ui.muted)
+                alpha = if (delta > 0) 1f else 0.25f
+            }
+            barCol.addView(bar, LinearLayout.LayoutParams(
+                ui.dp(8), ui.dp(maxOf(4, (64 * delta / maxDelta).toInt()))))
+            val hour = java.util.Calendar.getInstance().apply {
+                timeInMillis = hourMs
+            }.get(java.util.Calendar.HOUR_OF_DAY)
+            barCol.addView(ui.mutedLabel(
+                if (hour % 6 == 0) hourFmt.format(Date(hourMs)) else " ", 8f,
+                translate = false))
+            bars.addView(barCol, ui.lp(0, weight = 1f))
+        }
+        hourlyInner.addView(bars)
+        col.addView(ui.cardView(hourlyInner))
+        col.addView(ui.spacer(16))
+
+        val schedInner = ui.column()
+        schedInner.addView(ui.title("Scheduled tasks", 20f))
+        schedInner.addView(ui.spacer(8))
+        var schedCount = 0
+        for (acc in store.accounts) {
+            for (task in store.scheduledByAccount[acc.id].orEmpty()) {
+                schedCount++
+                schedInner.addView(ui.label(task.title, 14f, ui.text, true,
+                    translate = false))
+                val detail = listOf(acc.name, task.schedule, task.nextRun, task.status)
+                    .filter { it.isNotEmpty() }.joinToString(" · ")
+                schedInner.addView(ui.mutedLabel(detail, 12f, translate = false))
+                schedInner.addView(ui.spacer(8))
+            }
+        }
+        if (schedCount == 0) {
+            schedInner.addView(ui.mutedLabel(
+                "None detected yet. Open an account — tasks the page itself loads are listed here, per account.", 12f))
+        }
+        col.addView(ui.cardView(schedInner))
+        col.addView(ui.spacer(16))
 
         // Auto-approve status + background service + log (moved
         // verbatim from the old dashboard card).
@@ -3484,6 +3562,22 @@ class MainActivity : Activity() {
                     else "Backup saved. Keep it like a password, delete copies you do not need.")
                 } catch (e: Exception) { toast("The backup could not be written.") }
             }
+            REQ_GROUP_PHOTO -> {
+                if (resultCode != RESULT_OK) return
+                val uris = mutableListOf<Uri>()
+                data?.clipData?.let { clip ->
+                    for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
+                }
+                if (uris.isEmpty()) data?.data?.let { uris.add(it) }
+                var added = 0
+                for (uri in uris.take(4)) {
+                    loadGroupPhoto(uri)?.let {
+                        if (pendingAttachments.size < 4) { pendingAttachments.add(it); added++ }
+                    }
+                }
+                if (added > 0) toast("$added photo(s) attached")
+                (screen as? Screen.Thread)?.let { updateThread(it.groupId) }
+            }
             REQ_WEB_FILE -> {
                 val callback = webFileCallback; webFileCallback = null
                 val uris = when {
@@ -3699,6 +3793,7 @@ class MainActivity : Activity() {
         titles.addView(ui.mutedLabel(
             "${group.workflowMode.label} · ${group.members.count { store.account(it.accountId) != null }} members · max ${GroupEngine.MAX_CONCURRENT} at once", 11f))
         bar.addView(titles, ui.lp(0, weight = 1f))
+        bar.addView(ui.button("Share") { shareGroupMenu(groupId) }, ui.lp(ui.wrap, end = 6))
         bar.addView(ui.button("Settings") { show(Screen.GroupSettings(groupId)) }, ui.lp(ui.wrap))
         col.addView(bar)
 
@@ -3708,6 +3803,11 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this).apply { addView(messages); isFillViewport = true }
         threadScroll = scroll
         col.addView(scroll, LinearLayout.LayoutParams(ui.match, 0, 1f))
+
+        val extras = ui.column()
+        extras.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(2))
+        threadExtras = extras
+        col.addView(extras)
 
         val chips = ui.row()
         threadChips = chips
@@ -3761,18 +3861,62 @@ class MainActivity : Activity() {
                 }, ui.lp(ui.wrap, end = 6))
             }
         }
+        threadExtras?.let { extras ->
+            extras.removeAllViews()
+            quoteMessage?.let { q ->
+                val row = ui.row()
+                row.addView(ui.mutedLabel(
+                    "Replying to ${q.senderName}: " + q.content.take(120), 12f,
+                    translate = false), ui.lp(0, weight = 1f))
+                row.addView(ui.button("✕") {
+                    quoteMessage = null; updateThread(groupId)
+                }, ui.lp(ui.wrap))
+                extras.addView(row)
+            }
+            if (pendingAttachments.isNotEmpty()) {
+                val row = ui.row()
+                row.addView(ui.mutedLabel(
+                    "${pendingAttachments.size} photo(s) attached", 12f),
+                    ui.lp(0, weight = 1f))
+                row.addView(ui.button("Clear") {
+                    pendingAttachments.clear(); updateThread(groupId)
+                }, ui.lp(ui.wrap))
+                extras.addView(row)
+            }
+            val toolRow = ui.row()
+            toolRow.addView(ui.chip("Photo", false) { pickGroupPhoto() },
+                ui.lp(ui.wrap, end = 6))
+            for (rounds in 1..3) {
+                toolRow.addView(ui.chip(
+                    if (rounds == 1) "1 round" else "$rounds rounds",
+                    discussionRounds == rounds) {
+                    discussionRounds = rounds; updateThread(groupId)
+                }, ui.lp(ui.wrap, end = 6))
+            }
+            if (discussionRounds > 1) {
+                toolRow.addView(ui.mutedLabel("Quota multiplies.", 11f), ui.lp(ui.wrap))
+            }
+            extras.addView(toolRow)
+        }
         threadActions?.let { actions ->
             actions.removeAllViews()
             if (engine.isRunning) {
-                actions.addView(ui.button("Cancel round", dangerBtn = true) { engine.cancel() },
+                actions.addView(ui.button("Stop", dangerBtn = true) { engine.cancel() },
                     ui.lp(0, weight = 1f))
             } else {
                 actions.addView(ui.button("Send", primary = true) {
                     val text = threadComposer?.text?.toString() ?: ""
-                    val refusal = engine.send(groupId, text, chipTargets.toList(), chipAuto)
+                    val refusal = engine.send(
+                        groupId, text, chipTargets.toList(), chipAuto,
+                        discussionRounds = if (group.workflowMode ==
+                            GroupWorkflowMode.A2A_RELAY) 1 else discussionRounds,
+                        quote = quoteMessage,
+                        attachments = pendingAttachments.toList())
                     if (refusal != null) alert("Not sent", refusal)
                     else {
                         threadComposer?.setText("")
+                        quoteMessage = null
+                        pendingAttachments.clear()
                         updateThread(groupId, scrollToBottom = true)
                     }
                 }, ui.lp(0, weight = 1f))
@@ -3803,11 +3947,20 @@ class MainActivity : Activity() {
             r.addView(ui.label(m.status.label, 12f, statusColor, true))
         }
         inner.addView(r)
+        m.quoteSnippet?.takeIf { it.isNotEmpty() }?.let { quote ->
+            inner.addView(ui.spacer(6))
+            inner.addView(ui.mutedLabel(
+                "Replying to ${m.quoteSenderName ?: ""}: " + quote.take(200), 12f,
+                translate = false))
+        }
+        if (m.attachments.isNotEmpty()) {
+            inner.addView(ui.spacer(6))
+            inner.addView(ui.mutedLabel("${m.attachments.size} photo(s)", 12f))
+        }
         val progress = engine.progressByMessage[m.id]
         if (m.content.isNotEmpty()) {
             inner.addView(ui.spacer(6))
-            inner.addView(ui.label(m.content, 14f, translate = false)
-                .apply { setTextIsSelectable(true) })
+            inner.addView(richTextView(m.content))
         } else if (!m.isUser && !m.status.isTerminal) {
             inner.addView(ui.spacer(6))
             inner.addView(ui.mutedLabel(progress ?: when (m.status) {
@@ -3822,7 +3975,8 @@ class MainActivity : Activity() {
         val card = ui.cardView(inner)
         card.setOnLongClickListener { messageMenu(groupId, m); true }
         if (!m.isUser && m.status in listOf(
-                GroupChatStatus.FAILED, GroupChatStatus.NEEDS_LOGIN, GroupChatStatus.TIMED_OUT)
+                GroupChatStatus.FAILED, GroupChatStatus.NEEDS_LOGIN, GroupChatStatus.TIMED_OUT,
+                GroupChatStatus.STOPPED)
         ) {
             val wrapCol = ui.column()
             wrapCol.addView(card)
@@ -3841,10 +3995,11 @@ class MainActivity : Activity() {
     }
 
     private fun messageMenu(groupId: String, m: GroupChatMessage) {
-        val options = mutableListOf("Copy text")
+        val options = mutableListOf("Copy text", "Quote")
         if (!m.isUser && store.account(m.accountId) != null) options.add("Continue in account")
         if (!m.isUser && m.status in listOf(
-                GroupChatStatus.FAILED, GroupChatStatus.NEEDS_LOGIN, GroupChatStatus.TIMED_OUT)
+                GroupChatStatus.FAILED, GroupChatStatus.NEEDS_LOGIN, GroupChatStatus.TIMED_OUT,
+                GroupChatStatus.STOPPED)
         ) options.add("Retry")
         AlertDialog.Builder(this)
             .setTitle(m.senderName.ifEmpty { L10n.tr("Message") })
@@ -3855,10 +4010,260 @@ class MainActivity : Activity() {
                         cm.setPrimaryClip(ClipData.newPlainText("Muse Switcher", m.content))
                         toast("Copied.")
                     }
+                    "Quote" -> {
+                        quoteMessage = m
+                        updateThread(groupId)
+                        threadComposer?.requestFocus()
+                    }
                     "Continue in account" -> m.accountId?.let { show(Screen.Account(it)) }
                     "Retry" -> engine.retry(groupId, m.id)?.let { alert("Not retried", it) }
                 }
             }.show()
+    }
+
+    private fun richTextView(text: String): View {
+        val col = ui.column()
+        var rest = text
+        while (true) {
+            val open = rest.indexOf("```mermaid")
+            if (open < 0) break
+            val before = rest.substring(0, open)
+            if (before.isNotBlank()) {
+                col.addView(ui.label(before.trim(), 14f, translate = false)
+                    .apply { setTextIsSelectable(true) })
+                col.addView(ui.spacer(8))
+            }
+            val afterOpen = rest.substring(open + "```mermaid".length)
+            val close = afterOpen.indexOf("```")
+            val source = (if (close >= 0) afterOpen.substring(0, close) else afterOpen).trim()
+            col.addView(mermaidView(source))
+            col.addView(ui.spacer(8))
+            rest = if (close >= 0) afterOpen.substring(close + 3) else ""
+        }
+        if (rest.isNotBlank()) {
+            col.addView(ui.label(rest.trim(), 14f, translate = false)
+                .apply { setTextIsSelectable(true) })
+        }
+        if (col.childCount == 0) {
+            col.addView(ui.label(text, 14f, translate = false)
+                .apply { setTextIsSelectable(true) })
+        }
+        return col
+    }
+
+    private fun mermaidView(source: String): View {
+        val inner = ui.column()
+        val head = ui.row()
+        head.addView(ui.label("Diagram", 13f, ui.accent, true), ui.lp(0, weight = 1f))
+        head.addView(ui.button("Copy") {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Mermaid", source))
+            toast("Copied.")
+        }, ui.lp(ui.wrap))
+        inner.addView(head)
+        val edges = GroupLogic.mermaidEdges(source)
+        if (edges.isEmpty()) {
+            inner.addView(ui.label(source, 12f, translate = false)
+                .apply { setTextIsSelectable(true) })
+        } else {
+            for (edge in edges) {
+                inner.addView(ui.spacer(6))
+                val label = edge.second?.takeIf { it.isNotEmpty() }
+                    ?.let { " —$it→ " } ?: " → "
+                inner.addView(ui.label(
+                    "[${edge.first}]$label[${edge.third}]", 13f, translate = false)
+                    .apply { setTextIsSelectable(true) })
+            }
+        }
+        return ui.cardView(inner)
+    }
+
+    private fun pickGroupPhoto() {
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "image/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        try {
+            startActivityForResult(
+                Intent.createChooser(intent, L10n.tr("Photo")), REQ_GROUP_PHOTO)
+        } catch (e: Exception) {
+            toast("No photo picker available.")
+        }
+    }
+
+    private fun loadGroupPhoto(uri: Uri): GroupChatAttachment? {
+        return try {
+            val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: return null
+            val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return null
+            val maxSide = 1280f
+            val scale = minOf(1f, maxSide / maxOf(bitmap.width, bitmap.height, 1))
+            val resized = if (scale < 1f) Bitmap.createScaledBitmap(
+                bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1), true) else bitmap
+            var quality = 72
+            var bytes: ByteArray
+            do {
+                val out = ByteArrayOutputStream()
+                resized.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                bytes = out.toByteArray()
+                quality -= 14
+            } while (bytes.size > 620_000 && quality >= 30)
+            if (bytes.size > 900_000) return null
+            GroupChatAttachment(
+                mimeType = "image/jpeg",
+                dataUrl = "data:image/jpeg;base64," +
+                    Base64.encodeToString(bytes, Base64.NO_WRAP),
+                name = "image-${pendingAttachments.size + 1}.jpg")
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun shareGroupMenu(groupId: String) {
+        val group = store.group(groupId) ?: return
+        if (group.messages.isEmpty()) { toast("No messages yet."); return }
+        val options = arrayOf(
+            L10n.tr("Share latest round as PNG"),
+            L10n.tr("Share all as long PNG"),
+            L10n.tr("Apply scenario template"))
+        AlertDialog.Builder(this).setTitle(group.name.ifEmpty { "Group" })
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> shareGroupPng(group, latestRoundOnly = true)
+                    1 -> shareGroupPng(group, latestRoundOnly = false)
+                    else -> templatePicker(group)
+                }
+            }.show()
+    }
+
+    private fun templatePicker(group: GroupChatGroup) {
+        val lang = if (L10n.isIndonesian) "id" else "en"
+        val names = GroupTemplates.all.map { it.name(lang) }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(L10n.tr("Apply scenario template"))
+            .setItems(names) { _, which ->
+                val template = GroupTemplates.all[which]
+                group.workflowMode = GroupWorkflowMode.COMMANDER
+                val roles = template.roles(lang)
+                group.members.forEachIndexed { index, member ->
+                    member.role = roles[minOf(index, roles.size - 1)]
+                }
+                group.sharedContext = template.context(lang)
+                store.saveGroups()
+                engine.invalidateKnowledge(group.id)
+                toast("Template applied: ${template.name(lang)}")
+                show(Screen.Thread(group.id))
+            }.show()
+    }
+
+    /** Long PNG, emails/keys always redacted. Saved to Pictures via
+     *  MediaStore (API 29+ shareable Uri); older Android gets the file
+     *  in app storage and a toast, since file:// sharing is blocked. */
+    private fun shareGroupPng(group: GroupChatGroup, latestRoundOnly: Boolean) {
+        var messages = group.messages.toList()
+        if (latestRoundOnly) {
+            val lastUser = messages.indexOfLast { it.isUser }
+            if (lastUser >= 0) messages = messages.subList(lastUser, messages.size)
+        }
+        messages = messages.takeLast(60)
+        if (messages.isEmpty()) return
+        val width = 900
+        val padding = 44f
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 34f; typeface = Typeface.DEFAULT_BOLD; color = Color.BLACK
+        }
+        val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 24f; typeface = Typeface.DEFAULT_BOLD; color = Color.rgb(63, 81, 181)
+        }
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 23f; color = Color.BLACK
+        }
+        fun wrap(text: String, paint: Paint): List<String> {
+            val maxWidth = width - padding * 2
+            val lines = mutableListOf<String>()
+            for (paragraph in text.split("\n")) {
+                if (paragraph.isEmpty()) { lines.add(""); continue }
+                var line = ""
+                for (word in paragraph.split(" ")) {
+                    val candidate = if (line.isEmpty()) word else "$line $word"
+                    if (paint.measureText(candidate) <= maxWidth || line.isEmpty()) {
+                        line = candidate
+                    } else {
+                        lines.add(line); line = word
+                    }
+                }
+                lines.add(line)
+            }
+            return lines
+        }
+        data class Block(val name: List<String>, val body: List<String>)
+        val title = wrap(GroupLogic.redactSensitiveText(group.name), titlePaint)
+        val blocks = messages.map { m ->
+            val name = GroupLogic.redactSensitiveText(
+                if (m.isUser) L10n.tr("Me") else m.senderName) +
+                (m.stageLabel?.let { " · " + L10n.tr(it) } ?: "")
+            var body = GroupLogic.redactSensitiveText(m.content.take(2400))
+            m.quoteSnippet?.takeIf { it.isNotEmpty() }?.let {
+                body = "> " + GroupLogic.redactSensitiveText(it.take(300)) + "\n\n" + body
+            }
+            if (m.attachments.isNotEmpty()) body += "\n[${m.attachments.size} photo(s)]"
+            Block(wrap(name, namePaint), wrap(body, bodyPaint))
+        }
+        var height = padding * 2 + title.size * 42f + 28f
+        for (block in blocks) {
+            height += block.name.size * 30f + 6f + block.body.size * 29f + 30f
+        }
+        val cappedHeight = minOf(height, 16000f).toInt().coerceAtLeast(200)
+        val bitmap = Bitmap.createBitmap(width, cappedHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+        var y = padding + 34f
+        for (line in title) { canvas.drawText(line, padding, y, titlePaint); y += 42f }
+        y += 28f
+        for (block in blocks) {
+            if (y > cappedHeight - 80) break
+            for (line in block.name) { canvas.drawText(line, padding, y, namePaint); y += 30f }
+            y += 6f
+            for (line in block.body) { canvas.drawText(line, padding, y, bodyPaint); y += 29f }
+            y += 30f
+        }
+        val fileName = "group-share-${System.currentTimeMillis() / 1000}.png"
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = android.content.ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH,
+                        Environment.DIRECTORY_PICTURES + "/Muse Switcher")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("MediaStore insert failed")
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(send, L10n.tr("Share")))
+            } else {
+                val dir = getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+                val file = File(dir, fileName)
+                file.outputStream().use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                toast("PNG saved: ${file.absolutePath}")
+            }
+        } catch (e: Exception) {
+            toast("Share failed.")
+        }
     }
 
     private fun mentionPicker(groupId: String) {
@@ -3893,9 +4298,10 @@ class MainActivity : Activity() {
         col.addView(ui.spacer(18))
         col.addView(ui.label("Workflow", 16f, ui.text, true))
         col.addView(ui.spacer(6))
-        col.addView(ui.mutedLabel("Parallel: everyone answers the same prompt. Review: draft, cross-review, final synthesis. A2A relay: members can hand off to each other by @mention."))
+        col.addView(ui.mutedLabel("Parallel: everyone answers the same prompt. Review: draft, cross-review, final synthesis. A2A relay: members can hand off to each other by @mention. Commander: first member assigns sub-tasks, others execute in parallel, commander synthesizes."))
         col.addView(ui.spacer(8))
         var mode = group.workflowMode
+        var pendingTemplate: GroupScenarioTemplate? = null
         val modeRow = ui.row()
         fun drawModes() {
             modeRow.removeAllViews()
@@ -3905,7 +4311,27 @@ class MainActivity : Activity() {
             }
         }
         drawModes()
-        col.addView(modeRow)
+        // Horizontal scroll: four mode chips do not fit every phone.
+        col.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(modeRow)
+        })
+        col.addView(ui.spacer(8))
+        col.addView(ui.button("Apply scenario template") {
+            val lang = if (L10n.isIndonesian) "id" else "en"
+            val names = GroupTemplates.all.map { it.name(lang) }.toTypedArray()
+            AlertDialog.Builder(this).setTitle(L10n.tr("Apply scenario template"))
+                .setItems(names) { _, which ->
+                    val template = GroupTemplates.all[which]
+                    mode = GroupWorkflowMode.COMMANDER
+                    drawModes()
+                    if (nameInput.text.toString().isBlank()) {
+                        nameInput.setText(template.name(lang))
+                    }
+                    pendingTemplate = template
+                    toast("Template applied: ${template.name(lang)}")
+                }.show()
+        })
         col.addView(ui.spacer(10))
         var hops = group.maxRelayHops
         val hopRow = ui.row()
@@ -3987,6 +4413,15 @@ class MainActivity : Activity() {
             group.maxRelayHops = hops.coerceIn(1, 3)
             group.members = members.toMutableList()
             group.sharedContext = contextInput.text.toString().take(8000)
+            pendingTemplate?.let { template ->
+                val lang = if (L10n.isIndonesian) "id" else "en"
+                group.workflowMode = GroupWorkflowMode.COMMANDER
+                val roles = template.roles(lang)
+                group.members.forEachIndexed { index, member ->
+                    member.role = roles[minOf(index, roles.size - 1)]
+                }
+                group.sharedContext = template.context(lang)
+            }
             if (existing == null) store.groups.add(group)
             store.saveGroups()
             engine.invalidateKnowledge(group.id)

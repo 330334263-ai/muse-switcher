@@ -88,10 +88,33 @@ fn detect_system_proxy() -> Option<String> {
   None
 }
 
+fn is_trusted_updater_hop(raw: &str) -> bool {
+  let Ok(u) = url::Url::parse(raw) else { return false };
+  if u.scheme() != "https" {
+    return false;
+  }
+  match u.host_str() {
+    Some("api.github.com") => u.path().starts_with("/repos/fallahibagaskara/muse-switcher/"),
+    Some("github.com") => u.path().starts_with("/fallahibagaskara/muse-switcher/releases/download/"),
+    Some("objects.githubusercontent.com" | "release-assets.githubusercontent.com") => true,
+    _ => false,
+  }
+}
+
 fn build_updater_client(timeout_secs: u64, http1_only: bool, proxy_url: Option<&str>) -> Result<reqwest::Client, reqwest::Error> {
+  let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+    if attempt.previous().len() >= 5 {
+      return attempt.error("Too many update redirects");
+    }
+    if !is_trusted_updater_hop(attempt.url().as_str()) {
+      return attempt.error("Refusing redirect to an untrusted host");
+    }
+    attempt.follow()
+  });
   let mut builder = reqwest::Client::builder()
     .timeout(Duration::from_secs(timeout_secs))
     .connect_timeout(Duration::from_secs(15))
+    .redirect(redirect_policy)
     .user_agent("Muse-Switcher-Windows");
   if http1_only {
     builder = builder.http1_only();
@@ -169,6 +192,7 @@ pub async fn fetch_latest_github_release(current_version: &str) -> UpdateState {
   let mut dl_url: Option<String> = None;
   let mut asset_name: Option<String> = None;
   let mut asset_size: Option<i64> = None;
+  let mut asset_sha256: Option<String> = None;
   if let Some(assets) = val.get("assets").and_then(|a| a.as_array()) {
     let pick = assets
       .iter()
@@ -189,6 +213,10 @@ pub async fn fetch_latest_github_release(current_version: &str) -> UpdateState {
       dl_url = a.get("browser_download_url").and_then(|v| v.as_str()).map(String::from);
       asset_name = a.get("name").and_then(|v| v.as_str()).map(String::from);
       asset_size = a.get("size").and_then(|v| v.as_i64());
+      asset_sha256 = a
+        .get("digest")
+        .and_then(|v| v.as_str())
+        .and_then(parse_github_sha256_digest);
     }
   }
 
@@ -200,6 +228,7 @@ pub async fn fetch_latest_github_release(current_version: &str) -> UpdateState {
   st.download_url = dl_url;
   st.asset_name = asset_name;
   st.asset_size = asset_size;
+  st.asset_sha256 = asset_sha256;
   st.published_at = val.get("published_at").and_then(|v| v.as_str()).map(String::from);
   st.status = if has_update {
     "available".into()
@@ -214,15 +243,26 @@ pub async fn fetch_latest_github_release(current_version: &str) -> UpdateState {
   st
 }
 
+fn parse_github_sha256_digest(raw: &str) -> Option<String> {
+  let trimmed = raw.trim().to_ascii_lowercase();
+  let hex = trimmed.strip_prefix("sha256:").unwrap_or(&trimmed);
+  if hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+    Some(hex.to_string())
+  } else {
+    None
+  }
+}
+
 fn is_trusted_release_url(raw: &str) -> bool {
   let Ok(u) = url::Url::parse(raw) else { return false };
   if u.scheme() != "https" {
     return false;
   }
-  matches!(
-    u.host_str(),
-    Some("github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com")
-  )
+  match u.host_str() {
+    Some("github.com") => u.path().starts_with("/fallahibagaskara/muse-switcher/releases/download/"),
+    Some("objects.githubusercontent.com" | "release-assets.githubusercontent.com") => true,
+    _ => false,
+  }
 }
 
 async fn fetch_expected_sha256(download_url: &str, sys_proxy: Option<&str>) -> Result<String, String> {
@@ -260,6 +300,7 @@ async fn fetch_expected_sha256(download_url: &str, sys_proxy: Option<&str>) -> R
 pub async fn download_and_launch_windows_installer<F>(
   download_url: &str,
   expected_size: Option<i64>,
+  expected_sha256_hint: Option<&str>,
   mut on_progress: F,
 ) -> Result<PathBuf, String>
 where
@@ -274,8 +315,13 @@ where
   let mut actual_sha256 = String::new();
 
   let sys_proxy = detect_system_proxy();
-  on_progress(0.02, "Fetching official SHA-256 checksum…".into());
-  let expected_sha256 = fetch_expected_sha256(download_url, sys_proxy.as_deref()).await?;
+  let expected_sha256 = match expected_sha256_hint.and_then(parse_github_sha256_digest) {
+    Some(valid) => valid,
+    None => {
+      on_progress(0.02, "Fetching official SHA-256 checksum…".into());
+      fetch_expected_sha256(download_url, sys_proxy.as_deref()).await?
+    }
+  };
 
   for attempt in 1..=3 {
     if attempt > 1 {

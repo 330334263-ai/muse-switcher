@@ -2,7 +2,7 @@ export type MemberKind = "muse" | "api" | "cli";
 export type AuthState = "unknown" | "authenticated" | "logged_out";
 export type ThemeMode = "system" | "light" | "dark";
 export type LanguageMode = "auto" | "zh-CN" | "en-US" | "id-ID";
-export type AppSection = "dashboard" | "accounts" | "groups" | "skills_plugins" | "sync" | "settings";
+export type AppSection = "dashboard" | "accounts" | "groups" | "skills_plugins" | "usage" | "sync" | "settings";
 
 export interface ScheduledTaskItem {
   id: string;
@@ -11,6 +11,8 @@ export interface ScheduledTaskItem {
   title: string;
   schedule: string;
   status: string;
+  nextRun?: string | null;
+  source?: string | null;
 }
 
 export interface SharedCapabilityItem {
@@ -144,6 +146,50 @@ export interface ExternalAgentRecord {
   createdAtMs: number;
 }
 
+export type ByokUsageSource = "external_api" | "group_chat";
+
+export interface MuseAccountDayUsage {
+  accountId: string;
+  alias: string;
+  turns: number;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  quotaDeltaPercent: number;
+  lastSeenUsedPercent: number | null;
+}
+
+export interface ByokModelDayUsage {
+  source: ByokUsageSource;
+  providerId: string;
+  providerName: string;
+  model: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  exactRequests: number;
+}
+
+export interface UsageDayBucket {
+  date: string; // YYYY-MM-DD
+  museAccounts: Record<string, MuseAccountDayUsage>;
+  byokModels: Record<string, ByokModelDayUsage>;
+}
+
+export interface UsageHourBucket {
+  /** UTC epoch hour start in ms (Math.floor(nowMs / 3_600_000) * 3_600_000) */
+  hourStartMs: number;
+  museAccounts: Record<string, MuseAccountDayUsage>;
+  byokModels: Record<string, ByokModelDayUsage>;
+}
+
+export interface UsageLedger {
+  version: number;
+  updatedAtMs: number;
+  days: UsageDayBucket[];
+  hours?: UsageHourBucket[];
+}
+
 export type SkillScope = "global" | "muse_chat" | "group_chat";
 
 export interface SkillRecord {
@@ -206,8 +252,24 @@ export type GroupReplyStatus =
   | "sending"
   | "streaming"
   | "done"
+  | "stopped"
   | "needs_auth"
   | "error";
+
+export interface GroupChatAttachment {
+  id: string;
+  kind?: "image";
+  mimeType: string;
+  dataUrl: string;
+  name?: string | null;
+  sizeBytes?: number | null;
+}
+
+export interface GroupQuoteRef {
+  messageId: string;
+  senderName: string;
+  snippet: string;
+}
 
 export interface GroupSharedSkill {
   id: string;
@@ -223,7 +285,7 @@ export interface GroupMemberRole {
   role: string;
 }
 
-export type GroupWorkflowMode = "parallel" | "review" | "a2a_relay";
+export type GroupWorkflowMode = "parallel" | "review" | "a2a_relay" | "commander";
 
 export interface GroupThreadBinding {
   member: MemberKey;
@@ -244,6 +306,8 @@ export interface GroupChatMessage {
   stageLabel?: string | null;
   hopDepth?: number;
   autoRoutedChannel?: string | null;
+  attachments?: GroupChatAttachment[];
+  quote?: GroupQuoteRef | null;
 }
 
 export interface GroupChatRecord {
@@ -350,6 +414,7 @@ export interface UpdateState {
   downloadUrl: string | null;
   assetName: string | null;
   assetSize: number | null;
+  assetSha256?: string | null;
   publishedAt: string | null;
   checkedAtMs: number | null;
   progress: number;
@@ -363,6 +428,20 @@ export interface ProxyTestResult {
   targetHost: string;
   usedProxy: boolean;
   message: string;
+  /**
+   * Exit IP observed through the tested proxy chain itself. Absent/null
+   * when no proxy was configured (the lookup is not run at all then) or
+   * when the lookup failed — see exitIpError. Never filled from a direct
+   * connection as a fallback.
+   */
+  exitIp?: string | null;
+  /** Two-letter country code for the exit IP, when the endpoint gives one. */
+  exitCountry?: string | null;
+  /**
+   * Why the exit IP lookup failed, with proxy credentials redacted.
+   * Separate from `ok`, which still describes muse.ai connectivity only.
+   */
+  exitIpError?: string | null;
 }
 
 export interface CookieSpec {
@@ -413,6 +492,7 @@ export interface MuseStoreFile {
   lastActiveAccountId: string | null;
   groupChats: GroupChatRecord[];
   externalAgents: ExternalAgentRecord[];
+  usageLedger?: UsageLedger;
   skills: SkillRecord[];
   plugins: PluginRecord[];
   siteAdapterOverrides: SiteAdapterConfig[];
@@ -433,6 +513,7 @@ export interface ManagerSnapshot {
   groupChats: GroupChatRecord[];
   activeGroupId: string | null;
   externalAgents: ExternalAgentRecord[];
+  usageLedger?: UsageLedger;
   skills: SkillRecord[];
   plugins: PluginRecord[];
   quickPrompts?: QuickPromptRecord[];

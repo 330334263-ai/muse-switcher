@@ -1105,6 +1105,8 @@ struct MonitorView: View {
                             monitorRow(account)
                         }
                     }
+                    hourlyUsageCard
+                    scheduledTasksCard
                     autoApproveCard
                 }
                 .padding(16)
@@ -1235,6 +1237,76 @@ struct MonitorView: View {
                 Label(L("Account detail"), systemImage: "info.circle")
             }
         }
+    }
+
+    private var hourlyUsageCard: some View {
+        let series = quota.hourlySeries24h()
+        let maxDelta = max(series.map(\.deltaPercent).max() ?? 0, 0.1)
+        let total = series.reduce(0.0) { $0 + $1.deltaPercent }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(L("Usage, last 24 hours")).font(.title3.weight(.bold))
+                Spacer()
+                Text(String(format: L("+%@%% plan quota"), String(format: "%.0f", total)))
+                    .font(.caption.weight(.bold)).foregroundStyle(Color.accentColor)
+            }
+            HStack(alignment: .bottom, spacing: 3) {
+                ForEach(Array(series.enumerated()), id: \.offset) { _, point in
+                    VStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(point.deltaPercent > 0 ? Color.accentColor : Color.primary.opacity(0.12))
+                            .frame(height: max(4, 64 * CGFloat(point.deltaPercent / maxDelta)))
+                        if Calendar.current.component(.hour, from: point.hourStart) % 6 == 0 {
+                            Text(point.hourStart.formatted(date: .omitted, time: .shortened))
+                                .font(.system(size: 8)).foregroundStyle(.secondary).lineLimit(1)
+                        } else {
+                            Text(" ").font(.system(size: 8))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("\(point.hourStart.formatted(date: .omitted, time: .shortened)): +\(String(format: "%.0f", point.deltaPercent))%")
+                }
+            }
+            .frame(height: 92, alignment: .bottom)
+            Text(L("Observed from plan-quota increases between readings on this iPhone. A reset or a missed reading is never counted as usage."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .appCard()
+    }
+
+    private var scheduledTasksCard: some View {
+        let rows: [(account: MuseAccount, task: ScheduledTaskItem)] = store.accounts.flatMap { account in
+            (quota.scheduledByAccount[account.id] ?? []).map { (account, $0) }
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(L("Scheduled tasks")).font(.title3.weight(.bold))
+            if rows.isEmpty {
+                Text(L("None detected yet. Open an account — tasks the page itself loads are listed here, per account."))
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "calendar.badge.clock").foregroundStyle(Color.accentColor)
+                            Text(row.task.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                            Spacer(minLength: 4)
+                            if !row.task.status.isEmpty {
+                                Text(row.task.status).font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                            }
+                        }
+                        Text([row.account.name, row.task.schedule, row.task.nextRun]
+                            .filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .appCard()
     }
 
     private var autoApproveCard: some View {

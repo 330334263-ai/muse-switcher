@@ -244,6 +244,7 @@ object EncryptedBackup {
                         GroupChatStatus.WAITING -> "streaming"
                         GroupChatStatus.DONE -> "done"
                         GroupChatStatus.NEEDS_LOGIN -> "needs_auth"
+                        GroupChatStatus.STOPPED -> "stopped"
                         else -> "error"
                     })
                     mo.put("targets", JSONArray().also { t ->
@@ -252,6 +253,18 @@ object EncryptedBackup {
                     m.error?.let { mo.put("error", it) }
                     m.stageLabel?.let { mo.put("stageLabel", it) }
                     mo.put("hopDepth", m.hopDepth ?: 0)
+                    if (m.attachments.isNotEmpty()) {
+                        mo.put("attachments", JSONArray().also { a ->
+                            m.attachments.forEach { a.put(it.toJson()) }
+                        })
+                    }
+                    m.quoteSnippet?.let { snippet ->
+                        mo.put("quote", JSONObject().also { q ->
+                            q.put("messageId", m.quoteMessageId ?: "")
+                            q.put("senderName", m.quoteSenderName ?: "")
+                            q.put("snippet", snippet)
+                        })
+                    }
                 })
             }
         })
@@ -461,6 +474,7 @@ object EncryptedBackup {
                         "sending" -> GroupChatStatus.SENDING
                         "streaming" -> GroupChatStatus.WAITING
                         "needs_auth" -> GroupChatStatus.NEEDS_LOGIN
+                        "stopped" -> GroupChatStatus.STOPPED
                         "error" -> GroupChatStatus.FAILED
                         else -> GroupChatStatus.DONE
                     },
@@ -469,7 +483,22 @@ object EncryptedBackup {
                     stageLabel = m.optString("stageLabel").ifEmpty { null },
                     hopDepth = if (m.has("hopDepth") && !m.isNull("hopDepth"))
                         m.optInt("hopDepth") else null,
-                    autoRouted = !m.optString("autoRoutedChannel").isEmpty()
+                    autoRouted = !m.optString("autoRoutedChannel").isEmpty(),
+                    quoteMessageId = m.optJSONObject("quote")
+                        ?.optString("messageId")?.ifEmpty { null },
+                    quoteSenderName = m.optJSONObject("quote")
+                        ?.optString("senderName")?.ifEmpty { null },
+                    quoteSnippet = m.optJSONObject("quote")
+                        ?.optString("snippet")?.ifEmpty { null },
+                    attachments = mutableListOf<GroupChatAttachment>().also { list ->
+                        m.optJSONArray("attachments")?.let { a ->
+                            for (j in 0 until a.length()) {
+                                a.optJSONObject(j)?.let {
+                                    list.add(GroupChatAttachment.fromJson(it))
+                                }
+                            }
+                        }
+                    }
                 ))
             }
         }

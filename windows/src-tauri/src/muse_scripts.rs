@@ -116,15 +116,26 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
       const initHost = (location.hostname || '').toLowerCase();
       const isMuseHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai');
       const origFetch = window.fetch;
-      const authCheck = window.__museAuthCheck || { status: 'unknown', reason: '', checkedAt: 0, inflight: false };
+      const authCheck = window.__museAuthCheck || { status: 'unknown', reason: '', checkedAt: 0, inflight: false, failCount: 0 };
       window.__museAuthCheck = authCheck;
 
       const markAuthInvalid = (reason) => {
-        authCheck.status = 'invalid'; authCheck.reason = String(reason || 'unauthorized'); authCheck.checkedAt = Date.now();
-        window.__museQuota = null; window.__museQuotaDetail = null;
-        try { localStorage.removeItem('__muse_cached_quota__'); localStorage.removeItem('__muse_cached_quota_detail_v2__'); } catch (_) {}
+        authCheck.failCount = (authCheck.failCount || 0) + 1;
+        authCheck.reason = String(reason || 'unauthorized');
+        authCheck.checkedAt = Date.now();
+        // Require at least 2 confirmed core-auth 401 failures before flipping to invalid,
+        // preventing transient proxy/WAF/network blips from showing false "logged out".
+        if (authCheck.failCount >= 2) {
+          authCheck.status = 'invalid';
+          window.__museQuota = null; window.__museQuotaDetail = null; window.__museScheduledTasks = [];
+          try {
+            localStorage.removeItem('__muse_cached_quota__');
+            localStorage.removeItem('__muse_cached_quota_detail_v2__');
+            localStorage.removeItem('__muse_cached_scheduled_tasks_v1__');
+          } catch (_) {}
+        }
       };
-      const markAuthOk = () => { authCheck.status = 'ok'; authCheck.reason = ''; authCheck.checkedAt = Date.now(); };
+      const markAuthOk = () => { authCheck.failCount = 0; authCheck.status = 'ok'; authCheck.reason = ''; authCheck.checkedAt = Date.now(); };
 
       const BAD_EMAIL_RE = /^(?:support|privacy|help|legal|press|noreply|no-reply|info|security|contact|abuse|feedback|sales|terms|hello|team|admin|postmaster|notifications)@/i;
       const EMAIL_RE = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
@@ -172,6 +183,246 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         setQuota(detail.planValue || detail.planLabel, rem);
       };
       window.__museSaveDetail = saveDetail;
+
+      const SCHED_CACHE_KEY = '__muse_cached_scheduled_tasks_v1__';
+      const SCHED_SIGNAL_RE = /scheduled_task|scheduledTask|ScheduledTask|upcoming_task|upcomingTask|UpcomingTask|recurring_task|recurringTask|goal_scheduled_task|GoalScheduledTask|cron_expression|cronExpression|recurrence_rule|recurrenceRule|next_run_at|nextRunAt|next_execution_at|nextExecutionAt|schedule_description|scheduleDescription|schedule_text|scheduleText|human_agent_tasks|humanAgentTasks/i;
+      const SCHED_SKIP_KEYS = new Set([
+        'messages', 'message', 'conversation', 'conversations', 'turns', 'history',
+        'tool_calls', 'toolCalls', 'deltas', 'delta', 'chunks', 'embeddings', 'style', 'styles',
+        '_owner', '_store', 'return', 'sibling', 'child', 'alternate', 'stateNode'
+      ]);
+      const SCHED_CONTAINER_KEY_RE = /(?:scheduled_?tasks?|upcoming_?tasks?|recurring_?tasks?|goal_?scheduled_?tasks?|cron_?jobs?|automations?|routines?|reminders?|human_?agent_?tasks?)/i;
+      const SCHED_TYPE_RE = /(?:scheduled_?task|upcoming_?task|recurring_?task|goal_?scheduled_?task|cron_?job|automation|routine)/i;
+      const UUID_ONLY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+      const fmtSchedTime = (raw) => {
+        if (raw == null || raw === '') return '';
+        let d = null;
+        if (typeof raw === 'number' && Number.isFinite(raw) && raw > 1000000000) {
+          d = new Date(raw > 100000000000 ? raw : raw * 1000);
+        } else if (typeof raw === 'string') {
+          const s = raw.trim();
+          if (/^\d{10,13}$/.test(s)) {
+            const n = Number(s);
+            d = new Date(n > 100000000000 ? n : n * 1000);
+          } else if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+            d = new Date(s);
+          } else {
+            return s.slice(0, 40);
+          }
+        }
+        if (!d || Number.isNaN(d.getTime())) return '';
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mi = String(d.getMinutes()).padStart(2, '0');
+        return `${mm}-${dd} ${hh}:${mi}`;
+      };
+
+      const fmtSchedSpec = (val) => {
+        if (!val) return '';
+        if (typeof val === 'string') return val.replace(/\s+/g, ' ').trim().slice(0, 64);
+        if (typeof val === 'object' && !Array.isArray(val)) {
+          const parts = [];
+          for (const k of ['description', 'label', 'text', 'human', 'summary', 'cron', 'cron_expression', 'cronExpression', 'rrule', 'frequency', 'cadence', 'interval', 'time', 'timeOfDay', 'time_of_day']) {
+            if (typeof val[k] === 'string' && val[k].trim()) parts.push(val[k].trim());
+          }
+          if (parts.length) return parts.slice(0, 2).join(' · ').slice(0, 64);
+        }
+        return '';
+      };
+
+      const normalizeSchedStatus = (node) => {
+        const raw = node.status ?? node.state ?? node.task_status ?? node.taskStatus;
+        if (typeof raw === 'string' && raw.trim()) {
+          const low = raw.trim().toLowerCase();
+          if (low === 'deleted' || low === 'cancelled' || low === 'canceled' || low === 'archived') return '__drop__';
+          if (low === 'active' || low === 'enabled' || low === 'scheduled' || low === 'running' || low === 'pending' || low === 'upcoming') return 'Enabled';
+          if (low === 'paused' || low === 'disabled' || low === 'inactive') return 'Paused';
+          if (low === 'completed' || low === 'done' || low === 'finished') return 'Completed';
+          return raw.trim().slice(0, 24);
+        }
+        if (node.is_deleted === true || node.deleted === true) return '__drop__';
+        if (node.paused === true || node.is_paused === true || node.isPaused === true) return 'Paused';
+        if (node.enabled === false || node.is_enabled === false || node.isEnabled === false || node.active === false || node.is_active === false || node.isActive === false) return 'Paused';
+        return 'Enabled';
+      };
+
+      const extractScheduledTasksFromNode = (root, out, seen, sourceLabel) => {
+        if (!root || typeof root !== 'object') return;
+        const visited = new WeakSet();
+        let steps = 0;
+        const isBillingOrPlanObj = (node) => {
+          try {
+            if ('subscription' in node || 'subscriptionType' in node || 'subscription_type' in node ||
+                'price' in node || 'currency' in node || 'billing_cycle' in node || 'billingCycle' in node ||
+                'plan_id' in node || 'planId' in node || 'quotaStatus' in node || 'quota_status' in node ||
+                'percentUsed' in node || 'percent_used' in node || 'topupBalance' in node || 'topup_balance' in node) return true;
+            const tn = String(node.__typename || node.type || '');
+            if (/subscription|billing|plan|tier|price|invoice|quota|usage/i.test(tn)) return true;
+          } catch (_) { return true; }
+          return false;
+        };
+        const walk = (node, depth, inTaskContainer) => {
+          if (!node || typeof node !== 'object' || depth > 10 || steps > 1200 || out.length >= 30) return;
+          try {
+            if (typeof Node !== 'undefined' && node instanceof Node) return;
+            if (typeof Window !== 'undefined' && node instanceof Window) return;
+            if (node === window || node === document) return;
+          } catch (_) { return; }
+          try {
+            if (visited.has(node)) return;
+            visited.add(node);
+          } catch (_) { return; }
+          steps++;
+          if (Array.isArray(node)) {
+            for (let i = 0; i < node.length && i < 60 && out.length < 30; i++) {
+              try { walk(node[i], depth + 1, inTaskContainer); } catch (_) {}
+            }
+            return;
+          }
+          try {
+            if (isBillingOrPlanObj(node)) return;
+            const typeStr = String(node.__typename || node.type || node.kind || '');
+            const isExplicitType = SCHED_TYPE_RE.test(typeStr);
+            const hasStrongScheduleField = Boolean(
+              node.cron != null || node.cron_expression != null || node.cronExpression != null ||
+              node.rrule != null || node.recurrence != null || node.recurrence_rule != null || node.recurrenceRule != null ||
+              node.schedule_text != null || node.scheduleText != null ||
+              node.schedule_description != null || node.scheduleDescription != null ||
+              node.schedule_label != null || node.scheduleLabel != null ||
+              node.next_run_at != null || node.nextRunAt != null ||
+              node.next_execution_at != null || node.nextExecutionAt != null ||
+              node.scheduled_at != null || node.scheduledAt != null ||
+              node.scheduled_for != null || node.scheduledFor != null ||
+              node.trigger_at != null || node.triggerAt != null ||
+              node.is_recurring === true || node.isRecurring === true
+            );
+            const hasContextScheduleField = (isExplicitType || inTaskContainer) && Boolean(
+              node.schedule != null || node.cadence != null || node.frequency != null
+            );
+            if (hasStrongScheduleField || hasContextScheduleField || isExplicitType || inTaskContainer) {
+              let title = '';
+              for (const tk of ['title', 'name', 'label', 'summary', 'task_name', 'taskName', 'goal_title', 'goalTitle', 'subject', 'prompt', 'instruction', 'instructions', 'description']) {
+                const tv = node[tk];
+                if (typeof tv === 'string' && tv.trim().length >= 2) {
+                  const cand = tv.replace(/\s+/g, ' ').trim();
+                  if (!/^https?:\/\//i.test(cand) && !UUID_ONLY_RE.test(cand)) {
+                    title = cand.slice(0, 90);
+                    break;
+                  }
+                }
+              }
+              const nextRun = fmtSchedTime(
+                node.next_run_at ?? node.nextRunAt ?? node.next_execution_at ?? node.nextExecutionAt ??
+                node.scheduled_at ?? node.scheduledAt ?? node.scheduled_for ?? node.scheduledFor ??
+                node.trigger_at ?? node.triggerAt ?? node.run_at ?? node.runAt
+              );
+              let schedule =
+                fmtSchedSpec(node.schedule_description ?? node.scheduleDescription) ||
+                fmtSchedSpec(node.schedule_text ?? node.scheduleText) ||
+                fmtSchedSpec(node.schedule_label ?? node.scheduleLabel) ||
+                fmtSchedSpec(node.recurrence_description ?? node.recurrenceDescription) ||
+                fmtSchedSpec(node.schedule) ||
+                fmtSchedSpec(node.recurrence_rule ?? node.recurrenceRule ?? node.recurrence) ||
+                fmtSchedSpec(node.rrule) ||
+                fmtSchedSpec(node.cron_expression ?? node.cronExpression ?? node.cron) ||
+                fmtSchedSpec(node.cadence ?? node.frequency ?? node.interval);
+              if (!schedule && nextRun) schedule = 'Next ' + nextRun;
+              if (title && (schedule || isExplicitType || inTaskContainer)) {
+                const status = normalizeSchedStatus(node);
+                if (status !== '__drop__') {
+                  const key = title.toLowerCase();
+                  if (!seen.has(key)) {
+                    seen.add(key);
+                    out.push({
+                      title,
+                      schedule: schedule || 'Scheduled',
+                      status,
+                      nextRun: nextRun || '',
+                      source: sourceLabel || 'live',
+                    });
+                  }
+                }
+              }
+            }
+            const keys = Object.keys(node);
+            for (let i = 0; i < keys.length && i < 48 && out.length < 30; i++) {
+              const k = keys[i];
+              if (SCHED_SKIP_KEYS.has(k)) continue;
+              let v;
+              try { v = node[k]; } catch (_) { continue; }
+              if (v && typeof v === 'object') {
+                walk(v, depth + 1, inTaskContainer || SCHED_CONTAINER_KEY_RE.test(k));
+              }
+            }
+          } catch (_) {}
+        };
+        walk(root, 0, false);
+      };
+
+      const SCHED_CACHE_TTL_MS = 10 * 60 * 1000;
+      const mergeScheduledTasksCache = (found, sourceLabel, replaceSource) => {
+        if (!Array.isArray(found)) return;
+        if (found.length === 0 && !replaceSource) return;
+        const existing = Array.isArray(window.__museScheduledTasks) ? window.__museScheduledTasks : [];
+        const byKey = new Map();
+        for (const item of existing) {
+          if (!item || !item.title) continue;
+          if (replaceSource && item.source === sourceLabel) continue;
+          byKey.set(String(item.title).toLowerCase(), item);
+        }
+        for (const item of found) {
+          if (!item || !item.title) continue;
+          byKey.set(String(item.title).toLowerCase(), {
+            title: String(item.title).slice(0, 90),
+            schedule: String(item.schedule || 'Scheduled').slice(0, 64),
+            status: String(item.status || 'Enabled').slice(0, 24),
+            nextRun: String(item.nextRun || '').slice(0, 40),
+            source: sourceLabel || item.source || 'live',
+          });
+        }
+        const merged = Array.from(byKey.values()).slice(0, 40);
+        window.__museScheduledTasks = merged;
+        try {
+          localStorage.setItem(SCHED_CACHE_KEY, JSON.stringify({ updatedAtMs: Date.now(), tasks: merged }));
+        } catch (_) {}
+      };
+
+      const inspectScheduledText = (txt, sourceLabel) => {
+        if (typeof txt !== 'string' || txt.length < 16 || txt.length > 260000) return 0;
+        if (!SCHED_SIGNAL_RE.test(txt)) return 0;
+        const out = [];
+        const seen = new Set();
+        try {
+          extractScheduledTasksFromNode(JSON.parse(txt), out, seen, sourceLabel);
+        } catch (_) {
+          const lines = txt.split('\n');
+          for (let i = 0; i < lines.length && i < 500 && out.length < 30; i++) {
+            const line = lines[i];
+            if (!line || !SCHED_SIGNAL_RE.test(line)) continue;
+            const idx = line.indexOf(':');
+            const rest = (idx > 0 && idx < 16) ? line.slice(idx + 1).trim() : line.trim();
+            if (rest.startsWith('{') || rest.startsWith('[')) {
+              try { extractScheduledTasksFromNode(JSON.parse(rest), out, seen, sourceLabel); } catch (_) {}
+            }
+          }
+        }
+        if (out.length > 0) mergeScheduledTasksCache(out, sourceLabel);
+        return out.length;
+      };
+
+      window.__museExtractScheduledTasksFromNode = extractScheduledTasksFromNode;
+      window.__museMergeScheduledTasks = mergeScheduledTasksCache;
+      try {
+        const cachedRaw = localStorage.getItem(SCHED_CACHE_KEY);
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw);
+          if (parsed && Array.isArray(parsed.tasks) && parsed.tasks.length > 0 && (!parsed.updatedAtMs || (Date.now() - parsed.updatedAtMs) < SCHED_CACHE_TTL_MS)) {
+            window.__museScheduledTasks = parsed.tasks.slice(0, 40);
+          }
+        }
+      } catch (_) {}
 
       const mapMuseSub = (node) => {
         if (!node || typeof node !== 'object') return null;
@@ -312,7 +563,6 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
 
       const scanTpChunk = (chunk) => {
         if (!Array.isArray(chunk)) return;
-        if (window.__museSubActionId && window.__musePreloadModId && window.__museSubModId) return;
         for (let i = 0; i < chunk.length; i++) {
           const item = chunk[i];
           if (Array.isArray(item)) { scanTpChunk(item); continue; }
@@ -334,6 +584,18 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
                 if (!Array.isArray(window.__museProfileActions)) window.__museProfileActions = [];
                 if (!window.__museProfileActions.includes(mp[1]) && window.__museProfileActions.length < 6) {
                   window.__museProfileActions.push(mp[1]);
+                }
+              }
+              const reSched = /createServerReference\)\("([0-9a-f]{32,64})"[^)]*"((?:fetch|get|list|load)[A-Za-z0-9_]*(?:Scheduled|Upcoming|Recurring|Cron|GoalScheduled|Automation)[A-Za-z0-9_]*Action)"\)/g;
+              let ms;
+              while ((ms = reSched.exec(src)) !== null) {
+                if (!Array.isArray(window.__museScheduledActions)) window.__museScheduledActions = [];
+                if (!window.__museScheduledActions.some((x) => x.id === ms[1]) && window.__museScheduledActions.length < 8) {
+                  window.__museScheduledActions.push({
+                    id: ms[1],
+                    name: ms[2],
+                    modId: (i > 0 && typeof chunk[i - 1] === 'number') ? chunk[i - 1] : null
+                  });
                 }
               }
             }
@@ -374,6 +636,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
                   setTimeout(() => {
                     if (typeof window.__museRefreshBackendQuota === 'function') window.__museRefreshBackendQuota(false);
                     if (typeof window.__museRefreshIdentity === 'function') window.__museRefreshIdentity();
+                    if (typeof window.__museRefreshScheduledTasks === 'function') window.__museRefreshScheduledTasks(false);
                   }, 1200);
                 } else {
                   tpRuntime = val;
@@ -385,7 +648,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
 
         window.__museVerifySession = async (force) => {
           if (authCheck.inflight) return;
-          const cooldown = authCheck.status === 'ok' ? 120000 : 15000;
+          const cooldown = (authCheck.status === 'ok' && !(authCheck.failCount > 0)) ? 120000 : 15000;
           if (!force && authCheck.checkedAt && Date.now() - authCheck.checkedAt < cooldown) return;
           const fetchFn = typeof origFetch === 'function' ? origFetch : window.fetch;
           if (typeof fetchFn !== 'function') return;
@@ -396,7 +659,8 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
             if (r1 && r1.ok) {
               try { r1.clone().text().then(inspectText).catch(() => {}); } catch (_) {}
               const r2 = await fetchFn.call(window, '/api/auth/check', { method: 'POST', credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } });
-              if (r2 && (r2.status === 401 || r2.status === 403)) { markAuthInvalid('auth_check_' + r2.status); return; }
+              // Only HTTP 401 confirms an expired session; 403 can be transient WAF/proxy/CSRF and must not log out.
+              if (r2 && r2.status === 401) { markAuthInvalid('auth_check_401'); return; }
               if (r2 && r2.ok) { try { r2.clone().text().then(inspectText).catch(() => {}); } catch (_) {} markAuthOk(); return; }
             }
             authCheck.checkedAt = Date.now();
@@ -455,11 +719,8 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
               const mapped = mapMuseSub(res);
               if (mapped) { markAuthOk(); window.__museQuotaFetchedAt = Date.now(); saveDetail(mapped); }
             }
-          } catch (err) {
-            const msg = String(err && (err.message || err));
-            if (/401|403|unauthenticated|unauthorized|authentication required|checkpoint/i.test(msg)) {
-              markAuthInvalid('muse_sub_auth');
-            }
+          } catch (_) {
+            // Do not invalidate login status when a Turbopack subscription action fails (e.g. rotated action hash or transient network/403 error).
           } finally {
             window.__museQuotaInflight = false;
           }
@@ -515,6 +776,72 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           }
         };
 
+        window.__museRefreshScheduledTasks = async (force) => {
+          if (window.__museSchedInflight) return;
+          if (!force && window.__museSchedFetchedAt && Date.now() - window.__museSchedFetchedAt < 45000) return;
+          window.__museSchedInflight = true;
+          try {
+            const tpGlobal = globalThis.TURBOPACK;
+            if (!tpGlobal || Array.isArray(tpGlobal) || typeof tpGlobal.push !== 'function') return;
+            if (!window.__museTp) {
+              tpGlobal.push(['__muse_init__', 999999991, (ctx) => { window.__museTp = ctx; }]);
+              tpGlobal.push(['__muse_run__', { otherChunks: [], runtimeModuleIds: [999999991] }]);
+            }
+            const tp = window.__museTp;
+            if (!tp) return;
+            if ((!Array.isArray(window.__museScheduledActions) || window.__museScheduledActions.length === 0) && !window.__museSchedScriptsScanned) {
+              window.__museSchedScriptsScanned = true;
+              const reSched = /createServerReference\)\("([0-9a-f]{32,64})"[^)]*"((?:fetch|get|list|load)[A-Za-z0-9_]*(?:Scheduled|Upcoming|Recurring|Cron|GoalScheduled|Automation)[A-Za-z0-9_]*Action)"\)/g;
+              for (const sc of Array.from(document.querySelectorAll('script[src*="/_next/static/"]'))) {
+                if (!sc.src) continue;
+                try {
+                  const txt = await origFetch.call(window, sc.src, { cache: 'force-cache' }).then((r) => r.text());
+                  if (!txt.includes('createServerReference')) continue;
+                  let m;
+                  while ((m = reSched.exec(txt)) !== null) {
+                    if (!Array.isArray(window.__museScheduledActions)) window.__museScheduledActions = [];
+                    if (!window.__museScheduledActions.some((x) => x.id === m[1]) && window.__museScheduledActions.length < 8) {
+                      window.__museScheduledActions.push({ id: m[1], name: m[2], modId: null });
+                    }
+                  }
+                } catch (_) {}
+              }
+            }
+            const actions = Array.isArray(window.__museScheduledActions) ? window.__museScheduledActions : [];
+            if (actions.length === 0) return;
+            let callServerFn = null;
+            if (tp.c && typeof tp.c.values === 'function') {
+              for (const m of tp.c.values()) {
+                if (m && m.exports && typeof m.exports.callServer === 'function') { callServerFn = m.exports.callServer; break; }
+              }
+            }
+            const found = [];
+            const seen = new Set();
+            let succeededCount = 0;
+            for (const act of actions) {
+              try {
+                let res = null;
+                if (act.modId != null && typeof tp.i === 'function') {
+                  const mod = tp.i(act.modId);
+                  const fn = mod && (mod[act.name] || mod.default || Object.values(mod).find((x) => typeof x === 'function'));
+                  if (typeof fn === 'function') res = await fn();
+                } else if (callServerFn) {
+                  res = await callServerFn(act.id, []);
+                }
+                if (res != null) {
+                  succeededCount++;
+                  extractScheduledTasksFromNode(res, found, seen, 'action');
+                }
+              } catch (_) {}
+            }
+            window.__museSchedFetchedAt = Date.now();
+            if (succeededCount > 0) mergeScheduledTasksCache(found, 'action', true);
+          } catch (_) {}
+          finally {
+            window.__museSchedInflight = false;
+          }
+        };
+
         if (typeof origFetch === 'function') {
           const prevFetch = window.fetch;
           window.fetch = function(...args) {
@@ -523,21 +850,20 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
             p.then((res) => {
               try {
                 let reqPath = null;
+                let sameOriginPath = null;
                 try {
                   const parsedUrl = new URL(reqUrl || '', location.origin);
-                  if (parsedUrl.origin === location.origin && parsedUrl.pathname.startsWith('/api/')) reqPath = parsedUrl.pathname;
+                  if (parsedUrl.origin === location.origin) {
+                    sameOriginPath = parsedUrl.pathname;
+                    if (parsedUrl.pathname.startsWith('/api/')) reqPath = parsedUrl.pathname;
+                  }
                 } catch (_) {}
                 const ct = (res.headers && res.headers.get('content-type')) || '';
                 if (reqPath && reqPath !== '/api/logout' && reqPath !== '/api/auth/checkpoint/terminate' && !reqPath.startsWith('/api/falco') && reqPath !== '/api/metaconfig/exposure_sessionless' && !reqPath.startsWith('/api/marketing/')) {
-                  if (res.status === 401) markAuthInvalid('http_401');
-                  else if (res.status === 403) {
-                    if (reqPath === '/api/auth/check') markAuthInvalid('auth_check_403');
-                    else if (ct.includes('json')) {
-                      res.clone().text().then((body) => {
-                        if (/"type"\s*:\s*"checkpointRequired"|"error"\s*:\s*"Authentication required"|"invalidation"/i.test(body)) markAuthInvalid('auth_403');
-                      }).catch(() => {});
-                    }
-                  } else if (res.ok && (reqPath === '/api/client-version' || reqPath === '/api/auth/check' || reqPath.startsWith('/api/messages') || reqPath.startsWith('/api/chat'))) {
+                  // Only core auth endpoints returning 401 may increment auth failure count; never invalidate on arbitrary /api/* connector/widget 401/403s.
+                  if (res.status === 401 && (reqPath === '/api/client-version' || reqPath === '/api/auth/check')) {
+                    markAuthInvalid('core_auth_401');
+                  } else if (res.ok && (reqPath === '/api/client-version' || reqPath === '/api/auth/check' || reqPath.startsWith('/api/messages') || reqPath.startsWith('/api/chat') || reqPath.startsWith('/api/conversations') || reqPath.startsWith('/api/threads'))) {
                     markAuthOk();
                   }
                 }
@@ -545,6 +871,10 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
                 const isAccountMetaPath = !!(reqPath && /auth|account|profile|user|viewer|me\b|settings|billing|subscription|quota|usage|credit|client-version/i.test(reqPath));
                 if (reqPath && !isChatTraffic && isAccountMetaPath && res.status !== 204 && !ct.includes('event-stream') && !ct.includes('ndjson') && !ct.includes('text/x-component') && (ct.includes('json') || ct.includes('text/plain'))) {
                   res.clone().text().then(inspectText).catch(() => {});
+                }
+                const isNoisyPath = !!(sameOriginPath && (sameOriginPath.startsWith('/_next/static/') || sameOriginPath.startsWith('/api/falco') || sameOriginPath.startsWith('/api/marketing/') || sameOriginPath === '/api/logout'));
+                if (sameOriginPath && !isNoisyPath && res.ok && res.status !== 204 && !ct.includes('event-stream') && !ct.includes('ndjson') && (ct.includes('json') || ct.includes('text/x-component') || ct.includes('text/plain'))) {
+                  res.clone().text().then((body) => { inspectScheduledText(body, 'fetch'); }).catch(() => {});
                 }
                 if (reqUrl.includes('/api/chat') || reqUrl.includes('/api/messages')) {
                   clearTimeout(window.__musePostChatTimer);
@@ -562,17 +892,21 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         if (typeof OrigWS === 'function') {
           const WS_QUOTA_RE = /percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits/;
           let lastWsInspectAt = 0;
+          let lastWsSchedAt = 0;
           window.WebSocket = new Proxy(OrigWS, {
             construct(target, args, newTarget) {
               const ws = Reflect.construct(target, args, newTarget);
               ws.addEventListener('message', (ev) => {
                 const data = ev.data;
-                if (typeof data !== 'string' || data.length < 16 || data.length > 120000) return;
+                if (typeof data !== 'string' || data.length < 16 || data.length > 260000) return;
                 const now = Date.now();
-                if (now - lastWsInspectAt < 3000) return;
-                if (WS_QUOTA_RE.test(data)) {
+                if (data.length <= 120000 && now - lastWsInspectAt >= 3000 && WS_QUOTA_RE.test(data)) {
                   lastWsInspectAt = now;
                   inspectText(data);
+                }
+                if (now - lastWsSchedAt >= 1500 && SCHED_SIGNAL_RE.test(data)) {
+                  lastWsSchedAt = now;
+                  inspectScheduledText(data, 'ws');
                 }
               });
               return ws;
@@ -1379,10 +1713,21 @@ pub const IDENTITY_PROBE_JS: &str = r####"  (() => {
       }
       if (!isMuse) return mk({});
 
-      const hasComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).some((el) => !el.disabled && el.offsetParent !== null && el.getBoundingClientRect().width > 120);
+      const hasComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).some((el) => {
+        if (el.disabled) return false;
+        try { const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden') return false; } catch (_) {}
+        return el.getBoundingClientRect().width > 120 || document.hidden;
+      });
+      const hasAppChrome = !!(document.querySelector('[data-hatch-avatar-host], [data-hatch-media-owner="avatar-layer"], nav a[href*="/settings"], a[href*="/spaces"], button[aria-label*="New chat" i], button[aria-label*="新对话"]'));
       if (/^\/(login|signin|signup|auth)\b/.test(path)) return mk({ loggedOut: true });
       const isSettingsPath = /^\/(settings|profile|account)\b/.test(path);
-      if (!hasComposer && !isSettingsPath && /登录或创建账户|登录\s*Muse|Log in to Muse|Log in or sign up|Continue with email|输入验证码|verification code/i.test(getBodyText())) return mk({ loggedOut: true });
+      const hasLoginForm = !!document.querySelector('input[type="email"], input[name="email"], input[autocomplete="email"], input[autocomplete="username"], input[autocomplete="one-time-code"]');
+      if (!hasComposer && !hasAppChrome && !isSettingsPath && hasLoginForm) {
+        const bt = getBodyText();
+        if (bt.length < 4000 && /登录或创建账户|Log in or create an account|Log in to Muse|Log in or sign up|Continue with email|Continue with Meta/i.test(bt)) {
+          return mk({ loggedOut: true });
+        }
+      }
       if (/^\/blocked\b/.test(path)) return mk({ pageError: '账号需安全验证或受限，请在右侧页面处理' });
 
       const isDegradedSettings = isSettingsPath && (() => {
@@ -1399,11 +1744,11 @@ pub const IDENTITY_PROBE_JS: &str = r####"  (() => {
 
       if (isDegradedSettings) {
         if (!window.__museAuthCheck || window.__museAuthCheck.inflight || !window.__museAuthCheck.checkedAt) return mk({});
-        if (window.__museAuthCheck.status === 'invalid') return mk({ loggedOut: true, staleSession: true });
+        if (window.__museAuthCheck.status === 'invalid' && (window.__museAuthCheck.failCount || 0) >= 2) return mk({ loggedOut: true, staleSession: true });
         return mk({ pageError: '登录态异常，请退出或清理重登' });
       }
-      if (!hasComposer && window.__museAuthCheck && window.__museAuthCheck.status === 'invalid') return mk({ loggedOut: true, staleSession: true });
-      if (!hasComposer && !/^\/(settings|profile|account)\b/.test(path) && (!window.__museAuthCheck || window.__museAuthCheck.status !== 'ok')) return mk({});
+      if (!hasComposer && !hasAppChrome && window.__museAuthCheck && window.__museAuthCheck.status === 'invalid' && (window.__museAuthCheck.failCount || 0) >= 2) return mk({ loggedOut: true, staleSession: true });
+      if (!hasComposer && !hasAppChrome && !/^\/(settings|profile|account)\b/.test(path) && (!window.__museAuthCheck || window.__museAuthCheck.status !== 'ok')) return mk({});
 
       if (window.__museApiEmail) cands.push(window.__museApiEmail);
 
@@ -1437,7 +1782,7 @@ pub const IDENTITY_PROBE_JS: &str = r####"  (() => {
         if (window.__museAvatarData && (Date.now() - (window.__museAvatarAt || 0) < 300000)) {
           return window.__museAvatarData;
         }
-        const selectors = [
+        const primarySelectors = [
           '[data-hatch-media-owner="avatar-layer"]',
           '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) video',
           '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) img',
@@ -1452,24 +1797,33 @@ pub const IDENTITY_PROBE_JS: &str = r####"  (() => {
           'header [class*="avatar" i] img',
           'nav [class*="avatar" i] img',
           'button[aria-label*="Profile" i] img',
-          'button[aria-label*="Account" i] img',
-          'img[src^="blob:"]',
+          'button[aria-label*="Account" i] img'
+        ];
+        // Generic avatar-class images only as a last resort, and never
+        // a bare blob: image: sidebar icons are blob: too and were
+        // being grabbed as account avatars.
+        const fallbackSelectors = [
           '[class*="avatar" i] img'
         ];
-        let target = null;
-        for (const sel of selectors) {
-          const isHatch = sel.includes('hatch');
-          const list = document.querySelectorAll(sel);
-          for (const el of list) {
-            if (el.closest && el.closest('.landing-rebus-avatar-slot')) continue;
-            const r = el.getBoundingClientRect();
-            if (!isHatch && (r.width < 16 || r.height < 16 || r.width > 520 || Math.abs(r.width - r.height) > 64)) continue;
-            if (isHatch && r.width > 520) continue;
-            if (el.tagName === 'VIDEO' && el.readyState >= 2 && el.videoWidth > 0) { target = el; break; }
-            if (el.tagName === 'IMG' && el.complete && el.naturalWidth > 0) { target = el; break; }
+        const pickFrom = (selList) => {
+          for (const sel of selList) {
+            const isHatch = sel.includes('hatch');
+            const list = document.querySelectorAll(sel);
+            for (const el of list) {
+              if (el.closest && el.closest('.landing-rebus-avatar-slot')) continue;
+              if (!isHatch && el.closest && el.closest('article, [data-testid*="message" i], [class*="emoji" i], [class*="sticker" i]')) continue;
+              const r = el.getBoundingClientRect();
+              if (!isHatch && (r.width < 24 || r.height < 24 || r.width > 520 || Math.abs(r.width - r.height) > 64)) continue;
+              if (isHatch && r.width > 520) continue;
+              if (el.tagName === 'VIDEO' && el.readyState >= 2 && el.videoWidth > 0) return el;
+              if (el.tagName === 'IMG' && el.complete && el.naturalWidth > 0) return el;
+            }
           }
-          if (target) break;
-        }
+          return null;
+        };
+        let target = pickFrom(primarySelectors);
+        if (!target && window.__museApiAvatar) return window.__museApiAvatar;
+        if (!target) target = pickFrom(fallbackSelectors);
         if (!target) return window.__museApiAvatar || window.__museAvatarData || '';
         const isVideo = target.tagName === 'VIDEO';
         const baseSrc = target.currentSrc || target.src || target.poster || (isVideo ? 'live-video' : '');
@@ -1620,15 +1974,411 @@ pub fn timezone_override_js(tz: &str) -> String {
     })();"####.replace("__TZ__", &tz_json)
 }
 
-pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &str) -> String {
-  let a_json = serde_json::to_string(adapter).unwrap_or_else(|_| "{}".into());
-  let j_json = serde_json::to_string(job_id).unwrap_or_else(|_| "\"\"".into());
-  let p_json = serde_json::to_string(prompt_text).unwrap_or_else(|_| "\"\"".into());
+pub fn build_group_thread_probe_js(adapter: &SiteAdapterConfig) -> String {
+  let payload_json = serde_json::json!({ "adapter": adapter }).to_string();
   r####"    (() => {
       try {
-        const adapter = __ADAPTER__;
-        const jobId = __JOB_ID__;
-        const promptText = __PROMPT__;
+        const adapter = (__PAYLOAD__).adapter;
+        const isVis = (el, minW = 16, minH = 12) => {
+          if (!el || !el.isConnected) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width < minW || r.height < minH) return false;
+          let cur = el;
+          for (let d = 0; cur && cur.nodeType === 1 && d < 8; d++) {
+            try {
+              const st = getComputedStyle(cur);
+              if (st.display === 'none' || st.visibility === 'hidden') return false;
+              const op = parseFloat(st.opacity);
+              if (!Number.isNaN(op) && op < 0.05) return false;
+            } catch (_) {}
+            cur = cur.parentElement;
+          }
+          return true;
+        };
+        const isUsableComposer = (el) => {
+          if (!el || el.disabled || el.readOnly) return false;
+          if (el.getAttribute('aria-disabled') === 'true') return false;
+          if (el.getAttribute('contenteditable') === 'false') return false;
+          const type = (el.getAttribute('type') || '').toLowerCase();
+          if (type === 'hidden' || type === 'password' || type === 'email' || type === 'search') return false;
+          const ph = ((el.getAttribute('placeholder') || el.getAttribute('aria-label') || '') + '').toLowerCase();
+          if (/\b(search|filter)\b|搜索|搜尋|筛选|篩選/.test(ph)) return false;
+          return isVis(el, 80, 16);
+        };
+        let composer = null;
+        for (const sel of (adapter.composerSelectors || [])) {
+          if (!sel) continue;
+          try {
+            const matched = Array.from(document.querySelectorAll(sel)).filter(isUsableComposer);
+            if (matched.length > 0) {
+              matched.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+              composer = matched[0];
+              break;
+            }
+          } catch (_) {}
+        }
+        if (!composer) {
+          const candidates = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
+            .filter((el) => isUsableComposer(el) && isVis(el, 100, 16));
+          candidates.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+          composer = candidates[0] || null;
+        }
+        const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim();
+        // Require a creation verb, the word 新, or a leading +: a bare
+        // 旁聊/對話/聊天 control usually opens a drawer/list and must not be
+        // treated as a new-thread entry.
+        const newThreadRe = /^(?:(?:副聊天室|旁聊)\s*[+＋]|[+＋]\s*(?:副聊天室|旁聊|对话|對話|聊天|新建|新增|new)|(?:新建|建立|新增|开始|開始|发起|發起|开启|開啟|创建|創建|开|開)\s*新?(?:副聊天室|旁聊|对话|對話|聊天)|新(?:副聊天室|旁聊|对话|對話|聊天)|(?:new|create|start|open)\s+(?:side\s+)?(?:chat|conversation|thread)|新建|新增|new)\s*(?:[+＋›>])?$/i;
+        let hasNewChatButton = false;
+        for (const sel of (adapter.newChatSelectors || [])) {
+          if (!sel) continue;
+          try {
+            if (Array.from(document.querySelectorAll(sel)).some((el) => isVis(el, 14, 14) && !el.disabled && el.getAttribute('aria-disabled') !== 'true')) {
+              hasNewChatButton = true;
+              break;
+            }
+          } catch (_) {}
+        }
+        if (!hasNewChatButton) {
+          hasNewChatButton = Array.from(document.querySelectorAll('button, a, [role="button"], [role="menuitem"], [role="option"], [role="tab"]'))
+            .some((el) => isVis(el, 14, 14) && !el.disabled && el.getAttribute('aria-disabled') !== 'true'
+              && (newThreadRe.test(clean((el.innerText || '').split(/\r?\n/)[0] || ''))
+                || newThreadRe.test(clean(el.getAttribute('aria-label') || el.getAttribute('title') || ''))));
+        }
+        const path = (location.pathname || '').toLowerCase();
+        const loginInputs = document.querySelectorAll('input[type="password"], input[type="email"]');
+        let hasLoginForm = false;
+        for (const inp of loginInputs) { if (isVis(inp, 40, 18)) { hasLoginForm = true; break; } }
+        // loggedOut is strong evidence only (auth check invalid or a login
+        // route). A visible email/password field is reported separately as
+        // hasLoginForm: it also appears on settings/profile pages, so the
+        // Rust side requires it to persist before calling it logged out.
+        const loggedOut = Boolean(
+          (window.__museAuthCheck && window.__museAuthCheck.status === 'invalid')
+          || /^\/(login|signin|signup|auth)\b/.test(path)
+        );
+        const bodyTxt = (document.body && document.body.innerText) || '';
+        // Only a retry control corroborates a page error. A visible
+        // 退出/Log out control is normal chrome on healthy pages and must
+        // not turn chat content like a lone "Not found" line into an error.
+        const hasRetryBtn = Array.from(document.querySelectorAll('button, a, [role="button"]')).some((el) => {
+          if (!isVis(el, 16, 12)) return false;
+          const label = clean(el.innerText || el.getAttribute('aria-label') || '');
+          return /^(?:重试|重試|再試一次|Try again|Retry)$/i.test(label);
+        });
+        const pageError = Boolean(
+          /^\/blocked\b/.test(path)
+          || (/(?:^|\n)\s*(?:出错了|出錯了|Something went wrong|Application Error|应用出错|應用出錯|页面不存在|頁面不存在|Page not found|Not found)\s*(?:\n|$)/i.test(bodyTxt) && hasRetryBtn)
+        );
+        // DOM evidence for "this is an empty/new conversation": count real
+        // message nodes (adapter assistant selectors plus role/bubble
+        // markers, excluding page chrome) and measure message-list text.
+        // The Rust side compares these before/after a new-chat click; an
+        // unknown selector set yields 0/-1 and simply never proves emptiness
+        // by itself.
+        const messageNodes = new Set();
+        const messageSelectors = [...(adapter.assistantMessageSelectors || []),
+          '[data-message-author-role]', '[data-role="user"]', '[data-role="assistant"]', '[data-testid="message-bubble"]', '[data-testid="message-text"]', '[data-testid="user-message"]', '[data-testid="assistant-message"]'];
+        for (const sel of messageSelectors) {
+          if (!sel) continue;
+          try {
+            document.querySelectorAll(sel).forEach((el) => {
+              if (el.closest && el.closest('nav, aside, header, footer, form')) return;
+              if (isVis(el, 20, 12)) messageNodes.add(el);
+            });
+          } catch (_) {}
+        }
+        // Fallback visible-text measurement for layouts without <main> or a
+        // recognised message list. Count text nodes only, excluding
+        // navigation/sidebar/header/footer/form chrome and button labels,
+        // so chat titles in a drawer do not inflate a blank side chat while
+        // a real transcript still measures large.
+        const visibleTextLength = (root, cap = 6000) => {
+          if (!root) return -1;
+          let total = 0;
+          try {
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            let node = walker.nextNode();
+            while (node) {
+              const parent = node.parentElement;
+              const text = clean(node.nodeValue || '');
+              if (text && parent) {
+                const excluded = parent.closest
+                  && parent.closest('nav, aside, header, footer, form, script, style, noscript, [role="navigation"], [aria-hidden="true"], button, a, [role="button"], [role="menuitem"], [role="tab"]');
+                const inComposer = composer && composer.contains && composer.contains(parent);
+                let visible = true;
+                try {
+                  if (typeof parent.checkVisibility === 'function') {
+                    visible = parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+                  } else {
+                    const st = getComputedStyle(parent);
+                    visible = st.display !== 'none' && st.visibility !== 'hidden';
+                  }
+                } catch (_) {}
+                if (!excluded && !inComposer && visible) {
+                  total += text.length;
+                  if (total >= cap) return total;
+                }
+              }
+              node = walker.nextNode();
+            }
+          } catch (_) { return -1; }
+          return total;
+        };
+        let messageListTextLength = -1;
+        const messageListSelectors = [...(adapter.messageListSelectors || []),
+          '[data-testid="message-list"]', '[data-testid*="chat-messages" i]',
+          '[data-testid*="message-feed" i]', '[data-testid*="messages" i]',
+          '[class*="message-list" i]', '[class*="chat-messages" i]'];
+        for (const sel of messageListSelectors) {
+          if (!sel) continue;
+          try {
+            const list = Array.from(document.querySelectorAll(sel))
+              .find((el) => isVis(el, 120, 40) && !(composer && el.contains && el.contains(composer)));
+            if (list) { messageListTextLength = visibleTextLength(list); break; }
+          } catch (_) {}
+        }
+        const composerText = composer
+          ? clean(composer.value !== undefined ? composer.value : (composer.innerText || composer.textContent || ''))
+          : '';
+        const signature = (value) => {
+          const text = String(value || '');
+          let hash = 2166136261;
+          for (let i = 0; i < text.length; i++) {
+            hash ^= text.charCodeAt(i);
+            hash = Math.imul(hash, 16777619);
+          }
+          return (hash >>> 0).toString(16);
+        };
+        const mainEl = document.querySelector('main, [role="main"]');
+        const measuredMainTextLength = mainEl ? visibleTextLength(mainEl) : -1;
+        // Chat column = smallest composer ancestor tall/wide enough to be
+        // the conversation pane; this scopes fallback text away from any
+        // non-semantic sidebar that body text would otherwise include.
+        let chatColumnEl = null;
+        if (composer) {
+          let cur = composer.parentElement;
+          const winH = window.innerHeight || 800;
+          const winW = window.innerWidth || 1000;
+          while (cur && cur !== document.body) {
+            const r = cur.getBoundingClientRect();
+            if (r.height >= winH * 0.45 && r.width >= 260 && r.width <= winW * 0.92) { chatColumnEl = cur; break; }
+            cur = cur.parentElement;
+          }
+        }
+        const chatColumnTextLength = chatColumnEl ? visibleTextLength(chatColumnEl) : -1;
+        const bodyTextLength = visibleTextLength(document.body);
+        const fallbackTextLength = chatColumnTextLength >= 0 ? chatColumnTextLength : bodyTextLength;
+        // No <main> (v4 field layout): report the scoped fallback as the
+        // main-area measurement instead of -1, so adopt/evidence logic and
+        // diagnostics always have a known text length when body exists.
+        const mainTextLength = measuredMainTextLength >= 0 ? measuredMainTextLength : fallbackTextLength;
+        const composerSignature = composer
+          ? signature([composer.tagName, composer.getAttribute('placeholder') || '', composer.getAttribute('aria-label') || '', composer.getAttribute('data-testid') || ''].join('|'))
+          : '';
+        const activeEl = Array.from(document.querySelectorAll('[aria-current="page"], [aria-current="true"], [aria-selected="true"], [data-active="true"], [data-selected="true"]'))
+          .find((el) => isVis(el, 14, 12));
+        const activeItemSignature = activeEl
+          ? signature([activeEl.tagName, activeEl.getAttribute('href') || '', clean(activeEl.innerText || activeEl.getAttribute('aria-label') || '')].join('|'))
+          : '';
+        const visibleButtonLabels = [];
+        const labelSeen = new Set();
+        // Diagnostics: short known chrome labels only. Chat titles and
+        // sentence-like labels must never be echoed into error messages.
+        const diagChromeLabelRe = /^[+＋]?\s*(?:聊天室|副聊天室|新副聊天室|新增副聊天室|建立副聊天室|開始副聊天室|開啟副聊天室|创建副聊天室|开始副聊天室|开启副聊天室|副聊天室選項|副聊天室选项|主要聊天室|主要聊天|建立空間|建立空间|旁聊|新旁聊|建立旁聊|新增旁聊|開始旁聊|開啟旁聊|开始旁聊|开启旁聊|對話|对话|新對話|新对话|建立對話|建立对话|新增對話|新增对话|聊天|新聊天|新建|新增|選單|菜单|側邊欄|侧边栏|chats?|side\s+chats?|new\s+side\s+chat|new\s+chat|threads?|conversation|menu|sidebar|drawer|new)\s*[+＋›>]?$/i;
+        for (const el of Array.from(document.querySelectorAll('button, a, [role="button"], [role="menuitem"], [role="tab"]'))) {
+          if (!isVis(el, 14, 14) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+          const label = clean(el.getAttribute('aria-label') || el.getAttribute('title') || (el.innerText || '').split(/\r?\n/)[0] || '');
+          if (!label || label.length > 18 || /\d/.test(label) || !diagChromeLabelRe.test(label) || labelSeen.has(label)) continue;
+          labelSeen.add(label);
+          visibleButtonLabels.push(label);
+          if (visibleButtonLabels.length >= 12) break;
+        }
+        return JSON.stringify({
+          ok: true,
+          url: location.href,
+          pathname: location.pathname || '/',
+          title: document.title || '',
+          titleSignature: signature(document.title || ''),
+          composerSignature,
+          activeItemSignature,
+          urlSignature: signature((location.search || '') + (location.hash || '')),
+          hasComposer: Boolean(composer),
+          composerEmpty: Boolean(composer && !composerText),
+          hasNewChatButton,
+          loggedOut,
+          hasLoginForm,
+          pageError,
+          messageNodeCount: messageNodes.size,
+          messageListTextLength,
+          mainTextLength,
+          bodyTextLength,
+          chatColumnTextLength,
+          fallbackTextLength,
+          visibleButtonLabels,
+        });
+      } catch (err) {
+        return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+      }
+    })();"####.replace("__PAYLOAD__", &payload_json)
+}
+
+pub fn build_group_new_thread_click_js(adapter: &SiteAdapterConfig) -> String {
+  let payload_json = serde_json::json!({ "adapter": adapter }).to_string();
+  r####"    (() => {
+      try {
+        const adapter = (__PAYLOAD__).adapter;
+        const beforeUrl = location.href;
+        const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim();
+        const isVis = (el, minW = 14, minH = 14) => {
+          if (!el || !el.isConnected) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width < minW || r.height < minH) return false;
+          let cur = el;
+          for (let d = 0; cur && cur.nodeType === 1 && d < 8; d++) {
+            try {
+              const st = getComputedStyle(cur);
+              if (st.display === 'none' || st.visibility === 'hidden') return false;
+              const op = parseFloat(st.opacity);
+              if (!Number.isNaN(op) && op < 0.05) return false;
+            } catch (_) {}
+            cur = cur.parentElement;
+          }
+          return true;
+        };
+        const isEnabled = (el) => Boolean(el && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+        const normalizeLabel = (v) => clean(v).replace(/^[+＋]\s*/, '').replace(/\s*[+＋›>]$/, '').trim();
+        const rawLabelOf = (el) => clean((el.innerText || '').split(/\r?\n/)[0] || '')
+          || clean(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+        const rawAriaOf = (el) => clean(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+        const labelOf = (el) => normalizeLabel((el.innerText || '').split(/\r?\n/)[0] || '')
+          || normalizeLabel(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+        const ariaOf = (el) => normalizeLabel(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+        // At least one creation marker is mandatory: a leading +, a creation
+        // verb, or 新. Bare 旁聊/副聊天室/副聊天室選項 is a drawer/list
+        // entry, not a create action; + 副聊天室, 新副聊天室, 建立副聊天室,
+        // + 旁聊, 新旁聊 and 建立旁聊 remain valid explicit entries.
+        const explicitSideRe = /^(?:(?:副聊天室|旁聊)\s*[+＋]|[+＋]\s*(?:副聊天室|旁聊)|(?:新建|建立|新增|开始|開始|发起|發起|开启|開啟|创建|創建|开|開)\s*新?(?:副聊天室|旁聊)|新(?:副聊天室|旁聊)|(?:new|create|start|open)\s+side\s+(?:chat|conversation|thread))\s*[+＋›>]?$/i;
+        const genericNewRe = /^(?:[+＋]\s*(?:对话|對話|聊天)|(?:新建|建立|新增|开始|開始|发起|發起|开启|開啟|创建|創建|开|開)\s*新?(?:对话|對話|聊天)|新(?:对话|對話|聊天)|(?:new|create|start|open)\s+(?:chat|conversation|thread)|新建|新增|New)\s*[+＋›>]?$/i;
+        const clickables = Array.from(document.querySelectorAll(
+          'button, a, [role="button"], [role="menuitem"], [role="option"], [role="tab"], [role="listitem"], [role="treeitem"], [tabindex="0"]'
+        )).filter((el) => isVis(el) && isEnabled(el));
+
+        // Prefer an explicit side-chat action when the drawer is open. This is
+        // stronger evidence than a generic header "New chat" control.
+        let target = clickables.find((el) => explicitSideRe.test(rawLabelOf(el)) || explicitSideRe.test(rawAriaOf(el)));
+        let method = target ? 'explicit_side_chat_label' : '';
+        if (!target) {
+          for (const sel of (adapter.newChatSelectors || [])) {
+            if (!sel) continue;
+            try {
+              target = Array.from(document.querySelectorAll(sel)).find((el) => isVis(el) && isEnabled(el));
+            } catch (_) { target = null; }
+            if (target) { method = 'adapter_selector'; break; }
+          }
+        }
+        if (!target) {
+          target = clickables.find((el) => genericNewRe.test(rawLabelOf(el)) || genericNewRe.test(rawAriaOf(el)));
+          if (target) method = 'generic_new_chat_label';
+        }
+        if (!target) {
+          const visibleButtonLabels = [];
+          const seen = new Set();
+          const diagChromeLabelRe = /^[+＋]?\s*(?:聊天室|副聊天室|新副聊天室|新增副聊天室|建立副聊天室|開始副聊天室|開啟副聊天室|创建副聊天室|开始副聊天室|开启副聊天室|副聊天室選項|副聊天室选项|主要聊天室|主要聊天|建立空間|建立空间|旁聊|新旁聊|建立旁聊|新增旁聊|開始旁聊|開啟旁聊|开始旁聊|开启旁聊|對話|对话|新對話|新对话|建立對話|建立对话|新增對話|新增对话|聊天|新聊天|新建|新增|選單|菜单|側邊欄|侧边栏|chats?|side\s+chats?|new\s+side\s+chat|new\s+chat|threads?|conversation|menu|sidebar|drawer|new)\s*[+＋›>]?$/i;
+          for (const el of clickables) {
+            const label = rawLabelOf(el) || rawAriaOf(el);
+            if (!label || label.length > 18 || /\d/.test(label) || !diagChromeLabelRe.test(label) || seen.has(label)) continue;
+            seen.add(label);
+            visibleButtonLabels.push(label);
+            if (visibleButtonLabels.length >= 12) break;
+          }
+          return JSON.stringify({ ok: true, clicked: false, beforeUrl, visibleButtonLabels, error: '未找到新对话入口' });
+        }
+        const label = labelOf(target) || ariaOf(target);
+        const rect = target.getBoundingClientRect();
+        const clientX = rect.width > 0 ? Math.round(rect.left + rect.width / 2) : 1;
+        const clientY = rect.height > 0 ? Math.round(rect.top + rect.height / 2) : 1;
+        const base = { bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0 };
+        const clickEvents = [];
+        try { target.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) {}
+        try { target.focus(); } catch (_) {}
+        // One full pointer/mouse sequence, matching the existing send-button
+        // script. React controls that ignore a bare .click() often listen
+        // for pointerdown/mousedown; dispatching the sequence once (rather
+        // than click() twice) avoids creating two chats.
+        try {
+          if (typeof PointerEvent === 'function') {
+            target.dispatchEvent(new PointerEvent('pointerdown', { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 }));
+            clickEvents.push('pointerdown');
+          }
+        } catch (_) {}
+        try { target.dispatchEvent(new MouseEvent('mousedown', { ...base, buttons: 1 })); clickEvents.push('mousedown'); } catch (_) {}
+        try {
+          if (typeof PointerEvent === 'function') {
+            target.dispatchEvent(new PointerEvent('pointerup', { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 }));
+            clickEvents.push('pointerup');
+          }
+        } catch (_) {}
+        try { target.dispatchEvent(new MouseEvent('mouseup', { ...base, buttons: 0 })); clickEvents.push('mouseup'); } catch (_) {}
+        try {
+          if (typeof target.click === 'function') target.click();
+          else target.dispatchEvent(new MouseEvent('click', base));
+          clickEvents.push('click');
+        } catch (_) {}
+        return JSON.stringify({
+          ok: true,
+          clicked: true,
+          beforeUrl,
+          label,
+          method,
+          clickEvents,
+          targetTag: String(target.tagName || '').toLowerCase(),
+          targetRole: target.getAttribute('role') || '',
+        });
+      } catch (err) {
+        return JSON.stringify({ ok: false, clicked: false, error: String(err && (err.message || err)) });
+      }
+    })();"####.replace("__PAYLOAD__", &payload_json)
+}
+
+pub fn build_group_send_js(
+  adapter: &SiteAdapterConfig,
+  job_id: &str,
+  prompt_text: &str,
+  attachments: &[crate::models::GroupChatAttachment],
+) -> String {
+  build_group_send_js_with_recovery(adapter, job_id, prompt_text, attachments, false, "")
+}
+
+// v6.4: recovery variant used only after a background navigate fallback
+// reloads the bound thread and destroys the in-page poll job. It
+// recreates the job without injecting or clicking send again, and only
+// when this turn's prompt anchor is already present in the DOM.
+pub fn build_group_send_js_with_recovery(
+  adapter: &SiteAdapterConfig,
+  job_id: &str,
+  prompt_text: &str,
+  attachments: &[crate::models::GroupChatAttachment],
+  recover_only: bool,
+  recover_last_text: &str,
+) -> String {
+  let payload_json = serde_json::json!({
+    "adapter": adapter,
+    "jobId": job_id,
+    "promptText": prompt_text,
+    "attachments": attachments,
+    "recoverOnly": recover_only,
+    "recoverLastText": recover_last_text,
+  })
+  .to_string();
+  r####"    (() => {
+      try {
+        const __args = __PAYLOAD__;
+        const adapter = __args.adapter;
+        const jobId = __args.jobId;
+        const promptText = __args.promptText;
+        const attachments = __args.attachments || [];
+        const recoverOnly = __args.recoverOnly === true;
+        const recoverLastText = __args.recoverLastText || '';
         const host = (location.hostname || '').toLowerCase();
         const path = (location.pathname || '').toLowerCase();
         const isVis = (el, minW = 16, minH = 12) => {
@@ -1653,7 +2403,7 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
         }
         if ((typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval())
             || (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())) {
-          return JSON.stringify({ ok: false, status: 'needs_auth', error: '检测到页面授权确认，请前往该账号页面点击允许' });
+          return JSON.stringify({ ok: false, status: 'needs_auth', error: 'Detected an authorization confirmation on the page. Please go to that account\'s page and click Allow.' });
         }
 
         const loginInputs = document.querySelectorAll('input[type="password"], input[type="email"]');
@@ -1700,7 +2450,7 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
 
         if (!composer) {
           if ((window.__museAuthCheck && window.__museAuthCheck.status === 'invalid') || hasLoginForm || /^\/(login|signin|signup|auth)\b/.test(path)) {
-            return JSON.stringify({ ok: false, status: 'logged_out', error: '该账号登录态已失效，请前往重新登录' });
+            return JSON.stringify({ ok: false, status: 'logged_out', error: 'This account\'s sign-in has expired. Please go and sign in again.' });
           }
           const bodyTxt = (document.body && document.body.innerText) || '';
           const hasRetryBtn = Array.from(document.querySelectorAll('button, a, [role="button"]')).some((el) => {
@@ -1709,9 +2459,9 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
             return /^(?:重试|Try again|退出|Log out)$/i.test(label);
           });
           if (/^\/blocked\b/.test(path) || (/(?:^|\n)\s*(?:出错了|Something went wrong|Application Error|应用出错)\s*(?:\n|$)/.test(bodyTxt) && hasRetryBtn)) {
-            return JSON.stringify({ ok: false, status: 'page_error', error: '该账号页面出错，请检查代理或清理重登' });
+            return JSON.stringify({ ok: false, status: 'page_error', error: 'This account\'s page has an error. Please check the proxy, or clear and sign in again.' });
           }
-          return JSON.stringify({ ok: false, status: 'no_composer', error: '当前页面未找到聊天输入框，请切换至该账号页检查登录状态' });
+          return JSON.stringify({ ok: false, status: 'no_composer', error: 'No chat input found on the current page. Please switch to that account\'s page to check its sign-in status.' });
         }
 
         const resolveChatColumn = (comp) => {
@@ -1843,7 +2593,7 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
         const baselineMainNorm = normWs(baselineMainText);
         const baselineBlockNorms = baselineBlocks.map((bt) => normWs(stripBaselineTail(bt))).filter((s) => s.length >= 8);
         const lines = promptText.split('\n').map((l) => l.trim()).filter(Boolean);
-        const isFooterLine = (l) => l.includes('不要复述上方方括号标题') || l.includes('不要重复上方协议标签') || l.includes('不要重复以上协议标签');
+        const isFooterLine = (l) => l.includes('do not repeat the bracketed headings above') || l.includes('不要复述上方方括号标题') || l.includes('不要重复上方协议标签') || l.includes('不要重复以上协议标签');
         const promptNeedle = (lines.length >= 2 && isFooterLine(lines[lines.length - 1]))
           ? lines[lines.length - 2]
           : (lines.length > 0 ? lines[lines.length - 1] : promptText.trim());
@@ -1853,19 +2603,67 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
           return n40 && (!baselineMainNorm || !baselineMainNorm.includes(n40));
         }) || headCandidates[0] || '';
         const promptHead = headPick.slice(0, 48);
-        const endMarker = '（请直接回答「当前问题」，不要复述上方方括号标题）';
+        const endMarker = '(Please answer the "Current question" directly; do not repeat the bracketed headings above.)';
         const baselineMarkerCount = baselineMainText ? (baselineMainText.split(endMarker).length - 1) : 0;
         const baselineNeedleCount = (baselineMainText && promptNeedle) ? (baselineMainText.split(promptNeedle).length - 1) : 0;
         const baselineHeadCount = (baselineMainText && promptHead) ? (baselineMainText.split(promptHead).length - 1) : 0;
-        const busyRe = /Researching\s+\w+|Searching\s+for\b|正在搜索|正在联网搜索|正在检索|正在读取|正在解析|正在加载|正在生成|正在处理|努力思考中|努力工作中/gi;
-        const baselineBodyBusyCount = ((document.body && document.body.innerText) ? (document.body.innerText.match(busyRe) || []).length : 0);
+        // v6.1 busyRe trap fix: never scan document.body / reply prose
+        // for busy words. A technical final answer routinely contains
+        // 工作中/執行中/子代理/背景工作, and a body-wide count then stays
+        // above baseline forever. Only explicit status phrases inside
+        // status/composer chrome count, as a weak signal. Noun-like
+        // generic words (子代理/背景工作/工作中/執行中 alone) are removed.
+        const statusBusyRe = /^(?:Researching\s+\w+|Searching\s+for\b|正在搜索|正在搜尋|正在联网搜索|正在聯網搜尋|正在检索|正在檢索|正在读取|正在讀取|正在解析|正在加载|正在載入|正在生成|正在產生|正在处理|正在處理|正在执行|正在執行|仍在发送中|仍在傳送中|傳送中|送出中|正在傳送|正在送出|正在發送|努力思考中|努力工作中|工具调用中|工具呼叫中|Thinking|Working|Generating|Processing)[….\s]*$/i;
+        const countStatusBusyWords = () => {
+          const seen = new Set();
+          let count = 0;
+          const consider = (raw) => {
+            for (const line of String(raw || '').split(/\r?\n/)) {
+              const t = line.trim();
+              if (!t || t.length > 64 || seen.has(t)) continue;
+              seen.add(t);
+              if (statusBusyRe.test(t)) count++;
+            }
+          };
+          try {
+            const statusEls = document.querySelectorAll('[role="status"], [aria-live="polite"], [aria-live="assertive"], [data-testid*="status" i], [data-testid*="thinking" i], [data-testid*="progress" i]');
+            for (const el of statusEls) {
+              if (el.closest && el.closest('nav, aside, header, footer, article, [data-message-author-role], [data-role], [class*="markdown" i], [class*="prose" i]')) continue;
+              if (isVis(el, 8, 8)) consider(el.innerText || el.textContent || '');
+            }
+          } catch (_) {}
+          if (composerBar) consider(composerBar.innerText || '');
+          return count;
+        };
+        const baselineStatusBusyCount = countStatusBusyWords();
+        // v6.3 send-retry dedupe: a stalled_retry re-runs this script
+        // with the same jobId. Preserve the original baseline/job so a
+        // retry can click send again without injecting a duplicate
+        // prompt or resetting candidate/stable state.
+        const existingJob = (window.__museGroupJobs && window.__museGroupJobs[jobId]) || null;
+        const preserveExistingJob = Boolean(existingJob && existingJob.promptText === promptText);
+        const composerValueNow = () => (composer.value || composer.innerText || '').trim();
+        let skipInject = false;
+        if (preserveExistingJob) {
+          const curMainText = extractCleanText(getSearchRoot(), true);
+          const countOf = (hay, needle) => needle ? (hay.split(needle).length - 1) : 0;
+          const anchorAlreadyInDom =
+            countOf(curMainText, endMarker) > (existingJob.baselineMarkerCount || 0)
+            || (existingJob.promptNeedle && countOf(curMainText, existingJob.promptNeedle) > (existingJob.baselineNeedleCount || 0)
+                && existingJob.promptHead && countOf(curMainText, existingJob.promptHead) > (existingJob.baselineHeadCount || 0));
+          if (composerValueNow() === promptText.trim()) {
+            skipInject = true; // prompt still in composer: only re-click send
+          } else if (anchorAlreadyInDom) {
+            return JSON.stringify({ ok: true, status: 'already_sent', stage: 'dedupe', error: '' });
+          }
+        }
 
         if (window.__museNet) { window.__museNet.esText = ''; window.__museNet.wsText = ''; }
         window.__museGroupJobs = window.__museGroupJobs || {};
-        if (window.__museGroupJobs[jobId] && window.__museGroupJobs[jobId].observer) {
+        if (!preserveExistingJob && window.__museGroupJobs[jobId] && window.__museGroupJobs[jobId].observer) {
           try { window.__museGroupJobs[jobId].observer.disconnect(); } catch (_) {}
         }
-        const jobRec = {
+        const jobRec = preserveExistingJob ? existingJob : {
           jobId, host, composerEl: composer,
           chatColRect: { left: colRect.left, right: colRect.right, width: colRect.width },
           promptText, promptNeedle, promptHead,
@@ -1878,13 +2676,13 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
           lastBaselineEl,
           baselineMainText, baselineMainNorm, baselineBlockNorms,
           baselineLines: new Set(baselineMainText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)),
-          baselineMarkerCount, baselineNeedleCount, baselineHeadCount, baselineBodyBusyCount,
+          baselineMarkerCount, baselineNeedleCount, baselineHeadCount, baselineStatusBusyCount,
           netStartSeq: (window.__museNet && window.__museNet.seq) || 0,
           netStartAt: Date.now(), startedAt: Date.now(), lastDomMutAt: Date.now(),
-          observer: null, lastText: '', lastChangedAt: Date.now()
+          observer: null, lastText: '', lastChangedAt: Date.now(), lockedThreadPath: '', startPath: location.pathname || '', startThreadId: (() => { const m = (location.pathname || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/); const id = m ? m[1] : ''; return /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(id) ? '' : id; })()
         };
         try {
-          if (typeof MutationObserver === 'function') {
+          if (!preserveExistingJob && typeof MutationObserver === 'function') {
             const obs = new MutationObserver(() => { jobRec.lastDomMutAt = Date.now(); });
             obs.observe(getSearchRoot(), { childList: true, subtree: true, characterData: true });
             jobRec.observer = obs;
@@ -1892,8 +2690,81 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
         } catch (_) {}
         window.__museGroupJobs[jobId] = jobRec;
 
+        if (recoverOnly) {
+          // v6.4 navigate-recovery: never inject/click again. Require the
+          // prompt anchor in the reloaded bound thread; reset baseline to
+          // empty so the already-rendered final after the anchor can be
+          // sampled (anchor slicing excludes the prompt itself), and seed
+          // the manager-preserved candidate.
+          const recoverAnchorInDom = preserveExistingJob
+            || baselineMarkerCount >= 1
+            || (promptNeedle && baselineNeedleCount >= 1 && promptHead && baselineHeadCount >= 1);
+          if (!recoverAnchorInDom) {
+            delete window.__museGroupJobs[jobId];
+            return JSON.stringify({ ok: false, status: 'recover_anchor_not_found', stage: 'dedupe', error: '導回後未確認本輪 prompt anchor' });
+          }
+          if (!preserveExistingJob) {
+            jobRec.baselineCount = 0;
+            jobRec.baselineSet = new Set();
+            jobRec.baselineExact = new Set();
+            jobRec.baselineCleanSet = new Set();
+            jobRec.baselineEls = new Set();
+            jobRec.baselineDomEls = new WeakSet();
+            jobRec.lastBaselineEl = null;
+            jobRec.baselineMainText = '';
+            jobRec.baselineMainNorm = '';
+            jobRec.baselineBlockNorms = [];
+            jobRec.baselineLines = new Set();
+            jobRec.baselineMarkerCount = 0;
+            jobRec.baselineNeedleCount = 0;
+            jobRec.baselineHeadCount = 0;
+            jobRec.lastText = recoverLastText || '';
+            jobRec.lastChangedAt = Date.now();
+            jobRec.lockedThreadPath = /\/(?:c|chat|thread|s)\/(?:new|new-chat|new_chat|create|draft|undefined|null)(?:\/|$)/i.test(location.pathname || '') ? '' : (location.pathname || '');
+          }
+          return JSON.stringify({ ok: true, status: 'already_sent', stage: 'dedupe', error: '', recovered: true });
+        }
+
         composer.focus();
-        if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
+        let attachedImagesCount = 0;
+        if (!skipInject && Array.isArray(attachments) && attachments.length > 0) {
+          try {
+            const dt = new DataTransfer();
+            for (let ai = 0; ai < attachments.length && ai < 4; ai++) {
+              try {
+                const att = attachments[ai];
+                if (!att || typeof att.dataUrl !== 'string' || !/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(att.dataUrl)) continue;
+                const comma = att.dataUrl.indexOf(',');
+                if (comma < 0) continue;
+                const bstr = atob(att.dataUrl.slice(comma + 1));
+                const u8 = new Uint8Array(bstr.length);
+                for (let bi = 0; bi < bstr.length; bi++) u8[bi] = bstr.charCodeAt(bi);
+                const mime = att.mimeType || 'image/png';
+                const fname = att.name || ('image-' + (ai + 1) + '.png');
+                dt.items.add(new File([u8], fname, { type: mime }));
+              } catch (_) {}
+            }
+            if (dt.files && dt.files.length > 0) {
+              attachedImagesCount = dt.files.length;
+              const formScope = composer.closest('form') || composerBar || document;
+              const fileInput = formScope.querySelector('input[type="file"]');
+              if (fileInput) {
+                try {
+                  fileInput.files = dt.files;
+                  fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+                } catch (_) {}
+              } else {
+                try {
+                  const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+                  composer.dispatchEvent(ev);
+                } catch (_) {}
+              }
+            }
+          } catch (_) {}
+        }
+        if (skipInject) {
+          // v6.3: prompt already in composer; do not rewrite it.
+        } else if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
           const tracker = composer._valueTracker;
           if (tracker && typeof tracker.setValue === 'function') { try { tracker.setValue(''); } catch (_) {} }
           const proto = composer.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -1925,7 +2796,7 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
           if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
           if (!isVis(b, 16, 16)) return false;
           const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
-          if (/stop|停止|attach|upload|voice|mic|record|menu|上传|附件|附加|语音|录音|听写|dictat|模型/.test(label)) return false;
+          if (/stop|停止|attach|upload|voice|mic|record|menu|上传|上傳|附件|附加|语音|語音|录音|錄音|听写|聽寫|dictat|模型/.test(label)) return false;
           return true;
         };
         const findSendBtn = (allowSvgFallback) => {
@@ -1945,7 +2816,7 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
             for (const b of scope.querySelectorAll('button, [role="button"]')) {
               if (!isUsableSendBtn(b)) continue;
               const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
-              if (b.getAttribute('type') === 'submit' || /send|submit|发送|提交|提问/.test(label)) return b;
+              if (b.getAttribute('type') === 'submit' || /send|submit|发送|傳送|送出|發送|提交|提问|提問/.test(label)) return b;
             }
           }
           if (allowSvgFallback) {
@@ -1954,7 +2825,7 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
               const btns = Array.from(near.querySelectorAll('button, [role="button"]')).filter((b) => {
                 if (!isUsableSendBtn(b)) return false;
                 const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
-                if (/plus|add|新建|历史/.test(label)) return false;
+                if (/plus|add|新建|历史|歷史|新增/.test(label)) return false;
                 return Boolean(b.querySelector('svg'));
               });
               if (btns.length > 0) return btns[btns.length - 1];
@@ -1971,6 +2842,17 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
           } catch (_) {}
         };
 
+        const clickSendButton = (btn) => {
+          try {
+            const r = btn.getBoundingClientRect();
+            const opts = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+            btn.dispatchEvent(new PointerEvent('pointerdown', opts));
+            btn.dispatchEvent(new MouseEvent('mousedown', opts));
+            btn.dispatchEvent(new PointerEvent('pointerup', opts));
+            btn.dispatchEvent(new MouseEvent('mouseup', opts));
+          } catch (_) {}
+          btn.click();
+        };
         let submitClicked = false;
         const trySubmit = (attempt) => {
           try {
@@ -1984,17 +2866,17 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
                   const rem = (composer.value || composer.innerText || '').trim();
                   if (curBlocks.length <= baselineBlocks.length && rem.length >= Math.min(20, promptText.trim().length)) {
                     const sb = findSendBtn(true);
-                    if (sb) sb.click();
+                    if (sb) clickSendButton(sb);
                   }
                 } catch (_) {}
               }, 450);
               return;
             }
-            const sendBtn = findSendBtn(attempt >= 4);
+            const sendBtn = findSendBtn(attempt >= 8);
             if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
               submitClicked = true;
               composer.focus();
-              sendBtn.click();
+              clickSendButton(sendBtn);
               setTimeout(() => {
                 try {
                   const curBlocks = collectBaseline().texts;
@@ -2006,33 +2888,435 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
               }, 450);
               return;
             }
-            if (attempt < 20) { setTimeout(() => trySubmit(attempt + 1), 80); return; }
+            if (attempt < 40) { setTimeout(() => trySubmit(attempt + 1), 100); return; }
             submitClicked = true;
             dispatchEnter();
           } catch (_) {}
         };
-        Promise.resolve().then(() => { setTimeout(() => trySubmit(0), 60); });
-        return JSON.stringify({ ok: true, status: 'sent', error: '' });
+        const submitDelay = attachedImagesCount > 0 ? 360 : 60;
+        Promise.resolve().then(() => { setTimeout(() => trySubmit(0), submitDelay); });
+        return JSON.stringify({ ok: true, status: skipInject ? 'resend_click' : 'sent', stage: skipInject ? 'send_click' : 'inject', error: '' });
       } catch (err) {
         return JSON.stringify({ ok: false, status: 'error', error: String(err && (err.message || err)) });
       }
     })();"####
-    .replace("__ADAPTER__", &a_json)
-    .replace("__JOB_ID__", &j_json)
-    .replace("__PROMPT__", &p_json)
+    .replace("__PAYLOAD__", &payload_json)
 }
 
-pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_alias: &str) -> String {
-  let a_json = serde_json::to_string(adapter).unwrap_or_else(|_| "{}".into());
-  let j_json = serde_json::to_string(job_id).unwrap_or_else(|_| "\"\"".into());
-  let alias_json = serde_json::to_string(member_alias).unwrap_or_else(|_| "\"\"".into());
+pub fn build_stop_group_webview_js(adapter: &SiteAdapterConfig) -> String {
+  let payload_json = serde_json::json!({ "adapter": adapter }).to_string();
   r####"    (() => {
       try {
-        const adapter = __ADAPTER__;
-        const jobId = __JOB_ID__;
-        const memberAlias = (__ALIAS__ || '').trim();
+        const adapter = (__PAYLOAD__).adapter;
+        const isVis = (el) => {
+          if (!el || !el.isConnected) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width < 12 || r.height < 12) return false;
+          try {
+            const st = getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
+          } catch (_) {}
+          return true;
+        };
+        for (const sel of (adapter.stopButtonSelectors || [])) {
+          if (!sel) continue;
+          try {
+            for (const b of document.querySelectorAll(sel)) {
+              if (!b.disabled && isVis(b)) { b.click(); return JSON.stringify({ clicked: true }); }
+            }
+          } catch (_) {}
+        }
+        for (const b of document.querySelectorAll('button, [role="button"]')) {
+          if (b.disabled || !isVis(b)) continue;
+          const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
+          if (/^(?:stop|berhenti|hentikan|停止|停止生成|中止|abort|cancel generation)$/.test(lbl) || /stop\s+(?:generating|streaming|response)|停止生成/.test(lbl)) {
+            b.click();
+            return JSON.stringify({ clicked: true });
+          }
+        }
+        return JSON.stringify({ clicked: false });
+      } catch (_) {
+        return JSON.stringify({ clicked: false });
+      }
+    })();"####
+    .replace("__PAYLOAD__", &payload_json)
+}
+
+pub fn build_group_return_to_thread_js(bound_thread_url: &str) -> String {
+  let url_json = serde_json::to_string(bound_thread_url).unwrap_or_else(|_| "\"\"".into());
+  r####"    (() => {
+      const maskId = (id) => id ? (id.slice(0, 4) + '…' + id.slice(-2)) : '';
+      try {
+        const target = new URL(__URL__, location.href);
+        const targetPath = target.pathname.replace(/\/+$/, '') || '/';
+        const currentPath = location.pathname.replace(/\/+$/, '') || '/';
+        const isPlaceholderThreadId = (id) => /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(id || '');
+        const threadIdFromPath = (path) => {
+          const m = String(path || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/);
+          if (!m) return '';
+          let id = m[1];
+          try { id = decodeURIComponent(m[1]); } catch (_) {}
+          return isPlaceholderThreadId(id) ? '' : id;
+        };
+        const targetId = threadIdFromPath(targetPath);
+        const currentId = threadIdFromPath(currentPath);
+        const base = {
+          currentThreadIdMasked: maskId(currentId),
+          boundThreadIdMasked: maskId(targetId),
+        };
+        if (currentPath === targetPath || (targetId && currentId === targetId)) {
+          return JSON.stringify({ ...base, ok: true, clicked: false, alreadyThere: true, drawerState: 'not_needed', returnResult: 'already_there' });
+        }
+        const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+        const labelOf = (el) => clean((el.innerText || '').split(/\r?\n/)[0] || '')
+          || clean(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+        const isVis = (el, minW = 14, minH = 14) => {
+          if (!el || !el.isConnected) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width < minW || r.height < minH) return false;
+          try {
+            const st = getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
+          } catch (_) {}
+          return true;
+        };
+        const clickEl = (el) => {
+          const rect = el.getBoundingClientRect();
+          const opts = { bubbles: true, cancelable: true, view: window,
+            clientX: rect.width > 0 ? Math.round(rect.left + rect.width / 2) : 1,
+            clientY: rect.height > 0 ? Math.round(rect.top + rect.height / 2) : 1, button: 0 };
+          try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) {}
+          try {
+            if (typeof PointerEvent === 'function') {
+              el.dispatchEvent(new PointerEvent('pointerdown', { ...opts, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 }));
+            }
+          } catch (_) {}
+          try { el.dispatchEvent(new MouseEvent('mousedown', { ...opts, buttons: 1 })); } catch (_) {}
+          try {
+            if (typeof PointerEvent === 'function') {
+              el.dispatchEvent(new PointerEvent('pointerup', { ...opts, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 }));
+            }
+          } catch (_) {}
+          try { el.dispatchEvent(new MouseEvent('mouseup', { ...opts, buttons: 0 })); } catch (_) {}
+          try { el.click(); } catch (_) {}
+        };
+        // v6.4: the bound-thread link often exists in the DOM while the
+        // side-chat drawer is closed (rect ~0 / hidden). v6.3 required a
+        // visible rect, so background return silently failed twice and
+        // polling early-returned on url_mismatch for the whole turn.
+        // Prefer a visible link, but click a hidden one too: the SPA
+        // router handles the navigation either way, without a reload
+        // that would destroy the poll job.
+        let visibleLink = null;
+        let hiddenLink = null;
+        for (const a of document.querySelectorAll('a[href]')) {
+          let u;
+          try { u = new URL(a.getAttribute('href') || '', location.href); } catch (_) { continue; }
+          if (u.origin !== location.origin) continue;
+          const linkPath = u.pathname.replace(/\/+$/, '') || '/';
+          if (linkPath !== targetPath && !(targetId && threadIdFromPath(linkPath) === targetId)) continue;
+          if (isVis(a, 8, 8)) { visibleLink = a; break; }
+          if (!hiddenLink) hiddenLink = a;
+        }
+        const link = visibleLink || hiddenLink;
+        if (link) {
+          clickEl(link);
+          return JSON.stringify({ ...base, ok: true, clicked: true, alreadyThere: false,
+            drawerState: visibleLink ? 'open' : 'closed_link_clicked',
+            returnResult: visibleLink ? 'clicked_visible_link' : 'clicked_hidden_link' });
+        }
+        // No link in DOM at all: expand the side-chat drawer first
+        // (副聊天室選項 / 副聊天室 / 聊天室), then the manager retries
+        // this script shortly after. Never click 新副聊天室 (create) or
+        // 主要聊天室 (main-chat navigation).
+        const NEW_SIDE_RE = /^(?:(?:副聊天室|旁聊)\s*[+＋]|[+＋]\s*(?:副聊天室|旁聊)|(?:新建|建立|新增|开始|開始|发起|發起|开启|開啟|创建|創建|开|開)\s*新?(?:副聊天室|旁聊)|新(?:副聊天室|旁聊)|(?:new|create|start|open)\s+side\s+(?:chat|conversation|thread))\s*[+＋›>]?$/i;
+        const DRAWER_ENTRIES = [
+          { kind: 'side_chat_options', re: /^(?:副聊天室選項|副聊天室选项|旁聊選項|旁聊选项|side\s*chat\s*options?)$/i },
+          { kind: 'side_chat_section', re: /^(?:副聊天室|旁聊|子对话|子對話|侧边对话|側邊對話|全部旁聊|全部副聊天室|Side\s*chats?|Side\s*threads?|Threads?)$/i },
+          { kind: 'chat_section', re: /^(?:聊天室|聊天室選項|聊天室选项|Chats?)$/i },
+        ];
+        const clickables = Array.from(document.querySelectorAll('button, a, [role="button"], [role="tab"], [role="menuitem"], summary, div[tabindex="0"]'))
+          .filter((el) => isVis(el, 16, 16) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+        if (clickables.some((el) => NEW_SIDE_RE.test(labelOf(el)))) {
+          return JSON.stringify({ ...base, ok: false, clicked: false, alreadyThere: false,
+            drawerState: 'open_no_link', returnResult: 'bound_thread_link_not_found',
+            error: 'bound_thread_link_not_found' });
+        }
+        for (const entry of DRAWER_ENTRIES) {
+          const btn = clickables.find((el) => entry.re.test(labelOf(el))
+            || entry.re.test(clean(el.getAttribute('aria-label') || el.getAttribute('title') || '')));
+          if (!btn) continue;
+          if (btn.getAttribute('aria-expanded') === 'true') {
+            return JSON.stringify({ ...base, ok: false, clicked: false, alreadyThere: false,
+              drawerState: 'open_no_link', returnResult: 'bound_thread_link_not_found',
+              error: 'bound_thread_link_not_found' });
+          }
+          clickEl(btn);
+          return JSON.stringify({ ...base, ok: true, clicked: true, alreadyThere: false,
+            drawerState: 'opening:' + entry.kind, returnResult: 'drawer_opened' });
+        }
+        return JSON.stringify({ ...base, ok: false, clicked: false, alreadyThere: false,
+          drawerState: 'closed_no_entry', returnResult: 'bound_thread_link_not_found',
+          error: 'bound_thread_link_not_found' });
+      } catch (err) {
+        return JSON.stringify({ ok: false, clicked: false, alreadyThere: false,
+          drawerState: 'error', returnResult: 'error',
+          error: String(err && (err.message || err)) });
+      }
+    })();"####
+    .replace("__URL__", &url_json)
+}
+
+pub fn build_group_poll_js(
+  adapter: &SiteAdapterConfig,
+  job_id: &str,
+  member_alias: &str,
+  bound_thread_url: Option<&str>,
+  expected_new_thread: bool,
+) -> String {
+  let payload_json = serde_json::json!({
+    "adapter": adapter,
+    "jobId": job_id,
+    "memberAlias": member_alias,
+    "boundThreadUrl": bound_thread_url,
+    "expectedNewThread": expected_new_thread,
+  })
+  .to_string();
+  r####"    (() => {
+      try {
+        const __args = __PAYLOAD__;
+        const adapter = __args.adapter;
+        const jobId = __args.jobId;
+        const memberAlias = (__args.memberAlias || '').trim();
         const job = window.__museGroupJobs && window.__museGroupJobs[jobId];
-        if (!job) return JSON.stringify({ state: 'error', text: '', error: '页面已刷新或任务上下文已丢失' });
+        if (!job) return JSON.stringify({ state: 'error', text: '', error: 'The page was refreshed or the task context was lost.' });
+
+        // v6.1: lock polling to the bound dedicated thread. The account
+        // WebView is shared with the user's manual browsing, so reading
+        // whatever chat is currently displayed lets another chat replace
+        // the group reply. On URL mismatch we preserve the last valid
+        // candidate and never sample the other chat. Navigating back via
+        // location.href would reload the page and destroy this job, so we
+        // wait for the user/SPA to return; a long-stable preserved final
+        // may still complete the turn (see mismatchDoneMs below).
+        const normPath = (raw) => {
+          try {
+            const u = new URL(raw, location.href);
+            return u.pathname.replace(/\/+$/, '') || '/';
+          } catch (_) { return ''; }
+        };
+        const boundPath = __args.boundThreadUrl ? normPath(__args.boundThreadUrl) : '';
+        const expectedPathRaw = boundPath || job.lockedThreadPath || '';
+        const currentPath = normPath(location.href);
+        // v6.2: compare by thread id, not exact SPA path. Aliases
+        // (/thread/<id> vs /c/<id> vs /chat/<id> vs /s/<id>), trailing
+        // slash, query/hash and percent-encoding are the same thread;
+        // exact-path mismatch early-returned before the anchor check and
+        // the final reply was never sampled.
+        const isPlaceholderThreadId = (id) => /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(id || '');
+        const threadIdFromPath = (path) => {
+          const m = String(path || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/);
+          if (!m) return '';
+          let id = m[1];
+          try { id = decodeURIComponent(m[1]); } catch (_) {}
+          return isPlaceholderThreadId(id) ? '' : id;
+        };
+        const expectedPath = threadIdFromPath(expectedPathRaw) ? expectedPathRaw : '';
+        const expectedThreadId = threadIdFromPath(expectedPath);
+        const currentThreadId = threadIdFromPath(currentPath);
+        const rawUrlMatch = expectedPath
+          ? (expectedThreadId
+              ? currentThreadId === expectedThreadId
+              : currentPath === expectedPath)
+          : null;
+        // Anchor precheck before any mismatch early return: a page that
+        // provably contains this turn's prompt (marker/needle/head count
+        // above baseline) is the dispatch thread even when the stored
+        // binding was stale or aliased. This only reads prompt anchors,
+        // never busy words from reply prose.
+        const countOccurrences = (hay, needle) => {
+          if (!hay || !needle) return 0;
+          return hay.split(needle).length - 1;
+        };
+        let anchorPreconfirmed = false;
+        let anchorPreEvidence = 'none';
+        try {
+          const endMarkerPre = '（请直接回答「当前问题」，不要复述上方方括号标题）';
+          // Strict: the full end marker alone, or needle AND head
+          // together. A sidebar chat title containing the question line
+          // must not override the URL lock in another chat.
+          // v6.4: also scan textContent (virtualised/hidden nodes that
+          // innerText omits) and a whitespace-normalised copy (React may
+          // re-wrap the prompt), so a rendered-but-unmeasured prompt in
+          // the bound thread still overrides a stale binding. Counts are
+          // compared per-source against the same baseline, never summed.
+          const normWsPre = (t) => String(t || '').replace(/\s+/g, ' ');
+          // v6.5: never scan the whole body. The unsent prompt in the
+          // composer and sidebar chat titles contain the same anchor
+          // text, so body-wide counts falsely proved delivery while
+          // the UI still showed 仍在傳送中 and no new chat existed.
+          // Only chat-column text outside chrome/composer counts, and
+          // even that is medium evidence until a user-turn node or the
+          // full end marker in the message column confirms delivery.
+          const chatTextExcludingChrome = () => {
+            const parts = [];
+            try {
+              const walker = document.createTreeWalker(document.body, 4);
+              let n;
+              while ((n = walker.nextNode())) {
+                const v = n.nodeValue;
+                if (!v || !v.trim()) continue;
+                const el = n.parentElement;
+                if (!el || (el.closest && el.closest('nav, aside, header, footer, form, button, a, textarea, input, [contenteditable="true"], [role="textbox"], script, style'))) continue;
+                parts.push(v.trim());
+              }
+            } catch (_) {}
+            return parts.join('\n');
+          };
+          const chatOnlyText = chatTextExcludingChrome();
+          const sources = [chatOnlyText];
+          for (const rawSrc of sources) {
+            for (const src of [rawSrc, normWsPre(rawSrc)]) {
+              const needle = normWsPre(job.promptNeedle || '');
+              const head = normWsPre(job.promptHead || '');
+              const srcNorm = src === rawSrc ? null : src;
+              const hay = srcNorm || src;
+              const ndl = srcNorm ? needle : (job.promptNeedle || '');
+              const hd = srcNorm ? head : (job.promptHead || '');
+              if (countOccurrences(hay, srcNorm ? normWsPre(endMarkerPre) : endMarkerPre) > (job.baselineMarkerCount || 0)) {
+                anchorPreconfirmed = true;
+                anchorPreEvidence = 'precheck_end_marker';
+                break;
+              }
+              if (ndl && hd
+                  && countOccurrences(hay, ndl) > (job.baselineNeedleCount || 0)
+                  && countOccurrences(hay, hd) > (job.baselineHeadCount || 0)) {
+                anchorPreconfirmed = true;
+                anchorPreEvidence = 'precheck_needle_head';
+                break;
+              }
+            }
+            if (anchorPreconfirmed) break;
+          }
+        } catch (_) {}
+        // v6.6 pollution guard: the end marker is generic text present
+        // in every group prompt, so another dedicated chat the user
+        // switched to also contains it. Anchor evidence may override
+        // the URL lock only when no bound thread id is known yet
+        // (fresh thread not captured); with a known bound id, a
+        // different current thread id is always a mismatch and its
+        // DOM must never replace the group candidate.
+        const anchorOverride = rawUrlMatch === false && anchorPreEvidence === 'precheck_end_marker' && !expectedThreadId && !job.lastText && !job.boundProvenThreadId && !job.sampledThreadId;
+        if (anchorOverride && currentThreadId) job.lockedThreadPath = currentPath;
+        let urlMatch = anchorOverride ? true : rawUrlMatch;
+        // v6.9: once a candidate was sampled from a thread, switching
+        // to a different formal thread is a mismatch even if the
+        // manager bound URL was never captured (expectedPath empty).
+        const sampledThreadId = job.sampledThreadId || job.boundProvenThreadId || '';
+        const switchedFromSampledThread = Boolean(sampledThreadId && currentThreadId && currentThreadId !== sampledThreadId);
+        if (switchedFromSampledThread) urlMatch = false;
+        const hashText = (txt) => {
+          let h = 2166136261;
+          const str = txt || '';
+          for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+          return (h >>> 0).toString(16);
+        };
+        const maskThreadId = (id) => id ? (id.slice(0, 4) + '…' + id.slice(-2)) : '';
+        const diagState = { stillUnsent: null, candidateAllowed: null, mismatchReason: '', generating: null, composerHasPrompt: null, anchorEvidence: anchorPreEvidence, userTurnFound: false, newThreadCreated: Boolean(currentThreadId && (!job.startThreadId || currentThreadId !== job.startThreadId)), statusTextKind: 'none', sendStage: 'poll', deliveryEvidence: 'none', pollutionGuard: anchorOverride ? 'anchor_override_no_bound_id' : 'thread_id_lock', candidateSourceThreadIdMasked: '', boundStale: false, captureRejectedReason: '', recoveryStage: 'none', blockedStreamingUpdate: false, assistantTurnPresent: false, sendingStatusMs: 0, lastCandidateProgressMs: 0 };
+        const makeDiag = (signals, stableMs, anchorConfirmed) => ({
+          urlMatch,
+          urlMismatch: urlMatch === false,
+          rawUrlMismatch: rawUrlMatch === false,
+          anchorOverride,
+          threadIdMatch: expectedThreadId ? currentThreadId === expectedThreadId : null,
+          currentThreadIdMasked: maskThreadId(currentThreadId),
+          boundThreadIdMasked: maskThreadId(expectedThreadId),
+          // v6.7: WebView2's native wv.url() can stay on root `/`
+          // after an SPA pushState into the new dedicated thread, so
+          // manager-side capture reading only wv.url() never stored
+          // bound_thread_url and the anti-pollution lock never armed.
+          // Return the JS-side location for capture fallback; manager
+          // strips these full-id fields from user-visible diag.
+          locationHref: location.href,
+          currentThreadUrl: currentThreadId ? (location.origin + currentPath) : '',
+          jsThreadId: currentThreadId,
+          anchorConfirmed: Boolean(anchorConfirmed),
+          jsUrlMismatch: urlMatch === false,
+          stillUnsent: diagState.stillUnsent,
+          candidateAllowed: diagState.candidateAllowed,
+          generating: diagState.generating,
+          composerHasPrompt: diagState.composerHasPrompt,
+          anchorEvidence: diagState.anchorEvidence,
+          userTurnFound: diagState.userTurnFound,
+          newThreadCreated: diagState.newThreadCreated,
+          expectedNewThread: Boolean(__args.expectedNewThread),
+          statusTextKind: diagState.statusTextKind,
+          formalThreadPresent: Boolean(currentThreadId),
+          mismatchReason: diagState.mismatchReason,
+          signals: signals || [],
+          stableMs: Math.round(stableMs || 0),
+          candidateLength: (job.lastText || '').length,
+          candidateHash: job.lastText ? hashText(job.lastText) : '',
+          sendStage: diagState.sendStage,
+          deliveryEvidence: diagState.deliveryEvidence,
+          pollutionGuard: diagState.pollutionGuard,
+          candidateSourceThreadIdMasked: diagState.candidateSourceThreadIdMasked || maskThreadId(expectedThreadId || currentThreadId),
+          boundStale: Boolean(diagState.boundStale),
+          captureRejectedReason: diagState.captureRejectedReason || '',
+          recoveryStage: diagState.recoveryStage || 'none',
+          blockedStreamingUpdate: Boolean(diagState.blockedStreamingUpdate),
+          // v7.1 sending-stall diag: distinguishes a fake-generating
+          // 仍在傳送中 stall (no assistant turn, no candidate progress
+          // for the whole sending window) from true generation.
+          assistantTurnPresent: Boolean(diagState.assistantTurnPresent),
+          sendingStatusMs: Math.round(diagState.sendingStatusMs || (job.sendingStatusSince ? (Date.now() - job.sendingStatusSince) : 0)),
+          lastCandidateProgressMs: Math.round(diagState.lastCandidateProgressMs || (job.lastCandidateProgressAt ? (Date.now() - job.lastCandidateProgressAt) : (Date.now() - (job.startedAt || Date.now())))),
+        });
+        // v6.8 stale-bound check: expected a fresh dedicated thread,
+        // bound id differs from the current JS formal thread, and the
+        // chat column contains prompt anchor text. Do not early-return
+        // on weak precheck evidence alone (Anna diag only ever showed
+        // precheck_end_marker); fall through to the full user-turn
+        // detection below, which rebinds only on strong evidence and
+        // otherwise returns the same mismatch diag without sampling.
+        const expectedNewThreadArg = Boolean(__args.expectedNewThread);
+        const boundStaleCheck = urlMatch === false && expectedNewThreadArg
+          && Boolean(currentThreadId) && Boolean(expectedThreadId)
+          && currentThreadId !== expectedThreadId && anchorPreconfirmed
+          && !job.boundProvenThreadId && !job.sampledThreadId && !job.lastText;
+        if (boundStaleCheck) {
+          diagState.boundStale = true;
+          diagState.recoveryStage = 'checking_current_thread_strong_anchor';
+          diagState.pollutionGuard = 'stale_bound_checking_strong_anchor';
+        }
+        if (urlMatch === false && !boundStaleCheck) {
+          // v6.4: explicit diag values on the mismatch path instead of
+          // nulls, so a timeout diag shows the gate that blocked
+          // sampling (candidateAllowed=false; stillUnsent was never
+          // evaluated because this return precedes that check).
+          diagState.candidateAllowed = false;
+          diagState.stillUnsent = null;
+          diagState.generating = null;
+          diagState.composerHasPrompt = null;
+          diagState.mismatchReason = 'url_mismatch_early_return';
+          diagState.pollutionGuard = 'blocked_streaming_update';
+          diagState.blockedStreamingUpdate = true;
+          diagState.sendStage = 'poll_mismatch_preserve';
+          diagState.candidateSourceThreadIdMasked = maskThreadId(expectedThreadId || sampledThreadId);
+          const nowMs = Date.now();
+          const stableMs = nowMs - (job.lastChangedAt || job.startedAt || nowMs);
+          const isAsync = Boolean(adapter.asyncAgent);
+          const mismatchDoneMs = isAsync
+            ? ((job.lastText || '').length < 80 ? 45000 : 30000)
+            : 22000;
+          const diag = makeDiag(['url_mismatch'], stableMs, false);
+          if (job.lastText && stableMs >= mismatchDoneMs) {
+            if (job.observer) { try { job.observer.disconnect(); } catch (_) {} }
+            delete window.__museGroupJobs[jobId];
+            return JSON.stringify({ state: 'done', text: job.lastText, error: '', diag });
+          }
+          return JSON.stringify({ state: 'streaming', text: job.lastText || '', transient: true, error: '', diag });
+        }
 
         const isVis = (el, minW = 16, minH = 12) => {
           if (!el || !el.isConnected) return false;
@@ -2056,7 +3340,7 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
         }
         if ((typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval())
             || (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())) {
-          return JSON.stringify({ state: 'needs_auth', text: job.lastText || '', error: '该账号触发授权确认，请前往原生页面点击允许后重试' });
+          return JSON.stringify({ state: 'needs_auth', text: job.lastText || '', error: 'This account triggered an authorization confirmation. Please click Allow on the native page, then retry.' });
         }
 
         const isInteractiveBtn = (b) => {
@@ -2067,7 +3351,7 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
         const sendBtns = Array.from(document.querySelectorAll('button, [role="button"]')).filter((b) => {
           if (!isInteractiveBtn(b)) return false;
           const t = (b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || b.getAttribute('data-testid') || '').trim();
-          return /^(发送|发送消息|Send|Send message)$/i.test(t);
+          return /^(发送|发送消息|傳送|傳送訊息|送出|Send|Send message)$/i.test(t);
         });
         const overlapsSendBtn = (el) => {
           if (!el || !sendBtns.length) return false;
@@ -2082,20 +3366,25 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
         const adapterStops = Array.isArray(adapter.stopButtonSelectors) ? adapter.stopButtonSelectors.filter(Boolean) : [];
         const baseStopSelector = 'button[aria-label*="Stop" i], button[aria-label*="停止"], button[data-testid*="stop" i]';
         const stopSelector = adapterStops.length ? adapterStops.join(', ') + ', ' + baseStopSelector : baseStopSelector;
-        let domGenerating = false;
+        // v6.1: strong signals (a real stop control) may block done;
+        // weak signals (status-chrome busy words, resident
+        // spinner/progressbar, disabled composer) must not block forever.
+        let strongGenerating = false;
+        let weakGenerating = false;
+        const genSignals = [];
         let stopEls = [];
         try { stopEls = document.querySelectorAll(stopSelector); } catch (_) { stopEls = document.querySelectorAll(baseStopSelector); }
         for (const sEl of stopEls) {
           if (sEl.closest && sEl.closest('nav, aside, header')) continue;
           if (!isInteractiveBtn(sEl) || overlapsSendBtn(sEl)) continue;
-          domGenerating = true;
+          strongGenerating = true; genSignals.push('stop_selector');
           break;
         }
-        if (!domGenerating) {
+        if (!strongGenerating) {
           for (const b of document.querySelectorAll('button, [role="button"]')) {
             if (!isInteractiveBtn(b) || overlapsSendBtn(b)) continue;
             const txt = (b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim();
-            if (/^(停止|停止生成|Stop|Stop generating)$/i.test(txt)) { domGenerating = true; break; }
+            if (/^(停止|停止生成|停止產生|停止回覆|停止回應|取消生成|取消產生|Stop|Stop generating|Stop response)$/i.test(txt)) { strongGenerating = true; genSignals.push('stop_label'); break; }
           }
         }
 
@@ -2145,7 +3434,7 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
         const composerBar = resolveComposerBar(activeComposer, chatCol);
         const colRect = (chatCol && chatCol !== document.body) ? chatCol.getBoundingClientRect() : (job.chatColRect || null);
 
-        if (!domGenerating && composerBar && composerVal === '') {
+        if (!strongGenerating && composerBar && composerVal === '') {
           for (const b of composerBar.querySelectorAll('button, [role="button"]')) {
             if (!isInteractiveBtn(b) || overlapsSendBtn(b)) continue;
             const rectSvg = b.querySelector('svg rect');
@@ -2153,14 +3442,55 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
               const rRect = rectSvg.getBoundingClientRect();
               const rw = parseFloat(rectSvg.getAttribute('width') || '0') || rRect.width;
               const rh = parseFloat(rectSvg.getAttribute('height') || '0') || rRect.height;
-              if (rw >= 6 && rw <= 20 && rh >= 6 && Math.abs(rw - rh) <= 2) { domGenerating = true; break; }
+              if (rw >= 6 && rw <= 20 && rh >= 6 && Math.abs(rw - rh) <= 2) { strongGenerating = true; genSignals.push('composer_stop_icon'); break; }
             }
           }
         }
 
-        const busyRe = /Researching\s+\w+|Searching\s+for\b|正在搜索|正在联网搜索|正在检索|正在读取|正在解析|正在加载|正在生成|正在处理|努力思考中|努力工作中/gi;
-        const curBodyBusyCount = ((document.body && document.body.innerText) ? (document.body.innerText.match(busyRe) || []).length : 0);
-        if (curBodyBusyCount > (job.baselineBodyBusyCount || 0)) domGenerating = true;
+        // v6.1 busyRe trap fix: never scan document.body / reply prose
+        // for busy words. A technical final answer routinely contains
+        // 工作中/執行中/子代理/背景工作, and a body-wide count then stays
+        // above baseline forever. Only explicit status phrases inside
+        // status/composer chrome count, as a weak signal. Noun-like
+        // generic words (子代理/背景工作/工作中/執行中 alone) are removed.
+        const statusBusyRe = /^(?:Researching\s+\w+|Searching\s+for\b|正在搜索|正在搜尋|正在联网搜索|正在聯網搜尋|正在检索|正在檢索|正在读取|正在讀取|正在解析|正在加载|正在載入|正在生成|正在產生|正在处理|正在處理|正在执行|正在執行|仍在发送中|仍在傳送中|傳送中|送出中|正在傳送|正在送出|正在發送|努力思考中|努力工作中|工具调用中|工具呼叫中|Thinking|Working|Generating|Processing)[….\s]*$/i;
+        const countStatusBusyWords = () => {
+          const seen = new Set();
+          let count = 0;
+          const consider = (raw) => {
+            for (const line of String(raw || '').split(/\r?\n/)) {
+              const t = line.trim();
+              if (!t || t.length > 64 || seen.has(t)) continue;
+              seen.add(t);
+              if (statusBusyRe.test(t)) count++;
+            }
+          };
+          try {
+            const statusEls = document.querySelectorAll('[role="status"], [aria-live="polite"], [aria-live="assertive"], [data-testid*="status" i], [data-testid*="thinking" i], [data-testid*="progress" i]');
+            for (const el of statusEls) {
+              if (el.closest && el.closest('nav, aside, header, footer, article, [data-message-author-role], [data-role], [class*="markdown" i], [class*="prose" i]')) continue;
+              if (isVis(el, 8, 8)) consider(el.innerText || el.textContent || '');
+            }
+          } catch (_) {}
+          if (composerBar) consider(composerBar.innerText || '');
+          return count;
+        };
+        const curStatusBusyCount = countStatusBusyWords();
+        if (curStatusBusyCount > (job.baselineStatusBusyCount || 0)) { weakGenerating = true; genSignals.push('status_busy_words'); }
+        {
+          const busyScopes = [chatCol, composerBar].filter(Boolean);
+          for (const scope of busyScopes) {
+            const busyEls = scope.querySelectorAll('[aria-busy="true"], [role="progressbar"], [data-testid*="loading" i], [data-testid*="spinner" i], [class*="spinner" i], [class*="loading" i]');
+            for (const el of busyEls) {
+              if (el.closest && el.closest('nav, aside, header, footer')) continue;
+              if (isVis(el, 8, 8)) { weakGenerating = true; genSignals.push('aria_busy_or_spinner'); break; }
+            }
+            if (weakGenerating) break;
+          }
+        }
+        if (activeComposer && (activeComposer.disabled || activeComposer.getAttribute('aria-disabled') === 'true' || activeComposer.getAttribute('aria-busy') === 'true')) {
+          weakGenerating = true; genSignals.push('composer_busy');
+        }
 
         const extraWords = Array.isArray(adapter.transientStatusWords) ? adapter.transientStatusWords.map((w) => String(w || '').trim()).filter(Boolean) : [];
         const extraIdleRe = /^(?:空闲中|已连接|已阅读|消息|检查下载|Idle|Connected|Muse)$/i;
@@ -2172,12 +3502,33 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
           if (!t) return false;
           if (memberAlias && t.toLowerCase() === memberAlias.toLowerCase()) return true;
           if (extraWords.some((w) => t === w || t === ('Muse\n' + w))) return true;
-          return /^(?:(?:Muse)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)[….\s]*|(?:Muse)[ \t\r\n]*|(?:正在预热|预热中|空闲中|已连接|连接中|正在连接|仍在发送中|发送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜索网页|正在联网搜索|搜索中|正在检索|检索中|正在回复|回复中|正在分析|分析中|正在查询|查询中|正在处理|处理中|正在生成|生成中|正在准备|准备中|加载中|待命中|已阅读|消息|检查下载|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)[….\s]*)+$/i.test(t);
+          return /^(?:(?:Muse)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)[….\s]*|(?:Muse)[ \t\r\n]*|(?:正在预热|预热中|空闲中|已连接|连接中|正在连接|仍在发送中|发送中|仍在傳送中|傳送中|送出中|正在傳送|正在送出|正在發送|仍在發送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜尋|正在搜索网页|正在搜尋網頁|正在联网搜索|正在聯網搜尋|搜索中|搜尋中|正在检索|正在檢索|检索中|檢索中|正在回复|正在回覆|回复中|回覆中|正在分析|分析中|正在查询|正在查詢|查询中|查詢中|正在处理|正在處理|处理中|處理中|正在生成|正在產生|生成中|產生中|正在准备|正在準備|准备中|準備中|加载中|載入中|执行中|執行中|正在执行|正在執行|待命中|已阅读|消息|检查下载|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)[….\s]*)+$/i.test(t);
+        };
+        const isPreambleProgressOnly = (txt) => {
+          const s = (txt || '').trim();
+          if (!s || s.length > 180) return false;
+          const lines = s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          if (lines.length === 0 || lines.length > 2) return false;
+          const joined = lines.join(' ');
+          if (/(?:成功了|完成了|已完成|結論是|结论是|答案是|結果是|结果是|可以|不行|是|否)[。！？.!?]?$/.test(joined) && joined.length <= 40) return false;
+          if (/^-?\d+(?:[.,]\d+)?(?:\s*(?:元|%|秒|分鐘|分钟|小時|小时))?[。！？.!?]?$/.test(joined)) return false;
+          return /^(?:我先|我來|我来|讓我先|让我先|先來|先来)[^。！？!?]{2,120}(?:再|然後|然后|接著|接着|之後|之后|並|并|，|,)[^。！？!?]{2,100}[。！？.!?]?$/.test(joined)
+            || /^(?:我先|我來|我来|讓我先|让我先)(?:對照|对照|查看|檢查|检查|確認|确认|分析|整理|搜尋|搜索|查詢|查询|讀取|读取|閱讀|阅读|處理|处理|核對|核对|審查|审查|研究|比較|比较)[^。！？!?]{2,140}[。！？.!?]?$/.test(joined)
+            || /^(?:Let me first|I'll first|I will first|First,? let me)\b[^.!?]{4,160}(?:then|and then|before)\b[^.!?]{2,120}[.!?]?$/i.test(joined);
+        };
+        const stripLeadingPreamble = (txt) => {
+          const s = (txt || '').trim();
+          const lines = s.split(/\r?\n/);
+          if (lines.length < 2) return s;
+          const first = (lines[0] || '').trim();
+          const rest = lines.slice(1).join('\n').trim();
+          return (rest.length >= 40 && isPreambleProgressOnly(first)) ? rest : s;
         };
         const isTransientProgressOnly = (txt) => {
           const s = (txt || '').trim();
           if (!s) return false;
           if (isTransientStatusText(s)) return !isIdleOnlyStatus(s) && (!memberAlias || s.toLowerCase() !== memberAlias.toLowerCase());
+          if (isPreambleProgressOnly(s)) return true;
           const lines = s.split(/\r?\n/).map((l) => l.trim().replace(/[。….\s]+$/g, '')).filter(Boolean);
           if (lines.length === 0 || lines.length > 3 || s.length > 100) return false;
           return lines.every((l) =>
@@ -2195,11 +3546,12 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
           let s = (txt || '')
             .replace(/(\r?\n\s*(复制|Copy|Copy code|Regenerate|重新生成|重试|Retry|Share|分享|Edit|编辑|Like|Dislike)\s*)+$/gi, '')
             .trim();
+          s = stripLeadingPreamble(s);
           if (isTransientProgressOnly(s)) { statusBusy = true; if (!progressText) progressText = s; return ''; }
           if (isTransientStatusText(s)) { if (!isIdleOnlyStatus(s) && !extraIdleRe.test(s)) statusBusy = true; return ''; }
-          const leadStatusRe = /^(?:(?:Muse)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought for \d+s?)\s*\r?\n+)+/i;
+          const leadStatusRe = /^(?:(?:Muse)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|仍在傳送中|傳送中|送出中|正在傳送|正在送出|正在發送|仍在發送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought for \d+s?)\s*\r?\n+)+/i;
           s = s.replace(leadStatusRe, '').trim();
-          const tailRe = /(?:(?:Muse)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)(?:[ \t\r\n]+消息)?)+$|(?:\r?\n|\s|^)(?:Muse|已连接|连接中|正在连接|正在预热|预热中|空闲中|仍在发送中|发送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜索网页|搜索中|正在检索|检索中|正在回复|回复中|正在分析|分析中|正在查询|查询中|正在处理|处理中|正在生成|生成中|正在准备|准备中|加载中|待命中|消息|检查下载|停止|发送|Sending|已阅读|附加文件|开始听写|添加附件|发送消息|留下心情|共享页面|更多选项|\d{1,2}:\d{2})$/i;
+          const tailRe = /(?:(?:Muse)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)(?:[ \t\r\n]+消息)?)+$|(?:\r?\n|\s|^)(?:Muse|已连接|连接中|正在连接|正在预热|预热中|空闲中|仍在发送中|发送中|仍在傳送中|傳送中|送出中|正在傳送|正在送出|正在發送|仍在發送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜索网页|搜索中|正在检索|检索中|正在回复|回复中|正在分析|分析中|正在查询|查询中|正在处理|处理中|正在生成|生成中|正在准备|准备中|加载中|待命中|消息|检查下载|停止|发送|Sending|已阅读|附加文件|开始听写|添加附件|发送消息|留下心情|共享页面|更多选项|\d{1,2}:\d{2})$/i;
           for (let k = 0; k < 10; k++) {
             let next = s.replace(tailRe, '').trim();
             if (memberAlias) {
@@ -2227,9 +3579,9 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
           const nt = normWs(s);
           if (nt.length >= 12 && promptNormWs.includes(nt)) return true;
           if (job.promptHead && s.includes(job.promptHead) && s.length <= promptNorm.length + 120) return true;
-          if (promptNorm.startsWith('[阶段要求]') && s.startsWith('[阶段要求]') && s.length <= promptNorm.length + 120) return true;
+          if ((promptNorm.startsWith('[Stage requirements]') || promptNorm.startsWith('[阶段要求]')) && (s.startsWith('[Stage requirements]') || s.startsWith('[阶段要求]')) && s.length <= promptNorm.length + 120) return true;
           if (job.promptNeedle && s === job.promptNeedle && s.length <= promptNorm.length + 12) return true;
-          if ((s.includes('不要复述上方方括号标题') || s.includes('不要重复上方协议标签') || s.includes('不要重复以上协议标签')) && (s.includes('[当前问题]') || s.includes('[用户问题]') || s.includes('[当前群聊发言]'))) return true;
+          if ((s.includes('do not repeat the bracketed headings above') || s.includes('不要复述上方方括号标题') || s.includes('不要重复上方协议标签') || s.includes('不要重复以上协议标签')) && (s.includes('[Current question]') || s.includes('[当前问题]') || s.includes('[用户问题]') || s.includes('[当前群聊发言]'))) return true;
           return false;
         };
 
@@ -2343,7 +3695,7 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
         const allNodes = rawNodeList.filter((el) => !isExcluded(el) && !isMessageWrapper(el) && isVis(el, 20, 12));
 
         const fullMain = extractCleanText(searchRoot, true);
-        const endMarker = '（请直接回答「当前问题」，不要复述上方方括号标题）';
+        const endMarker = '(Please answer the "Current question" directly; do not repeat the bracketed headings above.)';
         const markerIdx = fullMain.lastIndexOf(endMarker);
         const needleIdx = job.promptNeedle ? fullMain.lastIndexOf(job.promptNeedle) : -1;
         const curMarkerCount = fullMain ? (fullMain.split(endMarker).length - 1) : 0;
@@ -2355,6 +3707,7 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
         const hasNewUserTurn = hasNewMarker || hasNewNeedle || hasNewHead;
 
         let userIdx = -1;
+        let userTurnSigMatch = false;
         const needleFull = job.promptNeedle || '';
         const needlePrefix = needleFull.length > 24 ? needleFull.slice(0, 24) : needleFull;
         const headFull = job.promptHead || '';
@@ -2373,7 +3726,7 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
             const rawT = getNodeText(el);
             if (!rawT) continue;
             if (isBaselineNode(el) && (!hasNewUserTurn || isOldBaselineText(rawT))) continue;
-            if (matchesPromptSig(rawT) || (hasNewMarker && !isBaselineNode(el) && rawT.includes(endMarker))) { userIdx = i; break; }
+            if (matchesPromptSig(rawT) || (hasNewMarker && !isBaselineNode(el) && rawT.includes(endMarker))) { userIdx = i; userTurnSigMatch = matchesPromptSig(rawT); break; }
           }
         }
         let userAnchorEl = userIdx >= 0 ? allNodes[userIdx] : null;
@@ -2387,7 +3740,7 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
               const v = (tNode.nodeValue || '').trim();
               if (!v) continue;
               if (isBaselineNode(p) && (!hasNewUserTurn || isOldBaselineText(v))) continue;
-              if (matchesPromptSig(v) || (hasNewMarker && !isBaselineNode(p) && v.includes(endMarker))) userAnchorEl = p;
+              if (matchesPromptSig(v) || (hasNewMarker && !isBaselineNode(p) && v.includes(endMarker))) { userAnchorEl = p; if (matchesPromptSig(v)) userTurnSigMatch = true; }
             }
           } catch (_) {}
         }
@@ -2454,8 +3807,54 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
           return (ref.compareDocumentPosition(el) & 4) === 0;
         };
 
-        const sentIntoDom = Boolean(userTurnBox) || userIdx >= 0 || hasNewUserTurn || allNodes.length > (job.baselineCount || 0);
-        const stillUnsent = !sentIntoDom && composerVal.length >= Math.min(20, promptNorm.length) && composerVal === promptNorm;
+        const confirmedNewTurn = Boolean(userTurnBox) && (!isBaselineNode(userTurnBox) || hasNewUserTurn);
+        // v6.5 evidence grading: only a new user-turn DOM node or the
+        // full end marker inside the message column proves delivery.
+        // Sidebar titles, composer text and needle/head question lines
+        // do not; they produced anchorConfirmed=true while Anna's
+        // message still showed 仍在傳送中 and no new chat existed.
+        const anchorConfirmed = confirmedNewTurn || hasNewMarker;
+        const anchorEvidence = confirmedNewTurn
+          ? 'user_turn'
+          : hasNewMarker
+            ? 'end_marker'
+            : (hasNewNeedle || hasNewHead)
+              ? 'needle_head'
+              : anchorPreEvidence;
+        diagState.anchorEvidence = anchorEvidence;
+        diagState.userTurnFound = confirmedNewTurn;
+        diagState.newThreadCreated = Boolean(currentThreadId && (!job.startThreadId || currentThreadId !== job.startThreadId));
+        const composerHasPrompt = composerVal.length >= Math.min(20, promptNorm.length)
+          && (composerVal === promptNorm || normWs(composerVal).includes(promptNormWs));
+        const stillUnsent = !anchorConfirmed && composerHasPrompt;
+        diagState.composerHasPrompt = composerHasPrompt;
+        // v6.6 strong delivery: a new user turn in a formal thread
+        // with the composer cleared proves the prompt was sent and
+        // generation started, even if a residual 仍在傳送中 status
+        // line is still visible. That status alone must never flip
+        // stillUnsent back on or report a send-trigger error.
+        // v7.0: right after sending from a fresh side chat the URL
+        // still sits on the /thread/new placeholder (currentThreadId
+        // empty by design) while the user turn is already in the DOM,
+        // the composer is cleared and the stop control is lit. That
+        // is delivered-and-generating, not unsent: requiring a formal
+        // thread id here made stalled_retry rebuild/resend 3 times
+        // and kill both members with stillUnsent_new_thread_not_created
+        // before the SPA jumped to the real /thread/<id>.
+        const currentRawThreadSegment = (() => {
+          const m = String(currentPath || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/);
+          if (!m) return '';
+          try { return decodeURIComponent(m[1]); } catch (_) { return m[1]; }
+        })();
+        const onPlaceholderThreadPath = isPlaceholderThreadId(currentRawThreadSegment);
+        const strongDelivery = confirmedNewTurn && !composerHasPrompt
+          && (Boolean(currentThreadId) || strongGenerating || onPlaceholderThreadPath);
+        diagState.deliveryEvidence = strongDelivery
+          ? (currentThreadId ? 'user_turn_formal_thread' : 'strong_placeholder')
+          : anchorConfirmed
+            ? 'anchor'
+            : 'none';
+        diagState.sendStage = strongDelivery ? 'delivered_generating' : 'poll';
 
         const now = Date.now();
         const isAsyncAgent = Boolean(adapter.asyncAgent);
@@ -2473,8 +3872,79 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
         const netGenerating = activePostStream || activePushStream;
 
         let candidateText = '';
-        if (!stillUnsent) {
-          const confirmedNewTurn = Boolean(userTurnBox) && (!isBaselineNode(userTurnBox) || hasNewUserTurn);
+        // v6.1: only sample assistant content when this page is proven to
+        // be the bound thread (URL match) or contains this turn's prompt
+        // anchor. Without either, the displayed chat may be another chat
+        // the user switched to; its assistant text must never replace the
+        // group reply.
+        // v6.6: anchor evidence in a *different* formal thread does
+        // not allow sampling. The generic end marker / prompt text
+        // also exists in other group dedicated chats; sampling there
+        // is exactly the switch-chat pollution regression. Anchor
+        // only counts when the thread id matches the bound id, or
+        // no bound id is known yet.
+        const anchorThreadOk = !expectedThreadId || currentThreadId === expectedThreadId;
+        // v6.8: strong recovery evidence is a prompt-signature user
+        // turn in the message column, or end marker + needle + head
+        // all newly present. Generic end marker alone (present in
+        // every group chat) and precheck evidence never rebind.
+        const strongRecoveryEvidence = (confirmedNewTurn && userTurnSigMatch)
+          || (hasNewMarker && hasNewNeedle && hasNewHead);
+        const staleBoundRecovery = boundStaleCheck && strongRecoveryEvidence;
+        if (staleBoundRecovery) {
+          diagState.recoveryStage = 'rebind_current_js_thread';
+          diagState.pollutionGuard = 'stale_bound_rebound_strong_anchor';
+          diagState.captureRejectedReason = '';
+          job.lockedThreadPath = currentPath;
+          job.boundProvenThreadId = currentThreadId;
+        }
+        const candidateAllowed = urlMatch === true || staleBoundRecovery || ((anchorConfirmed || hasNewUserTurn) && anchorThreadOk);
+        if (!candidateAllowed) { diagState.pollutionGuard = 'blocked_streaming_update'; diagState.blockedStreamingUpdate = true; }
+        if (anchorConfirmed && anchorThreadOk && currentThreadId) {
+          // Anchor-proven page wins over a stale locked path, but
+          // never re-lock onto a different known thread.
+          job.lockedThreadPath = currentPath;
+          job.boundProvenThreadId = currentThreadId;
+        }
+        diagState.stillUnsent = stillUnsent;
+        diagState.candidateAllowed = candidateAllowed;
+        if (boundStaleCheck && !staleBoundRecovery) {
+          // Current formal thread differs from bound but only weak
+          // evidence ties it to this turn: preserve candidate, do
+          // not sample, do not capture. Manager keeps waiting /
+          // bounded-errors with this diag instead of navigating to
+          // a stale bound that may not exist.
+          diagState.candidateAllowed = false;
+          diagState.stillUnsent = null;
+          diagState.generating = null;
+          diagState.composerHasPrompt = null;
+          diagState.mismatchReason = 'url_mismatch_early_return';
+          diagState.pollutionGuard = 'blocked_streaming_update';
+          diagState.blockedStreamingUpdate = true;
+          diagState.sendStage = 'poll_mismatch_preserve';
+          diagState.captureRejectedReason = 'weak_anchor_evidence';
+          diagState.recoveryStage = 'stale_bound_weak_evidence';
+          diagState.candidateSourceThreadIdMasked = maskThreadId(expectedThreadId);
+          const nowMs2 = Date.now();
+          const stableMs2 = nowMs2 - (job.lastChangedAt || job.startedAt || nowMs2);
+          const diag2 = makeDiag(['url_mismatch'], stableMs2, false);
+          const mismatchDoneMs2 = adapter.asyncAgent
+            ? ((job.lastText || '').length < 80 ? 45000 : 30000)
+            : 22000;
+          if (job.lastText && stableMs2 >= mismatchDoneMs2) {
+            if (job.observer) { try { job.observer.disconnect(); } catch (_) {} }
+            delete window.__museGroupJobs[jobId];
+            return JSON.stringify({ state: 'done', text: job.lastText, error: '', diag: diag2 });
+          }
+          return JSON.stringify({ state: 'streaming', text: job.lastText || '', transient: true, error: '', diag: diag2 });
+        }
+        // v6.2: stillUnsent must not permanently block sampling. The
+        // composer may retain the prompt text or the SPA may lag after
+        // sending, while the final reply is already in the DOM. Sample
+        // whenever the candidate gate allows it; baseline/old-text
+        // filters below still reject pre-existing replies, and a truly
+        // unsent prompt produces no fresh candidate.
+        if (candidateAllowed) {
           if (confirmedNewTurn) {
             const afterRes = extractAfterUserTurn(searchRoot, userTurnBox);
             const afterDom = cleanChrome(afterRes.text);
@@ -2483,7 +3953,7 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
             }
           }
 
-          if (!candidateText && (confirmedNewTurn || hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
+          if (!candidateText && (urlMatch === true || confirmedNewTurn || hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
             const baseAsstSelector = '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant" i]';
             const assistantSelector = adapterAsst.length ? adapterAsst.join(', ') + ', ' + baseAsstSelector : baseAsstSelector;
             let rawAsstNodes = [];
@@ -2505,9 +3975,9 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
             if (collectedAsst.length > 0) candidateText = userTurnBox ? collectedAsst.join('\n\n') : collectedAsst[collectedAsst.length - 1];
           }
 
-          if (!candidateText && !userTurnBox && (hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
+          if (!candidateText && !userTurnBox && (urlMatch === true || hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
             for (let i = allNodes.length - 1; i >= 0; i--) {
-              if (i < (job.baselineCount || 0)) continue;
+              if (urlMatch !== true && i < (job.baselineCount || 0)) continue;
               const el = allNodes[i];
               if (job.baselineEls && job.baselineEls.has(el)) continue;
               if (isBaselineNode(el)) continue;
@@ -2527,8 +3997,8 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
 
           if (!candidateText) {
             let sliceStart = -1;
-            if (hasNewMarker && markerIdx >= 0) sliceStart = markerIdx + endMarker.length;
-            else if (hasNewNeedle && needleIdx >= 0) sliceStart = needleIdx + job.promptNeedle.length;
+            if ((hasNewMarker || urlMatch === true) && markerIdx >= 0) sliceStart = markerIdx + endMarker.length;
+            else if ((hasNewNeedle || urlMatch === true) && needleIdx >= 0) sliceStart = needleIdx + job.promptNeedle.length;
             if (sliceStart >= 0) {
               const after = cleanChrome(fullMain.slice(sliceStart));
               if (after && !isSameAsPrompt(after) && !isOldBaselineText(after)) candidateText = after;
@@ -2547,23 +4017,55 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
           }
         }
 
+        if (candidateText) diagState.candidateSourceThreadIdMasked = maskThreadId(currentThreadId);
         const cleanupJob = () => {
           if (job && job.observer) { try { job.observer.disconnect(); } catch (_) {} }
           delete window.__museGroupJobs[jobId];
         };
 
-        if (statusBusy) domGenerating = true;
-        const isGenerating = domGenerating || netGenerating;
+        if (statusBusy) { weakGenerating = true; genSignals.push('status_text'); }
+        if (netGenerating) genSignals.push('network');
+        const isGenerating = strongGenerating || weakGenerating || netGenerating;
 
+        if (candidateText && currentThreadId) job.sampledThreadId = currentThreadId;
         if (candidateText && candidateText !== job.lastText) {
           job.lastText = candidateText;
           job.lastChangedAt = now;
+          job.lastCandidateProgressAt = now;
+        }
+        diagState.lastCandidateProgressMs = job.lastCandidateProgressAt
+          ? (now - job.lastCandidateProgressAt)
+          : (now - (job.startedAt || now));
+        // v7.1: an assistant turn after this prompt (even preamble /
+        // transient-only, which cleanChrome hides from candidateText)
+        // proves generation really started; its absence is required
+        // before a sending status may be treated as a stall.
+        diagState.assistantTurnPresent = Boolean(candidateText || job.lastText);
+        if (!diagState.assistantTurnPresent && candidateAllowed && userTurnBox) {
+          try {
+            const baseAsstSelector2 = '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant" i]';
+            const assistantSelector2 = adapterAsst.length ? adapterAsst.join(', ') + ', ' + baseAsstSelector2 : baseAsstSelector2;
+            let rawAsst2 = [];
+            try { rawAsst2 = Array.from(searchRoot.querySelectorAll(assistantSelector2)); } catch (_) { rawAsst2 = Array.from(searchRoot.querySelectorAll(baseAsstSelector2)); }
+            for (const node of rawAsst2) {
+              if (isExcluded(node) || isMessageWrapper(node) || !isVis(node, 20, 12)) continue;
+              if (isBeforeUserAnchor(node)) continue;
+              if (job.baselineEls && job.baselineEls.has(node)) continue;
+              const t = getNodeText(node);
+              if (!t || isSameAsPrompt(t)) continue;
+              if (isBaselineNode(node) && isOldBaselineText(cleanChrome(t))) continue;
+              diagState.assistantTurnPresent = true;
+              break;
+            }
+          } catch (_) {}
         }
 
         const stableMs = now - (job.lastChangedAt || job.startedAt);
         const elapsedMs = now - job.startedAt;
         const recentDomMut = Boolean(job.lastDomMutAt && (now - job.lastDomMutAt) < (isAsyncAgent ? 2500 : 1200));
+        if (recentDomMut) genSignals.push('dom_mutation');
         const effectiveGenerating = isGenerating || recentDomMut;
+        diagState.generating = effectiveGenerating;
 
         if (job.lastText) {
           const trimmedLines = job.lastText.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -2572,21 +4074,29 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
             (job.lastText.length < 24 && !/[。！？.!?]$/.test(job.lastText))
             || /(?:[:：\-—*•]|^(?:#{1,6}\s+|\d+[.、]\s*)[^\n。！？.!?]{1,28})$/.test(lastLine);
           const neededStableMs = isAsyncAgent
-            ? (looksIncomplete ? 9000 : (job.lastText.length < 40 ? 6000 : 4500))
+            ? (looksIncomplete ? 15000 : (job.lastText.length < 80 ? 12000 : 6000))
             : (looksIncomplete ? 3600 : (job.lastText.length < 24 ? 1800 : 1400));
-          const quietFallbackMs = Math.max(neededStableMs + 1500, isAsyncAgent ? 7500 : 4200);
-          const noDomFallbackMs = Math.max(neededStableMs + 2000, isAsyncAgent ? 9000 : 4800);
-          const hardStableCapMs = isAsyncAgent ? 30000 : 22000;
+          // v6.1 escape hatches: job.lastText is never preamble-only
+          // (cleanChrome treats preamble as transient), so a stable
+          // non-preamble candidate may finish despite weak signals, and
+          // even a possibly-false-positive strong signal cannot block
+          // forever. Short answers keep longer windows than long finals.
+          const weakEscapeMs = isAsyncAgent
+            ? Math.max(neededStableMs, job.lastText.length < 80 ? 20000 : 15000)
+            : Math.max(neededStableMs + 3000, 4200);
+          const strongEscapeMs = isAsyncAgent
+            ? (job.lastText.length < 80 ? 60000 : 45000)
+            : 22000;
+          const diag = makeDiag(genSignals, stableMs, anchorConfirmed);
           if (
             (!effectiveGenerating && stableMs >= neededStableMs)
-            || (!isGenerating && stableMs >= quietFallbackMs)
-            || (!domGenerating && !recentDomMut && stableMs >= noDomFallbackMs)
-            || stableMs >= hardStableCapMs
+            || (!strongGenerating && stableMs >= weakEscapeMs)
+            || stableMs >= strongEscapeMs
           ) {
             cleanupJob();
-            return JSON.stringify({ state: 'done', text: job.lastText, error: '' });
+            return JSON.stringify({ state: 'done', text: job.lastText, error: '', diag });
           }
-          return JSON.stringify({ state: 'streaming', text: job.lastText, transient: false, error: '' });
+          return JSON.stringify({ state: 'streaming', text: job.lastText, transient: false, error: '', diag });
         }
 
         const okPost = [...relevantNet].reverse().find((e) => e.method === 'POST' && e.status >= 200 && e.status < 300);
@@ -2594,49 +4104,141 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
         if (!isGenerating && fatalChatNet && (now - (fatalChatNet.updatedAt || fatalChatNet.startedAt)) >= 2500) {
           cleanupJob();
           const msg = (fatalChatNet.status === 401 || fatalChatNet.status === 403)
-            ? ('账号登录态已失效（HTTP ' + fatalChatNet.status + '），请前往该账号页面重新登录')
+            ? ('Account sign-in has expired (HTTP ' + fatalChatNet.status + '). Please go to that account\'s page and sign in again.')
             : fatalChatNet.status === 429
-              ? '触发站点限流（HTTP 429），请稍后点击重试'
-              : ('接口返回异常（HTTP ' + fatalChatNet.status + (fatalChatNet.errorSnippet ? '：' + fatalChatNet.errorSnippet : '') + '）');
-          return JSON.stringify({ state: 'error', text: '', error: msg });
+              ? 'Site rate limit triggered (HTTP 429). Please retry later.'
+              : ('API returned an error (HTTP ' + fatalChatNet.status + (fatalChatNet.errorSnippet ? ': ' + fatalChatNet.errorSnippet : '') + ')');
+          return JSON.stringify({ state: 'error', text: '', error: msg, diag: makeDiag(genSignals, 0, anchorConfirmed) });
         }
 
-        const stuckStillSending = Boolean(progressText && progressText.includes('仍在发送中') && elapsedMs >= 15000);
-        if (stuckStillSending) {
-          cleanupJob();
-          return JSON.stringify({ state: 'stalled_retry', text: '', error: '' });
+        const sendingRe = /(?:仍在(?:发送|傳送|發送)中|(?:正在)?(?:傳送|送出|發送|发送)中|正在(?:傳送|送出|發送|发送))/;
+        let sendingStatusText = Boolean(progressText && sendingRe.test(progressText));
+        if (!sendingStatusText) {
+          // The pending-message status may live on the user bubble or
+          // composer chrome rather than in progressText; scan exact
+          // status lines in the chat column (not reply prose).
+          try {
+            const walker = document.createTreeWalker(chatCol, 4);
+            let n;
+            while ((n = walker.nextNode())) {
+              const v = (n.nodeValue || '').trim().replace(/[。….\s]+$/g, '');
+              if (!v || v.length > 24) continue;
+              const el = n.parentElement;
+              if (!el || (el.closest && el.closest('nav, aside, header, footer, script, style, [class*="markdown" i], [class*="prose" i]'))) continue;
+              if (activeComposer && activeComposer.contains(el)) continue;
+              if (/^(?:仍在(?:发送|傳送|發送)中|(?:正在)?(?:傳送|送出|發送|发送)中|正在(?:傳送|送出|發送|发送))$/.test(v)) { sendingStatusText = true; break; }
+            }
+          } catch (_) {}
+        }
+        diagState.statusTextKind = sendingStatusText
+          ? 'sending'
+          : effectiveGenerating
+            ? 'generating'
+            : progressText
+              ? 'progress'
+              : 'none';
+        // v7.1: strongDelivery used to suppress stalled_retry forever,
+        // so a web-side 仍在傳送中 fake-generating stall (user turn in
+        // DOM, composer cleared, stop/status/aria lit, candidate empty
+        // for the full 270s) never recovered. Keep the first 45s of
+        // strong-delivery protection, then treat a *continuous* sending
+        // status with no candidate and no assistant turn as a suspected
+        // stall and ask the manager to reconcile by reloading the bound
+        // thread. Network activity only ever *excludes* the stall: for
+        // async agents activePushStream is always false and a thinking
+        // turn may have no active POST, so missing network alone must
+        // never be the stall condition.
+        if (sendingStatusText && strongDelivery && !candidateText && !job.lastText && !diagState.assistantTurnPresent) {
+          if (!job.sendingStatusSince) job.sendingStatusSince = now;
+        } else {
+          job.sendingStatusSince = 0;
+        }
+        const sendingStatusMs = job.sendingStatusSince ? (now - job.sendingStatusSince) : 0;
+        diagState.sendingStatusMs = sendingStatusMs;
+        const sendingStallSuspected = strongDelivery && sendingStatusText
+          && sendingStatusMs >= 45000
+          && !candidateText && !job.lastText
+          && !diagState.assistantTurnPresent
+          && !netGenerating;
+        if (sendingStallSuspected && !job.sendingStallReconcileRequested) {
+          job.sendingStallReconcileRequested = true;
+          diagState.sendStage = 'sending_stall_reconcile';
+          diagState.recoveryStage = 'sending_stall_reconcile';
+          diagState.stillUnsent = false;
+          return JSON.stringify({ state: 'sending_stall_reconcile', text: '疑似卡在傳送中，正在確認…', transient: true, error: '', diag: makeDiag(genSignals, 0, anchorConfirmed) });
+        }
+        // A persistent sending status with no strong delivery proof
+        // (or an expected new thread that never materialised) is a
+        // genuine stall even when the composer was already cleared
+        // into a pending bubble: diag stillUnsent must not say false
+        // while the UI says 仍在傳送中.
+        const expectedNewThread = Boolean(__args.expectedNewThread);
+        // job.startThreadId may already be the freshly created
+        // thread (baseline captured after creation), making
+        // newThreadCreated=false even though the formal thread
+        // exists and the user turn landed. Strong delivery therefore
+        // also proves the expected new thread materialised.
+        const newThreadMissing = expectedNewThread && !diagState.newThreadCreated && !strongDelivery;
+        const stillUnsentEffective = !strongDelivery && !job.lastText && !candidateText
+          && ((stillUnsent) || (sendingStatusText && (!anchorConfirmed || newThreadMissing)));
+        if (stillUnsentEffective) diagState.sendStage = 'still_unsent';
+        diagState.stillUnsent = stillUnsentEffective;
+        const stuckStillSending = sendingStatusText && elapsedMs >= 15000;
+        // v6.5 field case: anchorConfirmed=true, stillUnsent=false and
+        // stop/status generating signals were present with candidate
+        // still empty, yet the sending-status progress text alone
+        // returned stalled_retry until the manager exhausted retries
+        // and reported stage=stillUnsent. A delivered/generating turn
+        // must keep polling for candidate/final. Retry only the true
+        // unsent shape: prompt still in composer, no anchor, no
+        // generating signal, and no candidate yet.
+        // Weak status/spinner signals can be the sending status
+        // itself, so they do not block a true composer stall; a real
+        // stop control or active network stream does.
+        const canStalledRetry = !strongDelivery && stillUnsentEffective
+          && (!anchorConfirmed || newThreadMissing)
+          && (!strongGenerating || newThreadMissing)
+          && !netGenerating
+          && !job.lastText;
+        if (canStalledRetry && (stuckStillSending || elapsedMs >= 20000)) {
+          // Do not cleanupJob: manager retries send with the same jobId
+          // and the send script dedupes against this job's baseline.
+          return JSON.stringify({ state: 'stalled_retry', text: '', error: '', stage: 'stillUnsent', diag: makeDiag(genSignals, 0, anchorConfirmed) });
         }
 
-        if (isAsyncAgent && !job.lastText && !progressText && sentIntoDom && elapsedMs >= 7000) {
-          progressText = okPost ? ('已送达（HTTP ' + okPost.status + '），等待回复…') : '消息已发出，等待回复…';
+        if (!job.lastText && sendingStallSuspected) {
+          progressText = '疑似卡在傳送中，正在確認…';
+        } else if (!job.lastText && (strongDelivery || (anchorConfirmed && !newThreadMissing)) && effectiveGenerating && sendingStatusText) {
+          progressText = '已送達，正在生成…';
+        }
+        if (isAsyncAgent && !job.lastText && !progressText && anchorConfirmed && elapsedMs >= 7000) {
+          progressText = okPost ? ('Delivered (HTTP ' + okPost.status + '), waiting for a reply…') : 'Message sent, waiting for a reply…';
         }
 
-        const timedOut = stillUnsent
+        const timedOut = stillUnsentEffective
           ? (elapsedMs >= 20000)
           : isAsyncAgent
-            ? (elapsedMs >= 95000)
+            ? (elapsedMs >= 270000)
             : (!isGenerating && elapsedMs >= 65000);
         if (timedOut) {
           cleanupJob();
           const waitedSec = Math.round(elapsedMs / 1000);
-          const msg = stillUnsent
-            ? '消息已填入但未能自动触发发送，请前往该账号页面检查输入框'
+          const msg = stillUnsentEffective
+            ? 'Message was entered but sending was not triggered automatically. Please go to that account\'s page and check the input box.'
             : okPost
-              ? ('消息已送达（已等待 ' + waitedSec + ' 秒），但未收到新回复，可前往该账号页查看或点击重试')
-              : (!sentIntoDom && !relevantNet.some((e) => e.method === 'POST'))
-                ? '未检测到发送请求发出，请检查该账号登录或网络状态后重试'
-                : ('发送后未检测到新回复（已等待 ' + waitedSec + ' 秒），可前往查看或点击重试');
-          return JSON.stringify({ state: 'error', text: '', error: msg });
+              ? ('Message delivered (waited ' + waitedSec + 's), but no new reply was received. You can check the account page or click Retry.')
+              : (!anchorConfirmed && !relevantNet.some((e) => e.method === 'POST'))
+                ? 'No send request detected. Please check the account\'s sign-in or network status and retry.'
+                : ('No new reply detected after sending (waited ' + waitedSec + 's). You can check the page or click Retry.');
+          return JSON.stringify({ state: 'error', text: '', error: msg, diag: makeDiag(genSignals, 0, anchorConfirmed) });
         }
 
-        return JSON.stringify({ state: 'streaming', text: progressText, transient: Boolean(progressText), error: '' });
+        return JSON.stringify({ state: 'streaming', text: progressText, transient: Boolean(progressText), error: '', diag: makeDiag(genSignals, 0, anchorConfirmed) });
       } catch (err) {
         return JSON.stringify({ state: 'error', text: '', error: String(err && (err.message || err)) });
       }
     })();"####
-    .replace("__ADAPTER__", &a_json)
-    .replace("__JOB_ID__", &j_json)
-    .replace("__ALIAS__", &alias_json)
+    .replace("__PAYLOAD__", &payload_json)
 }
 
 pub fn build_inject_composer_js(text: &str, auto_submit: bool) -> String {
@@ -3180,35 +4782,75 @@ pub const RELAY_OPEN_SIDE_CHATS_JS: &str = r####"(() => {
       return true;
     };
     const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-    const SIDE_BTN_RE = /^(?:旁聊|子对话|侧边对话|全部旁聊|Side\s*chats?|Side\s*threads?|Threads?)$/i;
-    const MENU_BTN_RE = /(?:旁聊|side\s*chat|thread|sidebar|drawer|menu|侧边栏|菜单|会话列表)/i;
+    const labelOf = (el) => clean((el.innerText || '').split(/\r?\n/)[0] || '')
+      || clean(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+    const ariaOf = (el) => clean(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+    // Drawer/section entries only. Bare 副聊天室/副聊天室選項/聊天室 opens
+    // the side-chat list; 新副聊天室 is a create action and 主要聊天室 is
+    // main-chat navigation, so neither is ever clicked here. Existing chat
+    // titles never match these anchored labels.
+    const NEW_SIDE_RE = /^(?:(?:副聊天室|旁聊)\s*[+＋]|[+＋]\s*(?:副聊天室|旁聊)|(?:新建|建立|新增|开始|開始|发起|發起|开启|開啟|创建|創建|开|開)\s*新?(?:副聊天室|旁聊)|新(?:副聊天室|旁聊)|(?:new|create|start|open)\s+side\s+(?:chat|conversation|thread))\s*[+＋›>]?$/i;
+    const DRAWER_ENTRIES = [
+      { kind: 'side_chat_options', re: /^(?:副聊天室選項|副聊天室选项|旁聊選項|旁聊选项|side\s*chat\s*options?)$/i },
+      { kind: 'side_chat_section', re: /^(?:副聊天室|旁聊|子对话|子對話|侧边对话|側邊對話|全部旁聊|全部副聊天室|Side\s*chats?|Side\s*threads?|Threads?)$/i },
+      { kind: 'chat_section', re: /^(?:聊天室|聊天室選項|聊天室选项|Chats?)$/i },
+    ];
+    const MENU_BTN_RE = /(?:副聊天室|聊天室|旁聊|side\s*chat|thread|sidebar|drawer|menu|侧边栏|側邊欄|菜单|選單|会话列表|對話列表)/i;
+    const clickEl = (el) => {
+      const rect = el.getBoundingClientRect();
+      const base = { bubbles: true, cancelable: true, view: window,
+        clientX: rect.width > 0 ? Math.round(rect.left + rect.width / 2) : 1,
+        clientY: rect.height > 0 ? Math.round(rect.top + rect.height / 2) : 1, button: 0 };
+      try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) {}
+      try { el.focus(); } catch (_) {}
+      try {
+        if (typeof PointerEvent === 'function') {
+          el.dispatchEvent(new PointerEvent('pointerdown', { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 }));
+        }
+      } catch (_) {}
+      try { el.dispatchEvent(new MouseEvent('mousedown', { ...base, buttons: 1 })); } catch (_) {}
+      try {
+        if (typeof PointerEvent === 'function') {
+          el.dispatchEvent(new PointerEvent('pointerup', { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 }));
+        }
+      } catch (_) {}
+      try { el.dispatchEvent(new MouseEvent('mouseup', { ...base, buttons: 0 })); } catch (_) {}
+      try {
+        if (typeof el.click === 'function') el.click();
+        else el.dispatchEvent(new MouseEvent('click', base));
+      } catch (_) {}
+    };
 
     const clickables = Array.from(document.querySelectorAll('button, a, [role="button"], [role="tab"], [role="menuitem"], summary, div[tabindex="0"]'))
-      .filter((el) => isVis(el, 16, 16));
-    const explicitSideBtn = clickables.find((el) => {
-      const txt = clean((el.innerText || '').split(/\r?\n/)[0] || '');
-      const aria = clean(el.getAttribute('aria-label') || el.getAttribute('title') || '');
-      return SIDE_BTN_RE.test(txt) || SIDE_BTN_RE.test(aria);
-    });
-    if (explicitSideBtn) {
-      if (explicitSideBtn.getAttribute('aria-expanded') === 'true') {
-        return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true, label: clean(explicitSideBtn.innerText || '旁聊') });
+      .filter((el) => isVis(el, 16, 16) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+    // If a create entry is already visible, the drawer/section is open;
+    // clicking the section toggle again could close it.
+    const newSideBtn = clickables.find((el) => NEW_SIDE_RE.test(labelOf(el)) || NEW_SIDE_RE.test(ariaOf(el)));
+    if (newSideBtn) {
+      return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true, kind: 'new_side_chat_visible', label: labelOf(newSideBtn) || ariaOf(newSideBtn) });
+    }
+    for (const entry of DRAWER_ENTRIES) {
+      const btn = clickables.find((el) => entry.re.test(labelOf(el)) || entry.re.test(ariaOf(el)));
+      if (!btn) continue;
+      const label = labelOf(btn) || ariaOf(btn);
+      if (btn.getAttribute('aria-expanded') === 'true') {
+        return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true, kind: entry.kind, label });
       }
-      explicitSideBtn.click();
-      return JSON.stringify({ ok: true, clicked: true, kind: 'side_btn', label: clean(explicitSideBtn.innerText || '旁聊') });
+      clickEl(btn);
+      return JSON.stringify({ ok: true, clicked: true, alreadyOpen: false, kind: entry.kind, label });
     }
     const openDialog = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).find((d) => isVis(d, 160, 160));
-    if (openDialog) return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true });
+    if (openDialog) return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true, kind: 'dialog' });
     const topLeftBtns = clickables.filter((b) => {
       const r = b.getBoundingClientRect();
       return r.width >= 20 && r.width <= 120 && r.height >= 20 && r.height <= 64 && r.left < 140 && r.top < 110;
     });
     const menuBtn = topLeftBtns.find((b) => MENU_BTN_RE.test(clean((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')))) || topLeftBtns[0];
     if (menuBtn) {
-      menuBtn.click();
-      return JSON.stringify({ ok: true, clicked: true, kind: 'menu_btn' });
+      clickEl(menuBtn);
+      return JSON.stringify({ ok: true, clicked: true, alreadyOpen: false, kind: 'menu_btn' });
     }
-    return JSON.stringify({ ok: true, clicked: false });
+    return JSON.stringify({ ok: true, clicked: false, alreadyOpen: false, kind: 'not_found' });
   } catch (err) {
     return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
   }
@@ -4218,59 +5860,187 @@ pub fn build_relay_click_act_js(act_id: &str, label: &str) -> String {
   )
 }
 
-pub const SCAN_SCHEDULED_TASKS_JS: &str = r####"(() => {
-  try {
+pub fn scan_scheduled_tasks_js(skip_refresh: bool) -> String {
+  let skip_flag = if skip_refresh { "true" } else { "false" };
+  format!(
+    r####"(() => {{
+  try {{
+    const SKIP_REFRESH = {skip_flag};
+    const CACHE_TTL_MS = 10 * 60 * 1000;
     const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
     const tasks = [];
     const seen = new Set();
-    const SCHED_RE = /(?:每天|每日|每周|每月|每小时|每隔|定时|预定任务|计划任务|每日同步|心跳|cron|daily|weekly|monthly|hourly|every\s+\d+\s*(?:min|hour|day)|scheduled\s+task|recurring|at\s+\d{1,2}:\d{2}|\d{1,2}:\d{2}\s*(?:AM|PM)?)/i;
-    const STATUS_RE = /(?:已启用|运行中|启用|active|enabled|paused|已暂停|暂停|disabled|已完成|completed|待执行|upcoming)/i;
-    const pushTask = (title, schedule, status) => {
-      const t = clean(title).slice(0, 80);
-      if (!t || t.length < 2) return;
+    const STRONG_SCHED_RE = /(?:每天|每日|每周|每月|每小时|每隔|工作日|定时任务|预定任务|计划任务|每日同步|心跳|下次执行|即将执行|cron|daily|weekly|monthly|hourly|every\s+(?:\d+\s*)?(?:min|minute|hour|day|week|month|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|scheduled\s+task|recurring|next\s+run|upcoming\s+task)/i;
+    const PANEL_SCHED_RE = /(?:每天|每日|每周|每月|每小时|每隔|工作日|明天|下周|定时|预定|计划|下次|即将|cron|daily|weekly|monthly|hourly|every\s+|tomorrow|next\s+week|scheduled|recurring|upcoming|at\s+\d{{1,2}}:\d{{2}}|\d{{1,2}}:\d{{2}}\s*(?:AM|PM)?)/i;
+    const SECTION_HEAD_RE = /(?:定时任务|预定任务|计划任务|即将执行|计划中|scheduled\s+tasks?|upcoming(?:\s+tasks?)?|automations?|routines?)/i;
+    const STATUS_RE = /(?:已启用|运行中|启用|active|enabled|paused|已暂停|暂停|disabled|已完成|completed|待执行|upcoming|scheduled)/i;
+    const UI_CHROME_RE = /^(?:定时任务|预定任务|计划任务|即将执行|全部|刷新|新建|添加|创建|编辑|删除|查看全部|展开|收起|scheduled\s*tasks?|upcoming|all|new|add|create|edit|delete|refresh|view\s*all|more)$/i;
+
+    const pushTask = (title, schedule, status, nextRun, source) => {{
+      const t = clean(title).slice(0, 90);
+      if (!t || t.length < 2 || UI_CHROME_RE.test(t)) return;
       const key = t.toLowerCase();
       if (seen.has(key)) return;
       seen.add(key);
-      tasks.push({
+      tasks.push({{
         title: t,
-        schedule: clean(schedule).slice(0, 60) || '定时执行',
-        status: clean(status).slice(0, 24) || '已启用',
-      });
-    };
-    const containers = Array.from(document.querySelectorAll('[data-testid*="schedule" i], [data-testid*="task" i], [class*="schedule" i], [class*="reminder" i], [class*="cron" i], aside, [role="complementary"], [role="dialog"]'));
-    for (const box of containers) {
-      const rows = Array.from(box.querySelectorAll('li, [role="listitem"], article, button, div'));
-      for (const row of rows) {
+        schedule: clean(schedule).slice(0, 64) || 'Scheduled',
+        status: clean(status).slice(0, 24) || 'Enabled',
+        nextRun: clean(nextRun).slice(0, 40) || '',
+        source: clean(source) || 'dom',
+      }});
+    }};
+
+    let hasRefreshableActions = false;
+    try {{
+      const knownActions = Array.isArray(window.__museScheduledActions) ? window.__museScheduledActions : [];
+      const canRefresh = !SKIP_REFRESH && typeof window.__museRefreshScheduledTasks === 'function' && (knownActions.length > 0 || !window.__museSchedScriptsScanned);
+      if (canRefresh) {{
+        window.__museRefreshScheduledTasks(true);
+        hasRefreshableActions = true;
+      }}
+    }} catch (_) {{}}
+
+    try {{
+      let cached = Array.isArray(window.__museScheduledTasks) ? window.__museScheduledTasks : [];
+      if (cached.length === 0) {{
+        const raw = localStorage.getItem('__muse_cached_scheduled_tasks_v1__');
+        if (raw) {{
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.tasks) && (!parsed.updatedAtMs || (Date.now() - parsed.updatedAtMs) < CACHE_TTL_MS)) {{
+            cached = parsed.tasks;
+          }}
+        }}
+      }}
+      for (const item of cached) {{
+        if (item && item.title) pushTask(item.title, item.schedule, item.status, item.nextRun, item.source || 'cache');
+      }}
+    }} catch (_) {{}}
+
+    if (tasks.length < 20 && typeof window.__museExtractScheduledTasksFromNode === 'function') {{
+      try {{
+        const candidates = [document, document.documentElement, document.body, document.getElementById('__next')];
+        if (document.body) {{
+          for (const ch of Array.from(document.body.children).slice(0, 6)) candidates.push(ch);
+        }}
+        let startFiber = null;
+        for (const node of candidates) {{
+          if (!node) continue;
+          let fKey = null;
+          try {{ fKey = Object.keys(node).find((k) => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$')); }} catch (_) {{}}
+          if (fKey) {{
+            let f = node[fKey];
+            if (f && f.stateNode && f.stateNode.current) f = f.stateNode.current;
+            let climb = 0;
+            while (f && f.return && climb < 40) {{ f = f.return; climb++; }}
+            if (f && typeof f === 'object') {{ startFiber = f; break; }}
+          }}
+        }}
+        if (startFiber) {{
+          const queue = [startFiber];
+          let visited = 0;
+          const fiberFound = [];
+          const fiberSeen = new Set();
+          while (queue.length > 0 && visited < 1800 && fiberFound.length < 25) {{
+            const f = queue.shift();
+            if (!f || typeof f !== 'object') continue;
+            visited++;
+            try {{
+              if (f.memoizedProps && typeof f.memoizedProps === 'object') {{
+                window.__museExtractScheduledTasksFromNode(f.memoizedProps, fiberFound, fiberSeen, 'react');
+              }}
+              let st = f.memoizedState;
+              let stSteps = 0;
+              while (st && typeof st === 'object' && stSteps < 16 && fiberFound.length < 25) {{
+                if (st.memoizedState && typeof st.memoizedState === 'object') {{
+                  window.__museExtractScheduledTasksFromNode(st.memoizedState, fiberFound, fiberSeen, 'react');
+                }}
+                st = st.next;
+                stSteps++;
+              }}
+            }} catch (_) {{}}
+            if (f.child) queue.push(f.child);
+            if (f.sibling) queue.push(f.sibling);
+          }}
+          if (fiberFound.length > 0) {{
+            for (const item of fiberFound) pushTask(item.title, item.schedule, item.status, item.nextRun, 'react');
+            if (typeof window.__museMergeScheduledTasks === 'function') window.__museMergeScheduledTasks(fiberFound, 'react', true);
+          }}
+        }}
+      }} catch (_) {{}}
+    }}
+
+    const isInChatBubble = (el) => Boolean(el.closest && el.closest('pre, code, [data-message-author-role], [data-role], [data-testid*="message" i], [data-testid*="turn" i], [data-testid*="assistant" i], [data-testid*="response" i], [class*="markdown" i], [class*="prose" i], [contenteditable="true"], textarea'));
+    const scanBox = (box, loosePattern) => {{
+      if (!box || tasks.length >= 25) return;
+      const rows = box.querySelectorAll('li, [role="listitem"], [role="button"], article, button, a, div');
+      const limit = Math.min(rows.length, 260);
+      for (let i = 0; i < limit; i++) {{
+        if (tasks.length >= 25) break;
+        const row = rows[i];
+        if (isInChatBubble(row)) continue;
         const r = row.getBoundingClientRect();
-        if (r.width < 100 || r.height < 24 || r.height > 180) continue;
+        if (r.width < 110 || r.height < 24 || r.height > 190) continue;
+        if (row.querySelectorAll('li, [role="listitem"]').length > 2) continue;
         const lines = (row.innerText || '').split(/\r?\n/).map(clean).filter(Boolean);
         if (lines.length === 0 || lines.length > 6) continue;
         const joined = lines.join(' ');
-        if (joined.length > 260 || !SCHED_RE.test(joined)) continue;
-        const schedLine = lines.find((l) => SCHED_RE.test(l) && l !== lines[0]) || (joined.match(SCHED_RE)?.[0] || '');
+        if (joined.length > 260) continue;
+        const re = loosePattern ? PANEL_SCHED_RE : STRONG_SCHED_RE;
+        if (!re.test(joined)) continue;
+        const schedLine = lines.find((l) => re.test(l) && l !== lines[0]) || (joined.match(re)?.[0] || '');
         const statusLine = lines.find((l) => STATUS_RE.test(l)) || '';
-        pushTask(lines[0], schedLine, statusLine);
+        const titleLine = lines.find((l) => !UI_CHROME_RE.test(l) && l !== statusLine) || lines[0];
+        pushTask(titleLine, schedLine, statusLine, '', 'dom');
+      }}
+    }};
+
+    const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4, [role="heading"], [aria-label]'));
+    const seenBoxes = new Set();
+    for (const h of headings) {{
+      const label = clean((h.getAttribute && h.getAttribute('aria-label')) || h.textContent || '');
+      if (!label || label.length > 60 || !SECTION_HEAD_RE.test(label)) continue;
+      let box = h.closest('section, aside, [role="dialog"], [role="complementary"], [role="region"], [role="tabpanel"]') || h.parentElement?.parentElement || h.parentElement;
+      if (box && !seenBoxes.has(box)) {{
+        seenBoxes.add(box);
+        scanBox(box, true);
+      }}
+    }}
+
+    if (tasks.length < 20) {{
+      const isTaskRoute = /\/(?:tasks|scheduled|schedules|upcoming|goals|automations|routines)/i.test(location.pathname || '');
+      const sel = isTaskRoute
+        ? '[data-testid*="schedule" i], [data-testid*="upcoming" i], [data-testid*="task" i], [class*="schedule" i], [class*="reminder" i], [class*="cron" i], aside, main, [role="complementary"], [role="dialog"], [role="region"], [role="tabpanel"]'
+        : '[data-testid*="schedule" i], [data-testid*="upcoming" i], [data-testid*="task" i], [class*="schedule" i], [class*="reminder" i], [class*="cron" i], aside, [role="complementary"], [role="dialog"], [role="tabpanel"]';
+      const containers = Array.from(document.querySelectorAll(sel));
+      for (const box of containers) {{
+        if (seenBoxes.has(box)) continue;
+        seenBoxes.add(box);
+        scanBox(box, false);
         if (tasks.length >= 20) break;
-      }
-      if (tasks.length >= 20) break;
-    }
-    if (tasks.length === 0 && Array.isArray(self.__next_f)) {
-      const objRe = /\{[^{}]{10,400}"(?:cron|schedule|recurrence|scheduled_at|next_run_at|frequency)"\s*:\s*"([^"]+)"[^{}]{0,300}\}/g;
-      for (let i = 0; i < self.__next_f.length && tasks.length < 20; i++) {
+      }}
+    }}
+
+    if (tasks.length < 20 && Array.isArray(self.__next_f)) {{
+      const objRe = /\{{[^{{}}]{{10,500}}"(?:cron|cron_expression|cronExpression|rrule|schedule_description|scheduleDescription|schedule_text|scheduleText|recurrence|recurrence_rule|recurrenceRule|scheduled_at|scheduledAt|next_run_at|nextRunAt)"\s*:\s*"([^"]+)"[^{{}}]{{0,400}}\}}/g;
+      for (let i = 0; i < self.__next_f.length && tasks.length < 25; i++) {{
         const entry = self.__next_f[i];
         const s = Array.isArray(entry) && typeof entry[1] === 'string' ? entry[1] : '';
-        if (!s || s.length > 200000 || !/(?:schedule|cron|recurrence|scheduled_at)/i.test(s)) continue;
+        if (!s || s.length > 260000 || !/(?:schedule_description|scheduleDescription|schedule_text|scheduleText|cron|rrule|recurrence|scheduled_at|next_run_at|nextRunAt)/i.test(s)) continue;
         let m;
-        while ((m = objRe.exec(s)) !== null && tasks.length < 20) {
+        while ((m = objRe.exec(s)) !== null && tasks.length < 25) {{
           const raw = m[0];
-          const titleM = raw.match(/"(?:title|name|label|prompt|description)"\s*:\s*"([^"]{2,80})"/);
-          const stM = raw.match(/"(?:status|state)"\s*:\s*"([^"]{2,24})"/);
-          if (titleM) pushTask(titleM[1], m[1], stM ? stM[1] : '已启用');
-        }
-      }
-    }
-    return JSON.stringify({ ok: true, tasks });
-  } catch (err) {
-    return JSON.stringify({ ok: false, tasks: [], error: String(err && (err.message || err)) });
-  }
-})();"####;
+          const titleM = raw.match(/"(?:title|name|label|summary|prompt|description)"\s*:\s*"([^"]{{2,90}})"/);
+          const stM = raw.match(/"(?:status|state)"\s*:\s*"([^"]{{2,24}})"/);
+          if (titleM) pushTask(titleM[1], m[1], stM ? stM[1] : 'Enabled', '', 'next_f');
+        }}
+      }}
+    }}
+
+    return JSON.stringify({{ ok: true, tasks, hasRefreshableActions }});
+  }} catch (err) {{
+    return JSON.stringify({{ ok: false, tasks: [], hasRefreshableActions: false, error: String(err && (err.message || err)) }});
+  }}
+}})();"####
+  )
+}

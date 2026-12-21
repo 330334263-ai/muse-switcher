@@ -830,15 +830,33 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
     /// alongside meta.com/facebook.com. The CDN/user-content domains
     /// from that list are deliberately not added; containment keeps
     /// them in-app if a login reaches them mid-flow.
+    /// Upstream b2dc852 OAuth/connector domains, exact-or-subdomain only.
+    /// The old `contains("google.com")` also matched google.com.evil.com;
+    /// that quirk is deliberately not kept on mobile.
+    static let oauthDomains = [
+        "muse.ai", "meta.com", "meta.ai", "facebook.com", "fb.com", "instagram.com",
+        "google.com", "googleapis.com", "googleusercontent.com",
+        "apple.com", "icloud.com",
+        "microsoft.com", "microsoftonline.com", "live.com", "onedrive.com", "sharepoint.com",
+        "dropbox.com", "box.com", "notion.so", "notion.com",
+        "github.com", "gitlab.com", "slack.com", "atlassian.com",
+        "linear.app", "figma.com", "zoom.us", "discord.com",
+        "x.com", "twitter.com", "spotify.com", "airtable.com",
+        "calendly.com", "hubspot.com", "salesforce.com", "stripe.com",
+    ]
+
     static func isAllowedInAppHost(_ host: String?) -> Bool {
         guard let host = host?.lowercased() else { return false }
-        return isMuseHost(host)
-            || host == "meta.com" || host.hasSuffix(".meta.com")
-            || host == "meta.ai" || host.hasSuffix(".meta.ai")
-            || host == "facebook.com" || host.hasSuffix(".facebook.com")
-            || host == "fb.com" || host.hasSuffix(".fb.com")
-            || host == "instagram.com" || host.hasSuffix(".instagram.com")
-            || host.contains("google.com") || host.contains("apple.com")
+        return oauthDomains.contains { host == $0 || host.hasSuffix(".\($0)") }
+    }
+
+    /// OAuth-flow URL shape (upstream): a popup/main hop carrying these
+    /// markers stays contained even on an unlisted IdP host.
+    static func isOAuthFlowURL(_ url: URL) -> Bool {
+        let text = url.absoluteString
+        return text.range(
+            of: #"(?i)(/oauth|/authorize|/auth/|/login|/signin|/connect|[?&](client_id|redirect_uri|response_type|oauth_token|scope)=)"#,
+            options: .regularExpression) != nil
     }
 
     /// Whether this web view is a login popup (as opposed to an
@@ -939,6 +957,12 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
             // First hop of an armed sign-in: this IS the login leaving
             // for its IdP, whatever host that is this month.
             logNav("in-app-armed", host: url.host)
+            decisionHandler(.allow)
+            return
+        }
+        if Self.isOAuthFlowURL(url) {
+            armAuthFlow(webView)
+            logNav("in-app-oauth-url", host: url.host)
             decisionHandler(.allow)
             return
         }

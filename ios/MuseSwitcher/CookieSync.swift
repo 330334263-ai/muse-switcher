@@ -515,7 +515,17 @@ enum EncryptedBackup {
                     error: message.error,
                     stageLabel: message.stageLabel,
                     hopDepth: message.hopDepth,
-                    autoRoutedChannel: nil
+                    autoRoutedChannel: nil,
+                    attachments: message.attachments?.map {
+                        PayloadAttachment(id: $0.id.uuidString, kind: "image",
+                                          mimeType: $0.mimeType, dataUrl: $0.dataUrl,
+                                          name: $0.name, sizeBytes: nil)
+                    },
+                    quote: message.quoteSnippet.map {
+                        PayloadQuote(messageId: message.quoteMessageID?.uuidString ?? "",
+                                     senderName: message.quoteSenderName ?? "",
+                                     snippet: $0)
+                    }
                 )
             },
             sharedContext: group.sharedContext,
@@ -539,10 +549,17 @@ enum EncryptedBackup {
             },
             workflowMode: group.workflowMode.rawValue,
             maxRelayHops: group.maxRelayHops,
-            // iOS does not bind groups to thread URLs (see
-            // GroupChatGroup); the field still ships, empty, so
-            // desktop decodes the record unchanged.
-            threadBindings: []
+            threadBindings: group.threadBindings.compactMap { binding in
+                // Stored as "muse:<uuid>"; anything else is not a
+                // member this device can route and does not ship.
+                let parts = binding.member.split(separator: ":", maxSplits: 1)
+                guard parts.count == 2, parts[0] == "muse" else { return nil }
+                return PayloadThreadBinding(
+                    member: PayloadMemberKey(kind: "muse", id: String(parts[1])),
+                    threadUrl: binding.threadUrl,
+                    updatedAtMs: binding.updatedAtMs
+                )
+            }
         )
     }
 
@@ -590,6 +607,14 @@ enum EncryptedBackup {
             },
             workflowMode: GroupWorkflowMode(rawValue: record.workflowMode) ?? .parallel,
             maxRelayHops: max(1, min(3, record.maxRelayHops)),
+            threadBindings: record.threadBindings.compactMap { binding in
+                guard let id = mappedID(binding.member) else { return nil }
+                return GroupThreadBinding(
+                    member: "muse:\(id.uuidString)",
+                    threadUrl: binding.threadUrl,
+                    updatedAtMs: binding.updatedAtMs
+                )
+            },
             messages: record.messages.map { message in
                 GroupChatMessage(
                     id: UUID(uuidString: message.id) ?? UUID(),
@@ -604,7 +629,15 @@ enum EncryptedBackup {
                     error: message.error,
                     stageLabel: message.stageLabel,
                     hopDepth: message.hopDepth,
-                    autoRouted: message.autoRoutedChannel != nil
+                    autoRouted: message.autoRoutedChannel != nil,
+                    quoteMessageID: message.quote.flatMap { UUID(uuidString: $0.messageId) },
+                    quoteSenderName: message.quote?.senderName,
+                    quoteSnippet: message.quote?.snippet,
+                    attachments: message.attachments?.map {
+                        GroupChatAttachment(id: UUID(uuidString: $0.id) ?? UUID(),
+                                            mimeType: $0.mimeType, dataUrl: $0.dataUrl,
+                                            name: $0.name)
+                    }
                 )
             },
             createdAt: Date(timeIntervalSince1970: TimeInterval(record.createdAtMs) / 1000),
@@ -616,6 +649,7 @@ enum EncryptedBackup {
         switch status {
         case .done: return "done"
         case .failed, .timedOut, .cancelled: return "error"
+        case .stopped: return "stopped"
         case .needsLogin: return "needs_auth"
         case .queued, .preparing, .sending, .waiting: return "done"
         }
@@ -627,6 +661,7 @@ enum EncryptedBackup {
         case "error": return .failed
         case "needs_auth": return .needsLogin
         case "queued", "sending", "streaming": return .cancelled
+        case "stopped": return .stopped
         default: return .done
         }
     }
@@ -906,16 +941,20 @@ enum EncryptedBackup {
         var stageLabel: String?
         var hopDepth: Int?
         var autoRoutedChannel: String?
+        var attachments: [PayloadAttachment]?
+        var quote: PayloadQuote?
 
         enum CodingKeys: String, CodingKey {
             case id, role, sender, senderName, content, createdAtMs, status
             case targets, error, stageLabel, hopDepth, autoRoutedChannel
+            case attachments, quote
         }
 
         init(id: String, role: String, sender: PayloadMemberKey?, senderName: String,
              content: String, createdAtMs: Int64, status: String,
              targets: [PayloadMemberKey], error: String?, stageLabel: String?,
-             hopDepth: Int?, autoRoutedChannel: String?) {
+             hopDepth: Int?, autoRoutedChannel: String?,
+             attachments: [PayloadAttachment]? = nil, quote: PayloadQuote? = nil) {
             self.id = id
             self.role = role
             self.sender = sender
@@ -928,6 +967,8 @@ enum EncryptedBackup {
             self.stageLabel = stageLabel
             self.hopDepth = hopDepth
             self.autoRoutedChannel = autoRoutedChannel
+            self.attachments = attachments
+            self.quote = quote
         }
 
         init(from decoder: Decoder) throws {
@@ -944,7 +985,24 @@ enum EncryptedBackup {
             stageLabel = try container.decodeIfPresent(String.self, forKey: .stageLabel)
             hopDepth = try container.decodeIfPresent(Int.self, forKey: .hopDepth)
             autoRoutedChannel = try container.decodeIfPresent(String.self, forKey: .autoRoutedChannel)
+            attachments = try container.decodeIfPresent([PayloadAttachment].self, forKey: .attachments)
+            quote = try container.decodeIfPresent(PayloadQuote.self, forKey: .quote)
         }
+    }
+
+    private struct PayloadAttachment: Codable {
+        var id: String
+        var kind: String?
+        var mimeType: String
+        var dataUrl: String
+        var name: String?
+        var sizeBytes: Int?
+    }
+
+    private struct PayloadQuote: Codable {
+        var messageId: String
+        var senderName: String
+        var snippet: String
     }
 
     private struct PayloadThreadBinding: Codable {
@@ -953,9 +1011,9 @@ enum EncryptedBackup {
         var updatedAtMs: Int64
     }
 
-    /// Desktop `GroupChatRecord`. Thread bindings decode (so a
-    /// desktop file never fails here) but are not applied on iOS,
-    /// which sends into whatever chat is already open.
+    /// Desktop `GroupChatRecord`, thread bindings included: a group
+    /// imported from desktop keeps routing each member to its
+    /// dedicated thread on iOS too.
     private struct PayloadGroup: Codable {
         var id: String
         var name: String

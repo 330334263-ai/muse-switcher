@@ -22,7 +22,7 @@ export default {
     }
     if (url.pathname === "/health" || url.pathname === "/") {
       return new Response(
-        JSON.stringify({ ok: true, service: "muse-switcher-relay", version: 1 }),
+        JSON.stringify({ ok: true, service: "muse-switcher-relay", version: 2, authHeader: true }),
         { status: 200, headers: { "Content-Type": "application/json", ...CORS_HEADERS } }
       );
     }
@@ -61,18 +61,41 @@ async function sha256Hex(str) {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+const MAX_FRAME_BYTES = 512 * 1024;
+const MAX_CLIENTS_PER_ROOM = 16;
+const RATE_WINDOW_MS = 10_000;
+const RATE_MAX_FRAMES = 180;
+
 export class RelayRoom {
   constructor(state) {
     this.state = state;
+    this.rateCounters = new WeakMap();
   }
 
   async fetch(request) {
     const url = new URL(request.url);
     const role = url.searchParams.get("role") === "host" ? "host" : "client";
+    let selectedProto = null;
 
     // Authenticate desktop host registration (persisting SHA-256 hash of host token in DO storage)
+    // Accepts Authorization: Bearer <token>, Sec-WebSocket-Protocol: muse-host.<token>, or legacy ?token=
     if (role === "host") {
-      const token = (url.searchParams.get("token") || "").trim();
+      const authHeader = (request.headers.get("Authorization") || "").trim();
+      const protoHeader = (request.headers.get("Sec-WebSocket-Protocol") || "").trim();
+      let token = "";
+      if (authHeader.toLowerCase().startsWith("bearer ")) {
+        token = authHeader.slice(7).trim();
+      } else if (protoHeader) {
+        const parts = protoHeader.split(",").map((s) => s.trim());
+        const hit = parts.find((p) => p.startsWith("muse-host."));
+        if (hit) {
+          token = hit.slice("muse-host.".length).trim();
+          selectedProto = hit;
+        }
+      }
+      if (!token) {
+        token = (url.searchParams.get("token") || "").trim();
+      }
       if (token.length < 16 || token.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(token)) {
         return new Response("Forbidden: host token required", { status: 403, headers: CORS_HEADERS });
       }
@@ -84,6 +107,11 @@ export class RelayRoom {
         }
       } else {
         await this.state.storage.put("hostTokenHash", tokenHash);
+      }
+    } else {
+      const existingClients = this.state.getWebSockets("client");
+      if (existingClients.length >= MAX_CLIENTS_PER_ROOM) {
+        return new Response("Too many client connections in room", { status: 429, headers: CORS_HEADERS });
       }
     }
 
@@ -122,13 +150,36 @@ export class RelayRoom {
       }
     }
 
-    return new Response(null, { status: 101, webSocket: clientSide });
+    const upgradeHeaders = selectedProto ? { "Sec-WebSocket-Protocol": selectedProto } : undefined;
+    return new Response(null, { status: 101, webSocket: clientSide, headers: upgradeHeaders });
   }
 
   async webSocketMessage(ws, message) {
-    const raw = typeof message === "string" ? message : new TextDecoder().decode(message);
-    if (raw.length > 512 * 1024) {
+    const byteLen =
+      typeof message === "string"
+        ? message.length * 2
+        : message && typeof message.byteLength === "number"
+          ? message.byteLength
+          : 0;
+    if (byteLen > MAX_FRAME_BYTES * 2) {
       this.safeSend(ws, { type: "error", message: "frame_too_large" });
+      return;
+    }
+    const raw = typeof message === "string" ? message : new TextDecoder().decode(message);
+    if (raw.length > MAX_FRAME_BYTES) {
+      this.safeSend(ws, { type: "error", message: "frame_too_large" });
+      return;
+    }
+
+    const now = Date.now();
+    let bucket = this.rateCounters.get(ws);
+    if (!bucket || now - bucket.start > RATE_WINDOW_MS) {
+      bucket = { start: now, count: 0 };
+      this.rateCounters.set(ws, bucket);
+    }
+    bucket.count += 1;
+    if (bucket.count > RATE_MAX_FRAMES) {
+      this.safeSend(ws, { type: "error", message: "rate_limited" });
       return;
     }
 

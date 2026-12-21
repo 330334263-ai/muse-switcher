@@ -8,15 +8,21 @@
     const initHost = (location.hostname || '').toLowerCase();
     const isMuseHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai');
     const origFetch = window.fetch;
-    const authCheck = window.__museAuthCheck || { status: 'unknown', reason: '', checkedAt: 0, inflight: false };
+    const authCheck = window.__museAuthCheck || { status: 'unknown', reason: '', checkedAt: 0, inflight: false, failCount: 0 };
     window.__museAuthCheck = authCheck;
 
     const markAuthInvalid = (reason) => {
-      authCheck.status = 'invalid'; authCheck.reason = String(reason || 'unauthorized'); authCheck.checkedAt = Date.now();
-      window.__museQuota = null; window.__museQuotaDetail = null;
-      try { localStorage.removeItem('__muse_cached_quota__'); localStorage.removeItem('__muse_cached_quota_detail_v2__'); localStorage.removeItem('__muse_cached_quota_detail_v2_at__'); } catch (_) {}
-    };
-    const markAuthOk = () => { authCheck.status = 'ok'; authCheck.reason = ''; authCheck.checkedAt = Date.now(); };
+          authCheck.failCount = (authCheck.failCount || 0) + 1;
+          authCheck.reason = String(reason || 'unauthorized'); authCheck.checkedAt = Date.now();
+          // Upstream 947d9e6: >=2 core-auth 401s before invalid; transient
+          // proxy/WAF/network blips must not show false logged-out.
+          if (authCheck.failCount >= 2) {
+            authCheck.status = 'invalid';
+            window.__museQuota = null; window.__museQuotaDetail = null; window.__museScheduledTasks = [];
+            try { localStorage.removeItem('__muse_cached_quota__'); localStorage.removeItem('__muse_cached_quota_detail_v2__'); localStorage.removeItem('__muse_cached_quota_detail_v2_at__'); localStorage.removeItem('__muse_cached_scheduled_tasks_v1__'); } catch (_) {}
+          }
+        };
+    const markAuthOk = () => { authCheck.failCount = 0; authCheck.status = 'ok'; authCheck.reason = ''; authCheck.checkedAt = Date.now(); };
 
     const setQuota = (text, pct) => {
       if (!text) return;
@@ -89,8 +95,46 @@
     // Quota-only trim of the desktop inspectNode: identity/email/avatar extraction,
     // integration-node detection, and the remaining_credits text fallback are dropped
     // (none of them fed __museQuotaDetail; mapMuseSub was called unconditionally).
+    // Scheduled tasks (upstream b2dc852, passive only): extract from
+    // JSON the page already fetched. No server action is invoked.
+    const SCHED_KEY_RE = /(?:scheduled_?tasks?|upcoming_?tasks?|recurring_?tasks?|goal_?scheduled_?tasks?|cron_?jobs?|automations?|routines?|human_?agent_?tasks?)/i;
+    const extractScheduled = (node, depth) => {
+      if (!node || typeof node !== 'object' || depth > 8) return;
+      if (Array.isArray(node)) { for (let i = 0; i < node.length && i < 40; i++) extractScheduled(node[i], depth + 1); return; }
+      const keys = Object.keys(node);
+      for (const k of keys.slice(0, 40)) {
+        const v = node[k];
+        if (SCHED_KEY_RE.test(k) && Array.isArray(v)) {
+          const found = [];
+          for (const item of v.slice(0, 40)) {
+            if (!item || typeof item !== 'object') continue;
+            const title = String(item.title || item.name || item.label || item.prompt || item.description || '').slice(0, 140).trim();
+            if (!title) continue;
+            const schedule = String(item.schedule_description || item.scheduleDescription || item.schedule_text || item.scheduleText || item.cron_expression || item.cronExpression || item.cron || item.recurrence_rule || item.recurrenceRule || item.recurrence || '').slice(0, 140);
+            const nextRun = String(item.next_run_at || item.nextRunAt || item.next_execution_at || item.nextExecutionAt || item.scheduled_at || item.scheduledAt || item.scheduled_for || item.scheduledFor || '').slice(0, 80);
+            const status = String(item.status || item.state || (item.enabled === false ? 'paused' : item.enabled === true ? 'enabled' : '')).slice(0, 40);
+            found.push({ title, schedule, nextRun, status, source: 'network' });
+          }
+          if (found.length) {
+            const prev = Array.isArray(window.__museScheduledTasks) ? window.__museScheduledTasks : [];
+            const seen = new Set(prev.map((t) => t.title + '|' + t.schedule + '|' + t.nextRun));
+            const merged = prev.concat(found.filter((t) => !seen.has(t.title + '|' + t.schedule + '|' + t.nextRun))).slice(0, 40);
+            window.__museScheduledTasks = merged;
+            try { localStorage.setItem('__muse_cached_scheduled_tasks_v1__', JSON.stringify({ tasks: merged, at: Date.now() })); } catch (_) {}
+          }
+        } else if (v && typeof v === 'object') {
+          extractScheduled(v, depth + 1);
+        }
+      }
+    };
+    try {
+      const cachedSched = JSON.parse(localStorage.getItem('__muse_cached_scheduled_tasks_v1__') || 'null');
+      if (cachedSched && Array.isArray(cachedSched.tasks)) window.__museScheduledTasks = cachedSched.tasks.slice(0, 40);
+    } catch (_) {}
+
     const inspectNode = (node, depth, skipSub) => {
       if (!node || typeof node !== 'object' || depth > 10) return;
+      if (depth === 0) { try { extractScheduled(node, 0); } catch (_) {} }
       if (Array.isArray(node)) { for (let i = 0; i < node.length && i < 30; i++) inspectNode(node[i], depth + 1, skipSub); return; }
       let nextSkip = Boolean(skipSub);
       if (!nextSkip) { const mapped = mapMuseSub(node); if (mapped) { saveDetail(mapped); nextSkip = true; } }
@@ -105,7 +149,7 @@
 
     const inspectText = (txt) => {
       if (typeof txt !== 'string' || txt.length < 2 || txt.length > 600000) return;
-      if (!/percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits|UNLIMITED|email|credits|allowance|balance|usage|tokens|billing|subscription|displayName|display_name/i.test(txt)) return;
+      if (!/percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits|UNLIMITED|email|credits|allowance|balance|usage|tokens|billing|subscription|displayName|display_name|scheduled|recurring|cron|automation|routine|next_run|nextRun/i.test(txt)) return;
       try { inspectNode(JSON.parse(txt), 0, false); return; } catch (_) {}
       const lines = txt.split('\n');
       for (let i = 0; i < lines.length && i < 400; i++) {
@@ -190,7 +234,7 @@
           if (r1 && r1.ok) {
             try { r1.clone().text().then(inspectText).catch(() => {}); } catch (_) {}
             const r2 = await fetchFn.call(window, '/api/auth/check', { method: 'POST', credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } });
-            if (r2 && (r2.status === 401 || r2.status === 403)) { markAuthInvalid('auth_check_' + r2.status); return; }
+            if (r2 && r2.status === 401) { markAuthInvalid('auth_check_401'); return; } // 403 = transient WAF/proxy/CSRF, never logout
             if (r2 && r2.ok) { try { r2.clone().text().then(inspectText).catch(() => {}); } catch (_) {} markAuthOk(); return; }
           }
           authCheck.checkedAt = Date.now();
@@ -249,12 +293,7 @@
             const mapped = mapMuseSub(res);
             if (mapped) { markAuthOk(); window.__museQuotaFetchedAt = Date.now(); saveDetail(mapped); }
           }
-        } catch (err) {
-          const msg = String(err && (err.message || err));
-          if (/401|403|unauthenticated|unauthorized|authentication required|checkpoint/i.test(msg)) {
-            markAuthInvalid('muse_sub_auth');
-          }
-        } finally {
+        } catch (_) { /* subscription action failure never invalidates login */ } finally {
           window.__museQuotaInflight = false;
         }
       };
@@ -273,15 +312,9 @@
               } catch (_) {}
               const ct = (res.headers && res.headers.get('content-type')) || '';
               if (reqPath && reqPath !== '/api/logout' && reqPath !== '/api/auth/checkpoint/terminate' && !reqPath.startsWith('/api/falco') && reqPath !== '/api/metaconfig/exposure_sessionless' && !reqPath.startsWith('/api/marketing/')) {
-                if (res.status === 401) markAuthInvalid('http_401');
-                else if (res.status === 403) {
-                  if (reqPath === '/api/auth/check') markAuthInvalid('auth_check_403');
-                  else if (ct.includes('json')) {
-                    res.clone().text().then((body) => {
-                      if (/"type"\s*:\s*"checkpointRequired"|"error"\s*:\s*"Authentication required"|"invalidation"/i.test(body)) markAuthInvalid('auth_403');
-                    }).catch(() => {});
-                  }
-                } else if (res.ok && (reqPath === '/api/client-version' || reqPath === '/api/auth/check' || reqPath.startsWith('/api/messages') || reqPath.startsWith('/api/chat'))) {
+                if (res.status === 401 && (reqPath === '/api/client-version' || reqPath === '/api/auth/check')) {
+                      markAuthInvalid('core_auth_401');
+                    } else if (res.ok && (reqPath === '/api/client-version' || reqPath === '/api/auth/check' || reqPath.startsWith('/api/messages') || reqPath.startsWith('/api/chat') || reqPath.startsWith('/api/conversations') || reqPath.startsWith('/api/threads'))) {
                   markAuthOk();
                 }
               }

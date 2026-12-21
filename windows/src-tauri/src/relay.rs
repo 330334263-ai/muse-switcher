@@ -198,6 +198,7 @@ pub async fn test_relay_endpoint(raw_url: &str) -> Value {
   };
   let t0 = std::time::Instant::now();
   let health_url = format!("{http_base}/health");
+  let mut supports_header_auth = true;
   match client.get(&health_url).send().await {
     Ok(resp) => {
       let ms = t0.elapsed().as_millis() as u64;
@@ -205,13 +206,20 @@ pub async fn test_relay_endpoint(raw_url: &str) -> Value {
       let body = resp.text().await.unwrap_or_default();
       let parsed_json: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
       let service = parsed_json.get("service").and_then(|v| v.as_str()).unwrap_or("");
+      let worker_ver = parsed_json.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
+      let auth_header_cap = parsed_json.get("authHeader").and_then(|v| v.as_bool()).unwrap_or(false);
       if code == 200 && service == "muse-switcher-relay" {
+        supports_header_auth = auth_header_cap || worker_ver >= 2;
         steps.push(json!({
           "id": "health",
           "label": "中继服务可达性 (/health)",
           "ok": true,
           "ms": ms,
-          "detail": format!("已检测到 Muse Switcher 中继服务（{ms}ms）")
+          "detail": if supports_header_auth {
+            format!("Muse Switcher relay service v{worker_ver} detected ({ms}ms, header auth supported)")
+          } else {
+            format!("Legacy v1 relay Worker detected ({ms}ms; run npx wrangler deploy to upgrade to v2)")
+          }
         }));
       } else if code == 404 {
         steps.push(json!({
@@ -266,11 +274,20 @@ pub async fn test_relay_endpoint(raw_url: &str) -> Value {
 
   let ws_t0 = std::time::Instant::now();
   let ts = now_ms() as u64;
-  let diag_room = format!("diag{:x}", ts & 0xffff_ffff);
+  let diag_room = format!("diag{:08x}", ts & 0xffff_ffff);
   let diag_token = format!("diag{:016x}{:016x}", ts, ts.wrapping_mul(6364136223846793005u64));
-  let ws_url = format!("{ws_base}/ws?room={diag_room}&role=host&token={diag_token}");
+  let ws_url = if supports_header_auth {
+    format!("{ws_base}/ws?room={diag_room}&role=host")
+  } else {
+    format!("{ws_base}/ws?room={diag_room}&role=host&token={diag_token}")
+  };
   let ws_res = tokio::time::timeout(Duration::from_secs(6), async {
-    let (mut stream, _) = tokio_tungstenite::connect_async(&ws_url).await.map_err(|e| e.to_string())?;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut ws_req = ws_url.as_str().into_client_request().map_err(|e| e.to_string())?;
+    let auth_val = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&format!("Bearer {diag_token}"))
+      .map_err(|e| e.to_string())?;
+    ws_req.headers_mut().insert(tokio_tungstenite::tungstenite::http::header::AUTHORIZATION, auth_val);
+    let (mut stream, _) = tokio_tungstenite::connect_async(ws_req).await.map_err(|e| e.to_string())?;
     stream
       .send(Message::Text(r#"{"type":"ping"}"#.into()))
       .await
@@ -293,13 +310,25 @@ pub async fn test_relay_endpoint(raw_url: &str) -> Value {
         "label": "实时加密通道握手 (WebSocket)",
         "ok": true,
         "ms": ws_ms,
-        "detail": format!("双向加密通道正常（握手 {ws_ms}ms，房间隔离已就绪）")
+        "detail": if supports_header_auth {
+          format!("Two-way encrypted channel is working (handshake {ws_ms}ms, header auth enabled)")
+        } else {
+          format!("Two-way encrypted channel is working (handshake {ws_ms}ms, legacy v1 compatibility mode)")
+        }
       }));
       json!({
         "ok": true,
         "normalizedUrl": ws_base,
-        "summary": format!("中继服务完全正常（延迟 {ws_ms}ms），可以扫码配对手机！"),
-        "hint": "",
+        "summary": if supports_header_auth {
+          format!("Relay service is fully working (latency {ws_ms}ms). You can scan the code to pair your phone!")
+        } else {
+          format!("Relay service is working (latency {ws_ms}ms, legacy v1 compatibility mode)")
+        },
+        "hint": if supports_header_auth {
+          ""
+        } else {
+          "Your deployed relay-worker is still v1; the desktop connected in compatibility mode. Pull the latest code and run npx wrangler deploy in the relay-worker directory to upgrade to v2 header auth."
+        },
         "steps": steps
       })
     }
@@ -430,15 +459,26 @@ async fn run_lan_http_server(
   }
 }
 
-fn allowed_cors_origin(origin: &str) -> Option<&str> {
+fn allowed_cors_origin(origin: &str) -> Option<String> {
   let o = origin.trim();
-  if o.is_empty() {
+  if o.is_empty() || o.bytes().any(|b| b < 0x20 || b == 0x7f) {
     return None;
   }
   let Ok(u) = url::Url::parse(o) else { return None };
+  let scheme = u.scheme();
+  if scheme != "http" && scheme != "https" {
+    return None;
+  }
   let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+  if host.is_empty() {
+    return None;
+  }
+  let canonical = match u.port() {
+    Some(p) => format!("{scheme}://{host}:{p}"),
+    None => format!("{scheme}://{host}"),
+  };
   if host == "fallahibagaskara.github.io" || host == "localhost" || host == "127.0.0.1" {
-    return Some(o);
+    return Some(canonical);
   }
   if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
     let oct = ip.octets();
@@ -446,7 +486,7 @@ fn allowed_cors_origin(origin: &str) -> Option<&str> {
       || ip.is_loopback()
       || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64);
     if is_lan {
-      return Some(o);
+      return Some(canonical);
     }
   }
   None
@@ -559,7 +599,8 @@ async fn handle_http_client(
       }
     }
   }
-  let cors_origin = allowed_cors_origin(&origin_header);
+  let cors_origin_owned = allowed_cors_origin(&origin_header);
+  let cors_origin = cors_origin_owned.as_deref();
 
   if method == "OPTIONS" {
     write_http(&mut stream, "204 No Content", "text/plain", b"", cors_origin).await;
@@ -668,6 +709,61 @@ async fn handle_http_client(
   write_http(&mut stream, "405 Method Not Allowed", "text/plain", b"Method Not Allowed", cors_origin).await;
 }
 
+async fn probe_relay_worker_supports_header_auth(http_base: &str) -> bool {
+  let health_url = format!("{http_base}/health");
+  let Ok(client) = reqwest::Client::builder()
+    .timeout(Duration::from_secs(4))
+    .build()
+  else {
+    return true;
+  };
+  let Ok(resp) = client.get(&health_url).send().await else {
+    return true;
+  };
+  if resp.status().as_u16() != 200 {
+    return true;
+  }
+  let Ok(val) = resp.json::<Value>().await else {
+    return true;
+  };
+  if val.get("service").and_then(|v| v.as_str()) != Some("muse-switcher-relay") {
+    return true;
+  }
+  let ver = val.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
+  let auth_header = val.get("authHeader").and_then(|v| v.as_bool()).unwrap_or(false);
+  auth_header || ver >= 2
+}
+
+fn send_e2ee_error(
+  cipher: &Aes256Gcm,
+  tx: &tokio::sync::mpsc::UnboundedSender<String>,
+  req_id: &str,
+  room_id: &str,
+  err_msg: &str,
+) {
+  let resp_val = json!({
+    "id": req_id,
+    "ok": false,
+    "dir": "h2c",
+    "roomId": room_id,
+    "error": err_msg,
+  });
+  if let Ok(resp_bytes) = serde_json::to_vec(&resp_val) {
+    let mut nonce_bytes = [0u8; 12];
+    rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
+    if let Ok(enc) = cipher.encrypt(Nonce::from_slice(&nonce_bytes), resp_bytes.as_ref()) {
+      let env = json!({
+        "v": 1,
+        "type": "e2ee",
+        "id": req_id,
+        "iv": base64::engine::general_purpose::STANDARD.encode(nonce_bytes),
+        "ct": base64::engine::general_purpose::STANDARD.encode(enc),
+      });
+      let _ = tx.send(env.to_string());
+    }
+  }
+}
+
 async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConfig, gen: u64) {
   let key_bytes = match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(cfg.e2ee_key.trim()) {
     Ok(k) if k.len() == 32 => k,
@@ -698,16 +794,47 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
     h.update(&key_bytes);
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
   };
-  let ws_url = format!("{base}/ws?room={}&role=host&token={}", cfg.room_id, host_token);
+  let http_base = if base.to_ascii_lowercase().starts_with("wss://") {
+    format!("https://{}", &base[6..])
+  } else if base.to_ascii_lowercase().starts_with("ws://") {
+    format!("http://{}", &base[5..])
+  } else {
+    base.clone()
+  };
+  let mut seen_replay_keys: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
 
   while RELAY_GEN.load(Ordering::SeqCst) == gen {
-    let connect_res = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(&ws_url)).await;
+    let supports_header = probe_relay_worker_supports_header_auth(&http_base).await;
+    if RELAY_GEN.load(Ordering::SeqCst) != gen {
+      break;
+    }
+    let ws_url = if supports_header {
+      format!("{base}/ws?room={}&role=host", cfg.room_id)
+    } else {
+      format!("{base}/ws?room={}&role=host&token={}", cfg.room_id, host_token)
+    };
+    let connect_res = tokio::time::timeout(Duration::from_secs(15), async {
+      use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+      let mut ws_req = ws_url.as_str().into_client_request()?;
+      if let Ok(auth_val) = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&format!("Bearer {host_token}")) {
+        ws_req.headers_mut().insert(tokio_tungstenite::tungstenite::http::header::AUTHORIZATION, auth_val);
+      }
+      tokio_tungstenite::connect_async(ws_req).await
+    }).await;
+    if RELAY_GEN.load(Ordering::SeqCst) != gen {
+      break;
+    }
     match connect_res {
       Ok(Ok((ws_stream, _))) => {
+        let legacy_notice = if supports_header {
+          None
+        } else {
+          Some("Connected to a legacy v1 relay Worker in compatibility mode; run npx wrangler deploy in the relay-worker directory to upgrade to v2 header auth".to_string())
+        };
         mgr
           .update_relay_state(&app, |st| {
             st.remote_connected = true;
-            st.error = None;
+            st.error = legacy_notice.clone();
           })
           .await;
         let (mut write, mut read) = ws_stream.split();
@@ -783,11 +910,52 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
           if req_id.is_empty() || rpc_method.is_empty() {
             continue;
           }
+          if let Some(dir) = req.get("dir").and_then(|v| v.as_str()) {
+            if dir != "c2h" {
+              continue;
+            }
+          }
+          if let Some(r_room) = req.get("roomId").and_then(|v| v.as_str()) {
+            if !r_room.is_empty() && r_room != cfg.room_id {
+              continue;
+            }
+          }
+          let now = now_ms();
+          let Some(ts_val) = req.get("ts").and_then(|v| v.as_i64()) else {
+            send_e2ee_error(
+              &cipher,
+              &tx,
+              &req_id,
+              &cfg.room_id,
+              "The mobile page is outdated (missing security timestamp); pull to refresh or reopen fallahibagaskara.github.io/muse-switcher/mobile/ and retry",
+            );
+            continue;
+          };
+          if (now - ts_val).abs() > 90_000 {
+            send_e2ee_error(
+              &cipher,
+              &tx,
+              &req_id,
+              &cfg.room_id,
+              "Request timestamp is off by more than 90 seconds; check the phone and computer clocks and retry",
+            );
+            continue;
+          }
+          seen_replay_keys.retain(|_, seen_at| now - *seen_at <= 120_000);
+          if seen_replay_keys.len() > 2048 {
+            seen_replay_keys.clear();
+          }
+          let replay_key = format!("{req_id}:{iv_b64}");
+          if seen_replay_keys.contains_key(&replay_key) {
+            continue;
+          }
+          seen_replay_keys.insert(replay_key, now);
 
           let mgr_r = Arc::clone(&mgr);
           let app_r = app.clone();
           let cipher_r = Arc::clone(&cipher);
           let tx_r = tx.clone();
+          let room_id_r = cfg.room_id.clone();
           tauri::async_runtime::spawn(async move {
             mgr_r
               .update_relay_state(&app_r, |st| {
@@ -795,8 +963,8 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
               })
               .await;
             let resp_val = match mgr_r.handle_relay_rpc(&app_r, &rpc_method, rpc_params).await {
-              Ok(data) => json!({ "id": req_id, "ok": true, "data": data }),
-              Err(err) => json!({ "id": req_id, "ok": false, "error": err }),
+              Ok(data) => json!({ "id": req_id, "ok": true, "dir": "h2c", "roomId": room_id_r, "data": data }),
+              Err(err) => json!({ "id": req_id, "ok": false, "dir": "h2c", "roomId": room_id_r, "error": err }),
             };
             if let Ok(resp_bytes) = serde_json::to_vec(&resp_val) {
               let mut nonce_bytes = [0u8; 12];
@@ -817,30 +985,36 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
 
         ping_task.abort();
         write_task.abort();
-        mgr
-          .update_relay_state(&app, |st| {
-            st.remote_connected = false;
-            st.connected_peers = 0;
-          })
-          .await;
+        if RELAY_GEN.load(Ordering::SeqCst) == gen {
+          mgr
+            .update_relay_state(&app, |st| {
+              st.remote_connected = false;
+              st.connected_peers = 0;
+            })
+            .await;
+        }
       }
       Ok(Err(e)) => {
-        mgr
-          .update_relay_state(&app, |st| {
-            st.remote_connected = false;
-            st.connected_peers = 0;
-            st.error = Some(format!("公网中继连接失败（{e}），正在重连…"));
-          })
-          .await;
+        if RELAY_GEN.load(Ordering::SeqCst) == gen {
+          mgr
+            .update_relay_state(&app, |st| {
+              st.remote_connected = false;
+              st.connected_peers = 0;
+              st.error = Some(format!("Public relay connection failed ({e}), reconnecting…"));
+            })
+            .await;
+        }
       }
       Err(_) => {
-        mgr
-          .update_relay_state(&app, |st| {
-            st.remote_connected = false;
-            st.connected_peers = 0;
-            st.error = Some("Public relay connection timed out, reconnecting…".into());
-          })
-          .await;
+        if RELAY_GEN.load(Ordering::SeqCst) == gen {
+          mgr
+            .update_relay_state(&app, |st| {
+              st.remote_connected = false;
+              st.connected_peers = 0;
+              st.error = Some("Public relay connection timed out, reconnecting…".into());
+            })
+            .await;
+        }
       }
     }
     tokio::time::sleep(Duration::from_secs(3)).await;

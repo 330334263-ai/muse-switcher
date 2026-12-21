@@ -24,23 +24,55 @@ func compareSemver(_ a: String, _ b: String) -> Int {
   return 0
 }
 
+private final class TrustedMacUpdaterRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    guard let nextUrl = request.url, isTrustedMacUpdaterHop(nextUrl) else {
+      completionHandler(nil)
+      return
+    }
+    completionHandler(request)
+  }
+}
+
+private func isTrustedMacUpdaterHop(_ url: URL) -> Bool {
+  guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
+  if host == "api.github.com" {
+    return url.path.hasPrefix("/repos/fallahibagaskara/muse-switcher/")
+  }
+  if host == "github.com" {
+    return url.path.hasPrefix("/fallahibagaskara/muse-switcher/releases/download/")
+  }
+  return host == "objects.githubusercontent.com"
+    || host == "release-assets.githubusercontent.com"
+}
+
 private func makeUpdaterSession(timeout: TimeInterval) -> URLSession {
   let cfg = URLSessionConfiguration.ephemeral
   cfg.timeoutIntervalForRequest = timeout
   cfg.timeoutIntervalForResource = max(timeout, 180)
   cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
   cfg.urlCache = nil
-  return URLSession(configuration: cfg)
+  return URLSession(configuration: cfg, delegate: TrustedMacUpdaterRedirectDelegate(), delegateQueue: nil)
 }
 
 private func curlFetchData(url: String, headers: [String: String], timeoutSec: Int = 20) throws -> Data {
+  guard let parsed = URL(string: url), isTrustedMacUpdaterHop(parsed) else {
+    throw AppError("Update request URL is not on the trusted allowlist")
+  }
   let proc = Process()
   proc.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-  var args = ["-fsSL", "--http1.1", "--retry", "2", "--retry-delay", "1", "--connect-timeout", "\(timeoutSec)", "--max-time", "\(timeoutSec + 15)"]
+  var args = ["-fsS", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0", "--http1.1", "--retry", "2", "--retry-delay", "1", "--connect-timeout", "\(timeoutSec)", "--max-time", "\(timeoutSec + 15)"]
   for (k, v) in headers {
     args.append("-H")
     args.append("\(k): \(v)")
   }
+  args.append("--")
   args.append(url)
   proc.arguments = args
   let outPipe = Pipe()
@@ -135,6 +167,7 @@ func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
     var downloadUrl: String? = nil
     var assetName: String? = nil
     var assetSize: Int64? = nil
+    var assetSha256: String? = nil
 
     if let assets = obj["assets"] as? [[String: Any]] {
       // Prefer macOS arm64 .zip for seamless in-place ditto auto-update
@@ -154,6 +187,7 @@ func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
         assetName = c["name"] as? String
         if let sz = c["size"] as? Int64 { assetSize = sz }
         else if let sz = c["size"] as? Int { assetSize = Int64(sz) }
+        assetSha256 = parseGithubSha256Digest(c["digest"] as? String)
       }
     }
 
@@ -166,6 +200,7 @@ func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
     state.downloadUrl = downloadUrl
     state.assetName = assetName
     state.assetSize = assetSize
+    state.assetSha256 = assetSha256
     state.publishedAt = publishedAt
     state.status = hasUpdate ? "available" : "up_to_date"
     state.message = hasUpdate ? "New version available: v\(latest)" : "You are on the latest version (v\(currentVersion))"
@@ -239,6 +274,9 @@ private func downloadViaCurlFallback(
   currentVersion: String,
   onProgress: @escaping @Sendable (String, Double, String) -> Void
 ) async throws -> Int64 {
+  guard let parsed = URL(string: downloadUrl), isTrustedMacReleaseUrl(parsed) else {
+    throw AppError("Update download URL is not on the official trusted allowlist")
+  }
   try? FileManager.default.removeItem(at: zipFile)
   let totalBytes = expectedSize ?? 0
   return try await Task.detached(priority: .userInitiated) {
@@ -246,6 +284,9 @@ private func downloadViaCurlFallback(
     proc.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
     proc.arguments = [
       "-fL",
+      "--proto", "=https",
+      "--proto-redir", "=https",
+      "--max-redirs", "5",
       "--http1.1",
       "--retry", "3",
       "--retry-delay", "1",
@@ -253,6 +294,7 @@ private func downloadViaCurlFallback(
       "--max-time", "240",
       "-A", "MuseSwitcher/\(currentVersion)",
       "-o", zipFile.path,
+      "--",
       downloadUrl,
     ]
     let errPipe = Pipe()
@@ -281,10 +323,20 @@ private func downloadViaCurlFallback(
   }.value
 }
 
+private func parseGithubSha256Digest(_ raw: String?) -> String? {
+  guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !s.isEmpty else { return nil }
+  let hex = s.hasPrefix("sha256:") ? String(s.dropFirst("sha256:".count)) : s
+  let hexSet = CharacterSet(charactersIn: "0123456789abcdef")
+  guard hex.count == 64 && hex.unicodeScalars.allSatisfy({ hexSet.contains($0) }) else { return nil }
+  return hex
+}
+
 private func isTrustedMacReleaseUrl(_ url: URL) -> Bool {
   guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
-  return host == "github.com"
-    || host == "objects.githubusercontent.com"
+  if host == "github.com" {
+    return url.path.hasPrefix("/fallahibagaskara/muse-switcher/releases/download/")
+  }
+  return host == "objects.githubusercontent.com"
     || host == "release-assets.githubusercontent.com"
 }
 
@@ -295,9 +347,7 @@ private func fetchExpectedZipSha256(downloadUrl: String, currentVersion: String)
   var req = URLRequest(url: shaUrl)
   req.timeoutInterval = 20
   req.setValue("MuseSwitcher/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-  let cfg = URLSessionConfiguration.ephemeral
-  cfg.timeoutIntervalForRequest = 20
-  let session = URLSession(configuration: cfg)
+  let session = makeUpdaterSession(timeout: 20)
   defer { session.finishTasksAndInvalidate() }
   let (data, resp) = try await session.data(for: req)
   let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -316,6 +366,7 @@ private func fetchExpectedZipSha256(downloadUrl: String, currentVersion: String)
 func downloadAndPrepareAutoUpdate(
   downloadUrl: String,
   expectedSize: Int64?,
+  expectedSha256 expectedSha256Hint: String? = nil,
   currentVersion: String,
   onProgress: @escaping @Sendable (String, Double, String) -> Void
 ) async throws -> (scriptArgs: [String], targetAppPath: String) {
@@ -326,8 +377,13 @@ func downloadAndPrepareAutoUpdate(
     throw AppError("This release only provides a non-ZIP package. Click \"Go to GitHub\" to install it manually")
   }
 
-  onProgress("downloading", 0.03, "Fetching official SHA-256 checksum…")
-  let expectedSha256 = try await fetchExpectedZipSha256(downloadUrl: downloadUrl, currentVersion: currentVersion)
+  let expectedSha256: String
+  if let validHint = parseGithubSha256Digest(expectedSha256Hint) {
+    expectedSha256 = validHint
+  } else {
+    onProgress("downloading", 0.03, "Fetching official SHA-256 checksum…")
+    expectedSha256 = try await fetchExpectedZipSha256(downloadUrl: downloadUrl, currentVersion: currentVersion)
+  }
 
   let workDir = FileManager.default.temporaryDirectory
     .appendingPathComponent("muse-switcher-update-\(UUID().uuidString.prefix(8))", isDirectory: true)
@@ -471,6 +527,7 @@ func spawnSwapAndRelaunchHelper(scriptArgs: [String]) throws {
   sleep 0.35
   /usr/bin/open -n "$TARGET_APP" || /usr/bin/open "$TARGET_APP"
   echo "[updater] relaunched $TARGET_APP"
+  rm -f "$0"
   """
   let helperScript = URL(fileURLWithPath: NSTemporaryDirectory())
     .appendingPathComponent("muse-updater-\(UUID().uuidString.prefix(8)).sh")

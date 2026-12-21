@@ -3,6 +3,7 @@ package com.fallahibagaskara.museswitcher
 import android.content.Context
 import android.webkit.WebView
 import kotlinx.coroutines.suspendCancellableCoroutine
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import kotlin.coroutines.resume
@@ -80,17 +81,74 @@ class Scripts(private val context: Context) {
     val wake: String = asset("wake.js")
     private val sendTemplate: String = asset("group-send.js")
     private val pollTemplate: String = asset("group-poll.js")
+    private val probeTemplate: String = asset("group-probe.js")
+    private val newThreadTemplate: String = asset("group-new-thread.js")
+    private val returnTemplate: String = asset("group-return.js")
     val adapterJson: String = asset("adapter.json").trim()
 
-    fun groupSend(jobId: String, promptText: String): String = sendTemplate
+    fun groupSend(
+        jobId: String, promptText: String,
+        attachments: List<GroupChatAttachment> = emptyList()
+    ): String = sendTemplate
         .replace("__MUSE_ADAPTER_JSON__", adapterJson)
         .replace("__MUSE_JOB_JSON__", JSONObject.quote(jobId))
         .replace("__MUSE_PROMPT_JSON__", JSONObject.quote(promptText))
+        .replace("__MUSE_ATTACHMENTS_JSON__",
+            JSONArray().also { a -> attachments.forEach { a.put(it.toJson()) } }.toString())
 
-    fun groupPoll(jobId: String, memberAlias: String): String = pollTemplate
+    /** Upstream stop: click the page's own Stop button only. */
+    fun groupStop(): String = """
+        (() => { try {
+          const adapter = $adapterJson;
+          const isVis = (el) => {
+            if (!el || !el.isConnected) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width < 12 || r.height < 12) return false;
+            try { const st = getComputedStyle(el);
+              if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
+            } catch (_) {}
+            return true;
+          };
+          for (const sel of (adapter.stopButtonSelectors || [])) {
+            if (!sel) continue;
+            try { for (const b of document.querySelectorAll(sel)) {
+              if (!b.disabled && isVis(b)) { b.click(); return JSON.stringify({ clicked: true }); }
+            } } catch (_) {}
+          }
+          for (const b of document.querySelectorAll('button, [role="button"]')) {
+            if (b.disabled || !isVis(b)) continue;
+            const lbl = ((b.getAttribute('aria-label') || '') + ' ' +
+              (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
+            if (/^(?:stop|停止|停止生成|停止產生|中止|abort|cancel generation)$/.test(lbl) ||
+                /stop\s+(?:generating|streaming|response)|停止生成/.test(lbl)) {
+              b.click(); return JSON.stringify({ clicked: true });
+            }
+          }
+          return JSON.stringify({ clicked: false });
+        } catch (_) { return JSON.stringify({ clicked: false }); } })();
+    """.trimIndent()
+
+    fun groupPoll(
+        jobId: String, memberAlias: String,
+        boundThreadUrl: String? = null, expectedNewThread: Boolean = false
+    ): String = pollTemplate
         .replace("__MUSE_ADAPTER_JSON__", adapterJson)
         .replace("__MUSE_JOB_JSON__", JSONObject.quote(jobId))
         .replace("__MUSE_ALIAS_JSON__", JSONObject.quote(memberAlias))
+        .replace("__MUSE_BOUND_JSON__",
+            boundThreadUrl?.let { JSONObject.quote(it) } ?: "null")
+        .replace("__MUSE_EXPECTED_NEW__", if (expectedNewThread) "true" else "false")
+
+    /** Dedicated-thread routing scripts (upstream 2995c73), extracted
+     *  from the iOS builders the same way as group-send/group-poll. */
+    fun groupThreadProbe(): String = probeTemplate
+        .replace("__MUSE_ADAPTER_JSON__", adapterJson)
+
+    fun groupNewThreadClick(): String = newThreadTemplate
+        .replace("__MUSE_ADAPTER_JSON__", adapterJson)
+
+    fun groupReturnToThread(boundThreadUrl: String): String = returnTemplate
+        .replace("__MUSE_URL_JSON__", JSONObject.quote(boundThreadUrl))
 
     /** iOS composerHasDraft, adapter injected the same way. */
     fun composerDraft(): String = """

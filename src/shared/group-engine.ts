@@ -357,6 +357,69 @@ export function buildReviewStageInstruction(
   ].join("\n");
 }
 
+export function buildCommanderStageInstruction(
+  stage: "dispatch" | "execute" | "synthesize",
+  commanderAlias: string,
+  peers: Array<{ alias: string; role: string }>,
+  planText = "",
+  workerAlias = "",
+  workerRole = "",
+  workerResults: Array<{ author: string; content: string }> = []
+): string {
+  if (stage === "dispatch") {
+    const roster = peers
+      .map((p, idx) => `${idx + 1}. @${p.alias}${p.role ? ` (role: ${p.role})` : ""}`)
+      .join("\n");
+    return [
+      `You are the Commander (${commanderAlias}) for this round. Break the task down and dispatch it to these expert members:`,
+      roster,
+      "Produce a clear task breakdown and assignment plan: for each member (@name), state the sub-task goal, scope boundaries, and deliverables. Keep it concise and actionable.",
+    ].join("\n");
+  }
+  if (stage === "execute") {
+    return [
+      `You are executing the expert sub-task assigned by Commander "${commanderAlias}" (you are "${workerAlias}"${workerRole ? `, role: ${workerRole}` : ""}).`,
+      "--- Commander assignment plan ---",
+      planText.slice(0, 3200),
+      "---",
+      "Focus on your assigned sub-task and your area of expertise. Give solid, verifiable results or analysis; do not repeat other members' parts.",
+    ].join("\n");
+  }
+  const resultsText = workerResults
+    .map((r) => `[${r.author} deliverable]\n${r.content.slice(0, 2000)}`)
+    .join("\n\n");
+  return [
+    `You are the Commander (${commanderAlias}); this is the synthesis and decision stage.`,
+    "--- Your earlier assignment plan ---",
+    planText.slice(0, 1600),
+    "--- Expert deliverables ---",
+    resultsText.slice(0, 4800),
+    "---",
+    "Integrate all expert deliverables, resolve disagreements, fill the gaps, and produce the final actionable conclusion and action list.",
+  ].join("\n");
+}
+
+export function buildDiscussionRoundInstruction(
+  roundIndex: number,
+  totalRounds: number,
+  memberAlias: string,
+  prevRoundReplies: Array<{ author: string; content: string }>
+): string {
+  const prevSummary = prevRoundReplies
+    .map((r) => `【${r.author}】\n${r.content.slice(0, 1500)}`)
+    .join("\n\n");
+  const isFinal = roundIndex >= totalRounds;
+  return [
+    `Multi-round discussion, round ${roundIndex}/${totalRounds} (you are "${memberAlias}"). Here are the members' views from the previous round:`,
+    "---",
+    prevSummary.slice(0, 4200),
+    "---",
+    isFinal
+      ? "This is the final round: converge on the points of disagreement and give your revised final position and practical recommendations (no pleasantries)."
+      : "Respond directly to the other members: say what you agree or disagree with, add key missing points, and push the discussion toward an actionable conclusion.",
+  ].join("\n");
+}
+
 export function summarizeLatestRoundForContext(group: GroupChatRecord): string | null {
   let lastUserIdx = -1;
   for (let i = group.messages.length - 1; i >= 0; i -= 1) {

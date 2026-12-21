@@ -103,7 +103,7 @@ struct GroupStatusPill: View {
         case .done: return .green
         case .needsLogin, .timedOut: return .orange
         case .failed: return .red
-        case .cancelled: return .secondary
+        case .cancelled, .stopped: return .secondary
         }
     }
 }
@@ -155,5 +155,150 @@ struct SnapshotAvatar: View {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let first = trimmed.first else { return "?" }
         return String(first).uppercased()
+    }
+}
+
+// MARK: - Mermaid lite + rich message text
+
+/// Splits reply text into plain and ```mermaid segments. The diagram is
+/// rendered natively (node boxes + labelled edges) — no web view, no
+/// remote script — with the source one tap away (upstream mermaid-lite
+/// behaviour, mobile form).
+struct GroupRichText: View {
+    let text: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                if segment.isMermaid {
+                    MermaidLiteView(source: segment.text)
+                } else if !segment.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(segment.text)
+                        .font(.body)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+    private var segments: [(isMermaid: Bool, text: String)] {
+        var result: [(Bool, String)] = []
+        var rest = text[...]
+        while let open = rest.range(of: "```mermaid") {
+            let before = String(rest[..<open.lowerBound])
+            if !before.isEmpty { result.append((false, before)) }
+            let afterOpen = rest[open.upperBound...]
+            if let close = afterOpen.range(of: "```") {
+                result.append((true, String(afterOpen[..<close.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)))
+                rest = afterOpen[close.upperBound...]
+            } else {
+                result.append((true, String(afterOpen).trimmingCharacters(in: .whitespacesAndNewlines)))
+                rest = rest[rest.endIndex...]
+            }
+        }
+        if !rest.isEmpty { result.append((false, String(rest))) }
+        return result.isEmpty ? [(false, text)] : result
+    }
+}
+
+struct MermaidLiteView: View {
+    @AppStorage("appLanguage") private var appLanguage = "en"
+    let source: String
+    @State private var showSource = false
+    @State private var copied = false
+
+    private var edges: [(from: String, label: String?, to: String)] {
+        var labels: [String: String] = [:]
+        var found: [(String, String?, String)] = []
+        func clean(_ raw: String) -> String {
+            let value = raw.trimmingCharacters(in: .whitespaces)
+            // Node definition A[Label] / A(Label) / A{Label}
+            if let open = value.firstIndex(where: { "([{".contains($0) }),
+               let close = value.lastIndex(where: { ")]}".contains($0) }), open < close {
+                let id = String(value[..<open]).trimmingCharacters(in: .whitespaces)
+                let label = String(value[value.index(after: open)..<close])
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+                if !id.isEmpty, !label.isEmpty { labels[id] = label }
+                return id.isEmpty ? label : id
+            }
+            return value.trimmingCharacters(in: CharacterSet(charactersIn: "\"' ;"))
+        }
+        for rawLine in source.components(separatedBy: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("%%") || line.hasPrefix("graph")
+                || line.hasPrefix("flowchart") || line.hasPrefix("sequenceDiagram")
+                || line.hasPrefix("classDiagram") || line.hasPrefix("stateDiagram") { continue }
+            // A -->|label| B   /   A --> B   /   A -- label --> B
+            var working = line
+            var edgeLabel: String? = nil
+            if let pipe = working.range(of: "-->|"), let pipeEnd = working.range(of: "|", range: pipe.upperBound..<working.endIndex) {
+                edgeLabel = String(working[pipe.upperBound..<pipeEnd.lowerBound])
+                working = String(working[..<pipe.lowerBound]) + "-->" + String(working[pipeEnd.upperBound...])
+            }
+            let parts = working.components(separatedBy: "-->")
+            if parts.count == 2 {
+                let from = clean(parts[0])
+                let to = clean(parts[1])
+                if !from.isEmpty, !to.isEmpty { found.append((from, edgeLabel, to)) }
+            } else if parts.count == 1 {
+                _ = clean(line)
+            }
+        }
+        return found.map { (labels[$0.0] ?? $0.0, $0.1, labels[$0.2] ?? $0.2) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(L("Diagram"), systemImage: "flowchart")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.accentColor)
+                Spacer()
+                Button(showSource ? L("Diagram") : L("Source")) { showSource.toggle() }
+                    .font(.caption.weight(.semibold))
+                Button {
+                    UIPasteboard.general.string = source
+                    copied = true
+                } label: {
+                    Label(copied ? L("Copied") : L("Copy"), systemImage: "doc.on.doc")
+                        .font(.caption.weight(.semibold))
+                }
+            }
+            if showSource || edges.isEmpty {
+                Text(source)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ForEach(Array(edges.enumerated()), id: \.offset) { _, edge in
+                    HStack(alignment: .center, spacing: 8) {
+                        nodeBox(edge.from)
+                        VStack(spacing: 1) {
+                            if let label = edge.label, !label.isEmpty {
+                                Text(label).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Image(systemName: "arrow.right")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        nodeBox(edge.to)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.accentColor.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.accentColor.opacity(0.18), lineWidth: 1))
+    }
+
+    private func nodeBox(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemGroupedBackground)))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.1), lineWidth: 1))
     }
 }

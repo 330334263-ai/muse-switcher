@@ -1,13 +1,17 @@
 use crate::models::{
-  now_ms, ExternalAgentRecord, GroupChatRecord, MemberKey, MuseAccountRecord, PluginRecord,
-  PluginWebhookAction, SkillRecord,
+  now_ms, ExternalAgentRecord, GroupChatAttachment, GroupChatRecord, MemberKey, MuseAccountRecord,
+  PluginRecord, PluginWebhookAction, SkillRecord,
 };
 use futures_util::StreamExt;
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio::sync::Notify;
 
 #[derive(Debug, Clone)]
 pub struct EligibleMember {
@@ -152,6 +156,104 @@ pub fn build_review_stage_instruction(
   }
 }
 
+pub fn build_commander_stage_instruction(
+  stage: &str,
+  commander_alias: &str,
+  peers: &[(String, String)],
+  plan_text: &str,
+  worker_alias: &str,
+  worker_role: &str,
+  worker_results: &[(String, String)],
+) -> String {
+  match stage {
+    "dispatch" => {
+      let roster = peers
+        .iter()
+        .enumerate()
+        .map(|(idx, (alias, role))| {
+          if role.trim().is_empty() {
+            format!("{}. @{}", idx + 1, alias)
+          } else {
+            format!("{}. @{} (role: {})", idx + 1, alias, role.trim())
+          }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+      format!(
+        "You are the Commander ({commander_alias}) for this round. Break the task down and dispatch it to these expert members:\n{roster}\nProduce a clear task breakdown and assignment plan: for each member (@name), state the sub-task goal, scope boundaries, and deliverables. Keep it concise and actionable."
+      )
+    }
+    "execute" => {
+      let role_suffix = if worker_role.trim().is_empty() {
+        String::new()
+      } else {
+        format!(", role: {}", worker_role.trim())
+      };
+      format!(
+        "You are executing the expert sub-task assigned by Commander \"{commander_alias}\" (you are \"{worker_alias}\"{role_suffix}).\n--- Commander assignment plan ---\n{}\n---\nFocus on your assigned sub-task and your area of expertise. Give solid, verifiable results or analysis; do not repeat other members' parts.",
+        plan_text.chars().take(3200).collect::<String>()
+      )
+    }
+    _ => {
+      let results_text = worker_results
+        .iter()
+        .map(|(author, content)| {
+          format!(
+            "[{author} deliverable]\n{}",
+            content.chars().take(2000).collect::<String>()
+          )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+      format!(
+        "You are the Commander ({commander_alias}); this is the synthesis and decision stage.\n--- Your earlier assignment plan ---\n{}\n--- Expert deliverables ---\n{}\n---\nIntegrate all expert deliverables, resolve disagreements, fill the gaps, and produce the final actionable conclusion and action list.",
+        plan_text.chars().take(1600).collect::<String>(),
+        results_text.chars().take(4800).collect::<String>()
+      )
+    }
+  }
+}
+
+pub fn build_discussion_round_instruction(
+  round_index: usize,
+  total_rounds: usize,
+  member_alias: &str,
+  prev_round_replies: &[(String, String)],
+) -> String {
+  let prev_summary = prev_round_replies
+    .iter()
+    .map(|(author, content)| {
+      format!(
+        "【{author}】\n{}",
+        content.chars().take(1500).collect::<String>()
+      )
+    })
+    .collect::<Vec<_>>()
+    .join("\n\n");
+  let tail = if round_index >= total_rounds {
+    "This is the final round: converge on the points of disagreement and give your revised final position and practical recommendations (no pleasantries)."
+  } else {
+    "Respond directly to the other members: say what you agree or disagree with, add key missing points, and push the discussion toward an actionable conclusion."
+  };
+  format!(
+    "Multi-round discussion, round {round_index}/{total_rounds} (you are \"{member_alias}\"). Here are the members' views from the previous round:\n---\n{}\n---\n{tail}",
+    prev_summary.chars().take(4200).collect::<String>()
+  )
+}
+
+pub fn is_valid_group_image_data_url(raw: &str) -> bool {
+  let s = raw.trim();
+  if s.len() < 32 || s.len() > 6_000_000 {
+    return false;
+  }
+  let lower = s.get(..32).unwrap_or("").to_ascii_lowercase();
+  lower.starts_with("data:image/png;base64,")
+    || lower.starts_with("data:image/jpeg;base64,")
+    || lower.starts_with("data:image/jpg;base64,")
+    || lower.starts_with("data:image/webp;base64,")
+    || lower.starts_with("data:image/gif;base64,")
+}
+
 pub fn build_group_member_prompt(
   group: &GroupChatRecord,
   member_key: &MemberKey,
@@ -251,11 +353,17 @@ pub async fn execute_openai_api_turn<F>(
   agent: &ExternalAgentRecord,
   system_prompt: &str,
   user_prompt: &str,
+  attachments: &[GroupChatAttachment],
+  cancel: &Arc<AtomicBool>,
+  cancel_notify: &Arc<Notify>,
   mut on_partial: F,
 ) -> Result<String, String>
 where
   F: FnMut(String),
 {
+  if cancel.load(Ordering::SeqCst) {
+    return Err("__CANCELLED__".into());
+  }
   let base = agent
     .base_url
     .as_deref()
@@ -276,7 +384,23 @@ where
   if !system_prompt.trim().is_empty() {
     messages.push(serde_json::json!({ "role": "system", "content": system_prompt }));
   }
-  messages.push(serde_json::json!({ "role": "user", "content": user_prompt }));
+  let valid_atts: Vec<&GroupChatAttachment> = attachments
+    .iter()
+    .filter(|a| is_valid_group_image_data_url(&a.data_url))
+    .take(4)
+    .collect();
+  if valid_atts.is_empty() {
+    messages.push(serde_json::json!({ "role": "user", "content": user_prompt }));
+  } else {
+    let mut parts = vec![serde_json::json!({ "type": "text", "text": user_prompt })];
+    for att in valid_atts {
+      parts.push(serde_json::json!({
+        "type": "image_url",
+        "image_url": { "url": att.data_url }
+      }));
+    }
+    messages.push(serde_json::json!({ "role": "user", "content": parts }));
+  }
   let body = serde_json::json!({
     "model": model,
     "messages": messages,
@@ -286,13 +410,42 @@ where
     .timeout(Duration::from_secs(120))
     .build()
     .map_err(|e| e.to_string())?;
-  let mut req = client.post(&endpoint).json(&body);
-  if let Some(key) = &agent.api_key {
-    if !key.trim().is_empty() {
-      req = req.bearer_auth(key.trim());
+  let build_req = |payload: &Value| {
+    let mut r = client.post(&endpoint).json(payload);
+    if let Some(key) = &agent.api_key {
+      if !key.trim().is_empty() {
+        r = r.bearer_auth(key.trim());
+      }
+    }
+    r
+  };
+  let mut resp = tokio::select! {
+    _ = cancel_notify.notified() => return Err("__CANCELLED__".into()),
+    r = build_req(&body).send() => r.map_err(|e| format!("API request failed: {e}"))?,
+  };
+  if cancel.load(Ordering::SeqCst) {
+    return Err("__CANCELLED__".into());
+  }
+  if resp.status().as_u16() == 400 {
+    let txt = resp.text().await.unwrap_or_default();
+    if txt.to_ascii_lowercase().contains("stream_options") {
+      let fallback = serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "stream": true
+      });
+      resp = tokio::select! {
+        _ = cancel_notify.notified() => return Err("__CANCELLED__".into()),
+        r = build_req(&fallback).send() => r.map_err(|e| format!("API retry failed: {e}"))?,
+      };
+    } else {
+      return Err(format!(
+        "API returned HTTP 400: {}",
+        txt.chars().take(180).collect::<String>()
+      ));
     }
   }
-  let resp = req.send().await.map_err(|e| format!("API 请求失败：{e}"))?;
+  let resp = req.send().await.map_err(|e| format!("API request failed: {e}"))?;
   if !resp.status().is_success() {
     let code = resp.status().as_u16();
     let txt = resp.text().await.unwrap_or_default();
@@ -305,7 +458,15 @@ where
   let mut full = String::new();
   let mut buf = String::new();
   let mut stream = resp.bytes_stream();
-  while let Some(chunk) = stream.next().await {
+  loop {
+    if cancel.load(Ordering::SeqCst) {
+      return Err("__CANCELLED__".into());
+    }
+    let next_chunk = tokio::select! {
+      _ = cancel_notify.notified() => return Err("__CANCELLED__".into()),
+      item = stream.next() => item,
+    };
+    let Some(chunk) = next_chunk else { break; };
     let bytes = chunk.map_err(|e| e.to_string())?;
     buf.push_str(&String::from_utf8_lossy(&bytes));
     while let Some(pos) = buf.find('\n') {
@@ -337,11 +498,16 @@ where
 pub async fn execute_local_cli_turn<F>(
   agent: &ExternalAgentRecord,
   full_prompt: &str,
+  cancel: &Arc<AtomicBool>,
+  cancel_notify: &Arc<Notify>,
   mut on_partial: F,
 ) -> Result<String, String>
 where
   F: FnMut(String),
 {
+  if cancel.load(Ordering::SeqCst) {
+    return Err("__CANCELLED__".into());
+  }
   let cmd_name = agent
     .command
     .as_deref()
@@ -354,6 +520,9 @@ where
     if a.contains("{{prompt}}") {
       args.push(a.replace("{{prompt}}", full_prompt));
       substituted = true;
+    } else if a.contains("{prompt}") {
+      args.push(a.replace("{prompt}", full_prompt));
+      substituted = true;
     } else {
       args.push(a.clone());
     }
@@ -365,21 +534,73 @@ where
     args.push(full_prompt.to_string());
   }
   let mut cmd = Command::new(cmd_name);
+  cmd.kill_on_drop(true);
   cmd.args(&args);
   if let Some(wd) = &agent.workdir {
     if !wd.trim().is_empty() {
       cmd.current_dir(wd.trim());
     }
   }
-  let output = tokio::time::timeout(Duration::from_secs(120), cmd.output())
-    .await
-    .map_err(|_| "本地 CLI 执行超时".to_string())?
-    .map_err(|e| format!("启动 CLI 失败：{e}"))?;
-  let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-  let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-  if !output.status.success() && stdout.is_empty() {
+  let mut child = cmd
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .map_err(|e| format!("Failed to start CLI: {e}"))?;
+
+  // Drain stdout & stderr concurrently so large CLI output never deadlocks the OS pipe buffer
+  async fn drain_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R, cap: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+      match reader.read(&mut chunk).await {
+        Ok(0) | Err(_) => break,
+        Ok(n) => {
+          if out.len() < cap {
+            let take = n.min(cap - out.len());
+            out.extend_from_slice(&chunk[..take]);
+          }
+        }
+      }
+    }
+    out
+  }
+
+  let stdout_handle = child.stdout.take().map(|r| tokio::spawn(drain_capped(r, 4 * 1024 * 1024)));
+  let stderr_handle = child.stderr.take().map(|r| tokio::spawn(drain_capped(r, 64 * 1024)));
+
+  let status = tokio::select! {
+    _ = cancel_notify.notified() => {
+      let _ = child.kill().await;
+      if let Some(h) = stdout_handle { h.abort(); }
+      if let Some(h) = stderr_handle { h.abort(); }
+      return Err("__CANCELLED__".into());
+    }
+    _ = tokio::time::sleep(Duration::from_secs(120)) => {
+      let _ = child.kill().await;
+      if let Some(h) = stdout_handle { h.abort(); }
+      if let Some(h) = stderr_handle { h.abort(); }
+      return Err("Local CLI timed out (120 seconds)".into());
+    }
+    res = child.wait() => res.map_err(|e| format!("Failed waiting for CLI: {e}"))?,
+  };
+
+  if cancel.load(Ordering::SeqCst) {
+    return Err("__CANCELLED__".into());
+  }
+
+  let out_bytes = match stdout_handle {
+    Some(h) => h.await.unwrap_or_default(),
+    None => Vec::new(),
+  };
+  let err_bytes = match stderr_handle {
+    Some(h) => h.await.unwrap_or_default(),
+    None => Vec::new(),
+  };
+  let stdout = String::from_utf8_lossy(&out_bytes).trim().to_string();
+  let stderr = String::from_utf8_lossy(&err_bytes).trim().to_string();
+  if !status.success() && stdout.is_empty() {
     return Err(if stderr.is_empty() {
-      format!("CLI 退出码 {:?}", output.status.code())
+      format!("CLI exit code {:?}", status.code())
     } else {
       stderr
     });
@@ -392,7 +613,8 @@ fn is_forbidden_webhook_ip(ip: std::net::IpAddr) -> bool {
   match ip {
     std::net::IpAddr::V4(v4) => {
       let o = v4.octets();
-      v4.is_private()
+      o[0] == 0 // 0.0.0.0/8 "this network"
+        || v4.is_private()
         || v4.is_loopback()
         || v4.is_link_local()
         || v4.is_broadcast()
@@ -400,30 +622,42 @@ fn is_forbidden_webhook_ip(ip: std::net::IpAddr) -> bool {
         || v4.is_multicast()
         || (o[0] == 100 && (o[1] & 0b1100_0000) == 64) // CGNAT 100.64.0.0/10
         || (o[0] == 169 && o[1] == 254) // cloud metadata 169.254.0.0/16
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // benchmark 198.18.0.0/15
+        || o[0] >= 224 // multicast & reserved
     }
     std::net::IpAddr::V6(v6) => {
       let seg = v6.segments();
+      let nat64_v4 = if seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0 && seg[3] == 0 && seg[4] == 0 && seg[5] == 0 {
+        let hi = seg[6].to_be_bytes();
+        let lo = seg[7].to_be_bytes();
+        Some(std::net::Ipv4Addr::new(hi[0], hi[1], lo[0], lo[1]))
+      } else {
+        None
+      };
       v6.is_loopback()
         || v6.is_unspecified()
         || v6.is_multicast()
         || (seg[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
         || (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
         || v6.to_ipv4().map(|v4| is_forbidden_webhook_ip(std::net::IpAddr::V4(v4))).unwrap_or(false)
+        || nat64_v4.map(|v4| is_forbidden_webhook_ip(std::net::IpAddr::V4(v4))).unwrap_or(false)
     }
   }
 }
 
-async fn validate_webhook_url_safe(raw: &str) -> Result<url::Url, String> {
-  let parsed = url::Url::parse(raw.trim()).map_err(|_| "Invalid webhook URL".to_string())?;
+async fn validate_webhook_url_safe(raw: &str) -> Result<(url::Url, Option<(String, std::net::SocketAddr)>), String> {
+  let mut parsed = url::Url::parse(raw.trim()).map_err(|_| "Invalid webhook URL".to_string())?;
   if parsed.scheme() != "https" {
     return Err("For SSRF protection, webhooks must use a public HTTPS address".into());
   }
-  let host = parsed
+  let raw_host = parsed
     .host_str()
-    .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    .map(|h| h.to_ascii_lowercase())
     .filter(|h| !h.is_empty())
     .ok_or_else(|| "Webhook URL has no host name".to_string())?;
-  if host == "localhost"
+  let host = raw_host.trim_end_matches('.').to_string();
+  if host.is_empty()
+    || host == "localhost"
     || host.ends_with(".localhost")
     || host.ends_with(".local")
     || host.ends_with(".internal")
@@ -431,6 +665,11 @@ async fn validate_webhook_url_safe(raw: &str) -> Result<url::Url, String> {
   {
     return Err("Webhook address points to this machine, a private network, or a cloud metadata endpoint; blocked".into());
   }
+  // Normalize trailing dots so reqwest's `.resolve(host, sa)` matches `safe_url` verbatim
+  if raw_host != host {
+    parsed.set_host(Some(&host)).map_err(|_| "Invalid webhook host name".to_string())?;
+  }
+  let mut pinned: Option<(String, std::net::SocketAddr)> = None;
   if let Ok(ip) = host.trim_matches(|c| c == '[' || c == ']').parse::<std::net::IpAddr>() {
     if is_forbidden_webhook_ip(ip) {
       return Err("Private, loopback, or cloud-metadata IP addresses are blocked".into());
@@ -440,18 +679,21 @@ async fn validate_webhook_url_safe(raw: &str) -> Result<url::Url, String> {
     let addrs = tokio::net::lookup_host((host.as_str(), port))
       .await
       .map_err(|e| format!("Webhook host name resolution failed: {e}"))?;
-    let mut resolved_any = false;
+    let mut first_safe: Option<std::net::SocketAddr> = None;
     for sa in addrs {
-      resolved_any = true;
       if is_forbidden_webhook_ip(sa.ip()) {
         return Err("Webhook host resolves to a private or cloud-metadata address; blocked".into());
       }
+      if first_safe.is_none() {
+        first_safe = Some(sa);
+      }
     }
-    if !resolved_any {
+    let Some(sa) = first_safe else {
       return Err("Webhook host did not resolve to a usable address".into());
-    }
+    };
+    pinned = Some((host.clone(), sa));
   }
-  Ok(parsed)
+  Ok((parsed, pinned))
 }
 
 fn escape_json_str_inner(s: &str) -> String {
@@ -467,10 +709,15 @@ pub async fn execute_plugin_webhook(
   account: &str,
   url_str: &str,
 ) -> Result<String, String> {
-  let safe_url = validate_webhook_url_safe(&action.url).await?;
-  let client = reqwest::Client::builder()
+  let (safe_url, pinned) = validate_webhook_url_safe(&action.url).await?;
+  let mut client_builder = reqwest::Client::builder()
     .timeout(Duration::from_secs(20))
-    .redirect(reqwest::redirect::Policy::none())
+    .no_proxy()
+    .redirect(reqwest::redirect::Policy::none());
+  if let Some((ref h, sa)) = pinned {
+    client_builder = client_builder.resolve(h, sa);
+  }
+  let client = client_builder
     .build()
     .map_err(|e| e.to_string())?;
   let method = reqwest::Method::from_bytes(action.method.to_uppercase().as_bytes())
@@ -612,4 +859,59 @@ pub fn validate_custom_plugin_manifest(raw: &str) -> Result<PluginRecord, String
     }
   }
   Ok(pl)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn commander_stage_instructions_include_roles_and_outputs() {
+    let peers = vec![
+      ("Claude".to_string(), "Security audit".to_string()),
+      ("GPT".to_string(), "Performance".to_string()),
+    ];
+    let dispatch = build_commander_stage_instruction("dispatch", "MuseLead", &peers, "", "", "", &[]);
+    assert!(dispatch.contains("Commander (MuseLead)"));
+    assert!(dispatch.contains("@Claude (role: Security audit)"));
+    assert!(dispatch.contains("@GPT (role: Performance)"));
+
+    let exec = build_commander_stage_instruction("execute", "MuseLead", &peers, "Step 1: check XSS", "Claude", "Security audit", &[]);
+    assert!(exec.contains("Step 1: check XSS"));
+    assert!(exec.contains("Claude"));
+
+    let synth = build_commander_stage_instruction(
+      "synthesize",
+      "MuseLead",
+      &peers,
+      "Step 1: check XSS",
+      "",
+      "",
+      &[("Claude".into(), "Found 0 XSS".into())],
+    );
+    assert!(synth.contains("synthesis and decision"));
+    assert!(synth.contains("Found 0 XSS"));
+  }
+
+  #[test]
+  fn discussion_round_instruction_marks_final_round() {
+    let prev = vec![("Alice".to_string(), "Option A is faster".to_string())];
+    let mid = build_discussion_round_instruction(2, 3, "Bob", &prev);
+    assert!(mid.contains("round 2/3"));
+    assert!(mid.contains("Option A is faster"));
+    assert!(!mid.contains("final round"));
+
+    let fin = build_discussion_round_instruction(3, 3, "Bob", &prev);
+    assert!(fin.contains("round 3/3"));
+    assert!(fin.contains("final round"));
+  }
+
+  #[test]
+  fn validates_group_image_data_urls_strictly() {
+    let valid = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    assert!(is_valid_group_image_data_url(valid));
+    assert!(!is_valid_group_image_data_url("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="));
+    assert!(!is_valid_group_image_data_url("javascript:alert(1)"));
+    assert!(!is_valid_group_image_data_url("https://example.com/a.png"));
+  }
 }
