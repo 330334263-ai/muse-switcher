@@ -1,6 +1,6 @@
 import type { LanguageMode } from "../shared/types";
 
-const LANG_STORAGE_KEY = "muse_switcher_language_v1";
+const LANG_STORAGE_KEY = "muse_switcher_language_v2";
 
 export type ResolvedLang = "zh-CN" | "en-US" | "id-ID";
 
@@ -11,8 +11,8 @@ export function loadLanguagePref(): LanguageMode {
   } catch {
     // ignore
   }
-  // Fork is English-first: default to English unless the user picks otherwise.
-  return "en-US";
+  // 汉化版默认简体中文，用户手动切换后记住偏好。
+  return "zh-CN";
 }
 
 export function saveLanguagePref(mode: LanguageMode): void {
