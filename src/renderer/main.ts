@@ -1464,8 +1464,8 @@ function renderSidebar(): string {
         ${renderSidebarDownloadPill()}
         ${renderSidebarCommunityBanner()}
         <div class="sidebar-foot">
-          <span>${snapshot.accounts.length} accounts · ${snapshot.warmAccountIds.length} prewarmed</span>
-          <span class="kbd">${modKeyLabel()}1-9 to switch accounts</span>
+          <span>${snapshot.accounts.length} ${bi("个账号","accounts")} · ${snapshot.warmAccountIds.length} ${bi("个已预热","prewarmed")}</span>
+          <span class="kbd">${modKeyLabel()}1-9 ${bi("切换账号","to switch accounts")}</span>
         </div>
       </aside>
     `;
@@ -1641,7 +1641,7 @@ function renderDashboardStage(): string {
       <div class="stage-body">
         <div class="centered-canvas" style="max-width:1020px">
           <div class="dash-head"><h2>${bi("工作台", "Dashboard")}</h2></div>
-          <p class="dash-sub">${snapshot.accounts.length} account${snapshot.accounts.length === 1 ? "" : "s"} · ${snapshot.warmAccountIds.length} prewarmed · click a card's button to open it</p>
+          <p class="dash-sub">${snapshot.accounts.length} ${bi("个账号","accounts")} · ${snapshot.warmAccountIds.length} ${bi("个已预热","prewarmed")} · ${bi("点卡片按钮打开","click a card's button to open it")}</p>
           <div class="dash-grid">${cards}</div>
         </div>
       </div>
@@ -1739,11 +1739,11 @@ function renderAccountsStage(): string {
         <div class="spacer"></div>
         ${
           hasMultipleAccounts
-            ? `<button class="btn sm ${isQuotaTight ? "warn-soft" : ""}" id="btn-switch-best-quota" title="${bi("自动切换到剩余额度最充裕的账号", "Automatically switch to the account with the most remaining quota")}">${ICO.zap} ${isQuotaTight ? "Quota almost full · Switch to a fuller account" : "Fullest account"}</button>
+            ? `<button class="btn sm ${isQuotaTight ? "warn-soft" : ""}" id="btn-switch-best-quota" title="${bi("自动切换到剩余额度最充裕的账号", "Automatically switch to the account with the most remaining quota")}">${ICO.zap} ${isQuotaTight ? bi("额度快满了 · 切到更宽裕的账号","Quota almost full · Switch to a fuller account") : bi("额度最足账号","Fullest account")}</button>
                <button class="btn sm" id="btn-continue-best" title="${bi("提取当前对话上下文，切到额度最充裕账号续聊", "Extract the current chat context and continue on the account with the most quota")}">${ICO.cornerUpRight} ${bi("续聊", "Continue chat")}</button>`
             : ""
         }
-        <button class="btn sm" id="btn-open-spaces" title="${bi("打开 Muse Spaces", "Open Muse Spaces")}">${ICO.layout} Spaces</button>
+        <button class="btn sm" id="btn-open-spaces" title="${bi("打开 Muse Spaces", "Open Muse Spaces")}">${ICO.layout} ${bi("空间","Spaces")}</button>
         <button class="btn sm" id="btn-export-md" title="${bi("导出当前 Muse 对话为 Markdown", "Export the current Muse chat as Markdown")}">${ICO.download} ${bi("导出", "Export")}</button>
         <button class="btn sm" id="btn-refresh-cur-quota" title="${bi("同步当前账号额度", "Sync current account quota")}">${ICO.zap} ${bi("额度", "Quota")}</button>
         <button class="icon-op" id="btn-muse-copy-url" title="${bi("复制当前页面链接", "Copy current page link")}">${ICO.link}</button>
@@ -2381,11 +2381,11 @@ function renderUsageStage(): string {
   const bars = summary.hourlySeries
     .map((h) => {
       const pct = Math.max(2, Math.round((h.totalTokens / maxHour) * 100));
-      return `<div class="usage-hour" title="${esc(h.label)} · ${formatCompactTokens(h.totalTokens)} tokens · ${h.museTurns} turns · +${h.museQuotaDeltaPercent.toFixed(1)}% plan quota"><div class="usage-hour-bar" style="height:${pct}%"></div><span>${esc(h.label.slice(0, 2))}</span></div>`;
+      return `<div class="usage-hour" title="${esc(h.label)} · ${formatCompactTokens(h.totalTokens)} ${bi("词元","tokens")} · ${h.museTurns} ${bi("轮","turns")} · +${h.museQuotaDeltaPercent.toFixed(1)}% ${bi("套餐额度","plan quota")}"><div class="usage-hour-bar" style="height:${pct}%"></div><span>${esc(h.label.slice(0, 2))}</span></div>`;
     })
     .join("");
   const rows = summary.museRows
-    .map((r) => `<div class="panel-card" style="padding:10px 12px"><div class="panel-card-head" style="margin-bottom:0"><div style="min-width:0"><div class="panel-card-title" style="font-size:13px">${esc(r.alias)}</div><div class="panel-card-desc">${r.turns} turns · ${formatCompactTokens(r.estimatedTotalTokens)} estimated tokens · +${r.quotaDeltaPercent.toFixed(1)}% plan quota</div></div></div></div>`)
+    .map((r) => `<div class="panel-card" style="padding:10px 12px"><div class="panel-card-head" style="margin-bottom:0"><div style="min-width:0"><div class="panel-card-title" style="font-size:13px">${esc(r.alias)}</div><div class="panel-card-desc">${r.turns} ${bi("轮","turns")} · ${formatCompactTokens(r.estimatedTotalTokens)} ${bi("估算词元","estimated tokens")} · +${r.quotaDeltaPercent.toFixed(1)}% ${bi("套餐额度","plan quota")}</div></div></div></div>`)
     .join("");
   return `
     <main class="stage"><div class="stage-body">
@@ -2394,7 +2394,7 @@ function renderUsageStage(): string {
         <div class="panel-card-desc">${bi("本机记录的每小时估算词元、轮次和套餐额度变化。", "Hourly estimated tokens, turns, and plan-quota movement recorded on this device.")}</div></div>
         <button class="btn xs" id="btn-reset-usage">${bi("重置用量统计", "Reset usage stats")}</button></div>
         <div class="usage-hours">${bars}</div>
-        <div class="panel-card-desc">${summary.museTotalTurns} turns · ${formatCompactTokens(summary.museEstimatedTotalTokens)} estimated tokens · +${summary.museTotalQuotaDeltaPercent.toFixed(1)}% plan quota</div>
+        <div class="panel-card-desc">${summary.museTotalTurns} ${bi("轮","turns")} · ${formatCompactTokens(summary.museEstimatedTotalTokens)} ${bi("估算词元","estimated tokens")} · +${summary.museTotalQuotaDeltaPercent.toFixed(1)}% ${bi("套餐额度","plan quota")}</div>
       </div>
       ${rows || `<div class="hint-text" style="padding:20px 0;text-align:center">${bi("近 24 小时暂无用量记录。", "No usage recorded yet in the last 24 hours.")}</div>`}
     </div></main>`;
@@ -2727,14 +2727,14 @@ function renderModal(): string {
           ? `<span class="relay-status-pill ok">● Public encrypted relay connected${st.connectedPeers > 0 ? ` · ${st.connectedPeers} phones online` : ""}</span>`
           : `<span class="relay-status-pill">${cfg.relayUrl ? "Connecting to the public relay…" : "No relay address entered"}</span>`
         : st?.running
-          ? `<span class="relay-status-pill ok">● LAN service running (port ${st.port})</span>`
+          ? `<span class="relay-status-pill ok">● ${bi("局域网服务运行中（端口","LAN service running (port")} ${st.port}${bi("）",")")}</span>`
           : `<span class="relay-status-pill">${bi("正在启动局域网服务…", "Starting LAN service…")}</span>`;
 
     return `
       <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="${modalBoxCls}" style="max-width:560px">
           <div class="modal-head">
-            <span>${ICO.phone} Phone Link · Muse Relay</span>
+            <span>${ICO.phone} ${bi("手机互联 · Muse Relay","Phone Link · Muse Relay")}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body" style="gap:14px">
