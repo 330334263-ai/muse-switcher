@@ -872,8 +872,12 @@ function applyTheme(): void {
 async function openModal(next: ModalState): Promise<void> {
   modalNeedsAnim = Boolean(next) && (!modal || modal.kind !== next?.kind);
   modal = next;
-  await api.setModalOpen(Boolean(next));
   render();
+  try {
+    await api.setModalOpen(Boolean(next));
+  } catch {
+    // 原生层通知失败/卡住不能吞掉弹窗，界面已先渲染
+  }
 }
 
 async function toggleSidebar(): Promise<void> {
@@ -4670,6 +4674,7 @@ function bindEvents(): void {
       else if (skillsTab === "sync_hub") document.getElementById("btn-cap-send-audit")?.click();
       else void openModal({ kind: "plugin_install", rawJson: "" });
     }
+    else void openAddAccountModal();
   });
 
   document.getElementById("btn-open-relay-modal")?.addEventListener("click", () => {

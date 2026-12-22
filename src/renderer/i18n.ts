@@ -35,7 +35,7 @@ export function resolveLang(pref?: LanguageMode): ResolvedLang {
 
 const DICT = {
   "zh-CN": {
-    navAccounts: "工作台",
+    navAccounts: "账号",
     navGroups: "群聊室",
     navSkills: "技能插件",
     addAccount: "添加账号",
