@@ -643,7 +643,7 @@ function diagnoseRelayLogText(raw: string): {
       status: "err",
       title: bi("部署目录或命令不对（误触发了静态站点检测）", "Wrong deploy directory or command (static-site detection was triggered by mistake)"),
       reason: bi("你在错误目录运行了部署命令（没找到 relay-worker/wrangler.toml），Wrangler 以为你在部署静态站点。", "You ran the deploy command from the wrong directory (relay-worker/wrangler.toml was not found), so Wrangler assumed you were deploying a static site."),
-      solution: "First cd into the relay-worker folder in the repo, then run npx wrangler deploy (do not use pages deploy).",
+      solution: bi("先进入仓库的 relay-worker 文件夹，再运行 npx wrangler deploy（不要用 pages deploy）。", "First cd into the relay-worker folder in the repo, then run npx wrangler deploy (do not use pages deploy)."),
       fixCommand: "cd relay-worker && npx wrangler deploy",
     };
   }
@@ -695,7 +695,7 @@ function diagnoseRelayLogText(raw: string): {
     return {
       status: "ok",
       title: bi("日志显示部署成功！正在为你测试连通性…", "Logs show the deploy succeeded! Testing connectivity for you…"),
-      reason: `Relay address identified from the logs: ${extractedUrl}`,
+      reason: `${bi("已从日志识别中继地址：", "Relay address identified from the logs: ")}${extractedUrl}`,
       solution: bi("已填入上方输入框，正在测试 /health 和加密通道握手，结果见上方。", "It has been filled into the input above and /health plus the encrypted-channel handshake are being tested — see the results above."),
       extractedUrl,
     };
@@ -704,7 +704,7 @@ function diagnoseRelayLogText(raw: string): {
     return {
       status: "ok",
       title: bi("已识别中继地址，正在测试是否可用…", "Relay address identified, testing whether it works…"),
-      reason: `Address identified: ${extractedUrl}`,
+      reason: `${bi("已识别地址：", "Address identified: ")}${extractedUrl}`,
       solution: bi("已填入上方输入框，正在跑 3 项连通性自检，几秒后看结果。", "It has been filled into the input above and 3 connectivity self-checks are running — you will see the result in a few seconds."),
       extractedUrl,
     };
@@ -712,9 +712,9 @@ function diagnoseRelayLogText(raw: string): {
   if (/ERROR|✘|failed|Exception|TypeError/i.test(txt)) {
     return {
       status: "err",
-      title: "Terminal error detected",
-      reason: "This log contains error output; the Worker deploy has not finished.",
-      solution: "Please check: 1) Node.js >= 18; 2) the terminal is in the relay-worker directory; 3) you have run npx wrangler login to sign in to Cloudflare.",
+      title: bi("检测到终端报错", "Terminal error detected"),
+      reason: bi("日志包含报错输出；Worker 部署尚未完成。", "This log contains error output; the Worker deploy has not finished."),
+      solution: bi("请检查：1) Node.js >= 18；2) 终端位于 relay-worker 目录；3) 已运行 npx wrangler login 登录 Cloudflare。", "Please check: 1) Node.js >= 18; 2) the terminal is in the relay-worker directory; 3) you have run npx wrangler login to sign in to Cloudflare."),
       fixCommand: "cd relay-worker && npx wrangler login && npx wrangler deploy",
     };
   }
@@ -799,7 +799,7 @@ function proxyBadgeHtml(acc: MuseAccountRecord): string {
     saved: {
       cls: "muted",
       text: `Proxy saved · ${label}`,
-      title: "Set for this account; it applies as soon as the account opens. Saving a proxy applies immediately — no app restart.",
+      title: bi("已为此账号设置；账号打开即生效。保存代理立即生效，无需重启应用。", "Set for this account; it applies as soon as the account opens. Saving a proxy applies immediately — no app restart."),
     },
     applying: {
       cls: "warn",
@@ -824,7 +824,7 @@ function proxyBadgeHtml(acc: MuseAccountRecord): string {
     error: {
       cls: "danger",
       text: `Proxy error · ${label}`,
-      title: st?.message || "The proxy is unreachable; the account is not falling back to your real IP.",
+      title: st?.message || bi("代理连不上；账号不会回落到你的真实 IP。", "The proxy is unreachable; the account is not falling back to your real IP."),
     },
   };
   const b = byState[state] || byState.saved;
@@ -1239,7 +1239,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             : "";
     const pinBadge = acc.pinned ? `<span class="acc-pin-badge" title="${bi("已置顶", "Pinned")}">${ICO.pin}</span>` : "";
     const aaMode = autoApproveModeOf(acc);
-    const autoApprovePill = aaMode !== "off" ? `<span class="compact-warm-pill warn" title="Auto-approve ${aaMode === "full" ? "FULL: every standard one-time Allow card is clicked automatically" : "Filtered: ordinary tool Allow buttons are clicked automatically; payment, pure deletes, passwords and sending to people stay manual"}">Auto-approve: ${aaMode === "full" ? "FULL" : "Filtered"}</span>` : "";
+    const autoApprovePill = aaMode !== "off" ? `<span class="compact-warm-pill warn" title="${bi("自动批准", "Auto-approve")} ${aaMode === "full" ? bi("全开：每张标准一次性「允许」卡都会自动点击", "FULL: every standard one-time Allow card is clicked automatically") : bi("过滤：普通工具「允许」按钮自动点击；付款、纯删除、密码和给人发消息仍需手动", "Filtered: ordinary tool Allow buttons are clicked automatically; payment, pure deletes, passwords and sending to people stay manual")}">${bi("自动批准：", "Auto-approve: ")}${aaMode === "full" ? bi("全开", "FULL") : bi("过滤", "Filtered")}</span>` : "";
     const tagPills =
       acc.tags && acc.tags.length > 0
         ? `<div class="acc-tag-row compact">${acc.tags.slice(0, 3).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}</div>`
@@ -1317,7 +1317,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       <div class="acc-meta-row acc-badge-row">
         ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">${bi("未登录", "Not signed in")}</span>`}
         ${proxyBadgeHtml(acc)}
-        ${autoApproveModeOf(acc) !== "off" ? `<span class="badge warn" title="Auto-approve ${autoApproveModeOf(acc) === "full" ? "FULL: every standard one-time Allow card is clicked automatically" : "Filtered: ordinary tool Allow buttons are clicked automatically; payment, pure deletes, passwords and sending to people stay manual"}">Auto-approve: ${autoApproveModeOf(acc) === "full" ? "FULL" : "Filtered"}</span>` : ""}
+        ${autoApproveModeOf(acc) !== "off" ? `<span class="badge warn" title="${bi("自动批准", "Auto-approve")} ${autoApproveModeOf(acc) === "full" ? bi("全开：每张标准一次性「允许」卡都会自动点击", "FULL: every standard one-time Allow card is clicked automatically") : bi("过滤：普通工具「允许」按钮自动点击；付款、纯删除、密码和给人发消息仍需手动", "Filtered: ordinary tool Allow buttons are clicked automatically; payment, pure deletes, passwords and sending to people stay manual")}">${bi("自动批准：", "Auto-approve: ")}${autoApproveModeOf(acc) === "full" ? bi("全开", "FULL") : bi("过滤", "Filtered")}</span>` : ""}
         ${botState === "working" ? `<span class="badge">${bi("工作中", "Working")}</span>` : botState === "needs_auth" ? `<span class="badge warn">${bi("等待授权", "Awaiting authorization")}</span>` : isWarm ? `<span class="badge ok">${bi("在线", "Online")}</span>` : ""}
         ${isSyncing ? `<span class="badge muted">Syncing…</span>` : ""}
         ${(acc.tags || []).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}
@@ -1325,7 +1325,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
 
       <div class="acc-ops" data-stop-prop="1">
         <button class="btn xs ghost" data-edit-account="${esc(acc.id)}" title="${bi("账号设置 / 标签 / 代理 / Cookie", "Account settings / Tags / Proxy / Cookie")}">${ICO.sliders} ${bi("配置", "Configure")}</button>
-        ${acc.proxyUrl ? `<button class="btn xs ghost" data-check-proxy="${esc(acc.id)}" title="Measure the exit IP inside this account's container and compare it with the proxy's exit IP">${bi("查 IP", "Check IP")}</button>` : ""}
+        ${acc.proxyUrl ? `<button class="btn xs ghost" data-check-proxy="${esc(acc.id)}" title="${bi("测量此账号容器内的出口 IP，并与代理出口 IP 对比", "Measure the exit IP inside this account's container and compare it with the proxy's exit IP")}">${bi("查 IP", "Check IP")}</button>` : ""}
         <div class="spacer"></div>
         <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "Unpin account" : "Pin account"}">${ICO.pin}</button>
         <button class="icon-op" data-copy-cookie="${esc(acc.id)}" title="${bi("复制 Cookie（Netscape）", "Copy Cookie (Netscape)")}">${ICO.cookie}</button>
@@ -1731,7 +1731,7 @@ function renderAccountsStage(): string {
         </div>
         <span class="subbar-title">${esc(acc.alias)}</span>
         ${proxyBadgeHtml(acc)}
-        ${acc.proxyUrl ? `<button class="btn sm" id="btn-check-proxy" title="Measure the exit IP inside this account's container and compare it with the proxy's exit IP">${bi("查 IP", "Check IP")}</button>` : ""}
+        ${acc.proxyUrl ? `<button class="btn sm" id="btn-check-proxy" title="${bi("测量此账号容器内的出口 IP，并与代理出口 IP 对比", "Measure the exit IP inside this account's container and compare it with the proxy's exit IP")}">${bi("查 IP", "Check IP")}</button>` : ""}
         <div class="spacer"></div>
         ${
           hasMultipleAccounts
@@ -1770,7 +1770,7 @@ function renderAccountsStage(): string {
         if (!isSplitViewActive() || !splitSecondaryAccountId) {
           return `
             <div class="stage-empty-simple" style="opacity:0.42;pointer-events:none">
-              <p>Loading the dedicated Muse session container for “${esc(acc.alias)}”…</p>
+              <p>${bi("正在加载专属 Muse 会话容器：", "Loading the dedicated Muse session container for ")}“${esc(acc.alias)}”…</p>
             </div>
           `;
         }
@@ -2414,21 +2414,21 @@ function renderSyncStage(): string {
           ${noticeHtml}
 
           <div class="panel-card">
-            <div class="panel-card-title">${ICO.lock} Local encrypted backup file (.musebackup)</div>
-            <div class="panel-card-desc">The passphrase is only used locally for PBKDF2-SHA256 key derivation and encryption — it is never uploaded. Import merges incrementally and never overwrites existing local data.</div>
+            <div class="panel-card-title">${ICO.lock} ${bi("本地加密备份文件（.musebackup）", "Local encrypted backup file (.musebackup)")}</div>
+            <div class="panel-card-desc">${bi("口令只在本地用于 PBKDF2-SHA256 密钥派生和加密，永不上传。导入为增量合并，永不覆盖已有本地数据。", "The passphrase is only used locally for PBKDF2-SHA256 key derivation and encryption — it is never uploaded. Import merges incrementally and never overwrites existing local data.")}</div>
             <div class="field">
               <label>${bi("加解密口令（至少 4 位）", "Encryption / decryption passphrase (at least 4 characters)")}</label>
               <input id="sync-passphrase" class="input" type="password" placeholder="${bi("输入自定义口令…", "Enter a custom passphrase…")}" value="${esc(syncPassphrase)}" />
             </div>
             <div class="field-row">
               <button class="btn primary" id="btn-export-backup">${ICO.download} ${bi("导出加密备份", "Export encrypted backup")}</button>
-              <button class="btn" id="btn-import-backup">${ICO.upload} Import & merge incrementally</button>
+              <button class="btn" id="btn-import-backup">${ICO.upload} ${bi("导入并增量合并", "Import & merge incrementally")}</button>
             </div>
           </div>
 
           <div class="panel-card">
-            <div class="panel-card-title">${ICO.cookie} Plain cookies backup (JSON)</div>
-            <div class="panel-card-desc">Export every account's name and cookies to a single plain JSON file, or restore accounts from such a file. Unlike the encrypted backup above, this file is not protected by a passphrase — treat it like a password and do not share it.</div>
+            <div class="panel-card-title">${ICO.cookie} ${bi("明文 Cookie 备份（JSON）", "Plain cookies backup (JSON)")}</div>
+            <div class="panel-card-desc">${bi("把每个账号的名称和 Cookie 导出到一个明文 JSON 文件，或从该文件恢复账号。与上面的加密备份不同，此文件没有口令保护——请像密码一样对待，不要分享。", "Export every account's name and cookies to a single plain JSON file, or restore accounts from such a file. Unlike the encrypted backup above, this file is not protected by a passphrase — treat it like a password and do not share it.")}</div>
             <div class="field-row">
               <button class="btn primary" id="btn-export-all-cookies">${ICO.download} ${bi("导出全部 Cookie", "Export all cookies")}</button>
               <button class="btn" id="btn-import-plain-backup">${ICO.upload} ${bi("导入备份", "Import backup")}</button>
@@ -2436,7 +2436,7 @@ function renderSyncStage(): string {
           </div>
 
           <div class="panel-card">
-            <div class="panel-card-title">${ICO.sync} WebDAV end-to-end encrypted cloud sync</div>
+            <div class="panel-card-title">${ICO.sync} ${bi("WebDAV 端到端加密云同步", "WebDAV end-to-end encrypted cloud sync")}</div>
             <div class="panel-card-desc">${bi("兼容坚果云、Nextcloud、AList/OpenList、NAS 等标准 WebDAV（公网须 HTTPS，局域网可 HTTP）。", "Compatible with standard WebDAV services such as Nutstore, Nextcloud, AList / OpenList, and NAS (HTTPS required on public networks, HTTP allowed on LAN).")}</div>
             <div class="field">
               <label>${bi("WebDAV 目录地址", "WebDAV directory URL")}</label>
@@ -2500,11 +2500,11 @@ function renderSettingsStage(): string {
             <div class="panel-card-head">
               <div>
                 <div class="panel-card-title">
-                  ${ICO.sparkles} Software updates & auto-upgrade
-                  <span class="badge muted">Current v${esc(snapshot.appVersion)}</span>
+                  ${ICO.sparkles} ${bi("软件更新与自动升级", "Software updates & auto-upgrade")}
+                  <span class="badge muted">${bi("当前", "Current")} v${esc(snapshot.appVersion)}</span>
                   ${
                     upd?.hasUpdate && upd.latestVersion
-                      ? `<span class="badge">New version v${esc(upd.latestVersion)}</span>`
+                      ? `<span class="badge">${bi("新版本", "New version")} v${esc(upd.latestVersion)}</span>`
                       : upd?.status === "up_to_date"
                         ? `<span class="badge ok">${bi("已是最新版", "Up to date")}</span>`
                         : ""
@@ -2513,10 +2513,10 @@ function renderSettingsStage(): string {
                 <div class="panel-card-desc">${esc(upd?.message || bi("检查 GitHub Releases 新版本，一键下载、自动替换并重启。", "Check GitHub Releases for new versions, with one-click download, automatic replacement, and restart."))}</div>
               </div>
               <div class="field-row">
-                <button class="btn sm" id="btn-check-updates" ${isChecking || isUpdating ? "disabled" : ""}>${ICO.refresh} ${isChecking ? "Checking…" : "Check for updates"}</button>
+                <button class="btn sm" id="btn-check-updates" ${isChecking || isUpdating ? "disabled" : ""}>${ICO.refresh} ${isChecking ? bi("检查中…", "Checking…") : bi("检查更新", "Check for updates")}</button>
                 ${
                   upd?.hasUpdate
-                    ? `<button class="btn sm primary" id="btn-open-update-modal-settings" ${isUpdating ? "disabled" : ""}>${ICO.download} ${isUpdating ? `Updating ${pct}%` : "Update automatically now"}</button>`
+                    ? `<button class="btn sm primary" id="btn-open-update-modal-settings" ${isUpdating ? "disabled" : ""}>${ICO.download} ${isUpdating ? `${bi("更新中", "Updating")} ${pct}%` : bi("立即自动更新", "Update automatically now")}</button>`
                     : ""
                 }
               </div>
@@ -2524,7 +2524,7 @@ function renderSettingsStage(): string {
             ${
               isUpdating
                 ? `<div class="update-banner">
-                    <div class="quota-row"><strong data-upd-progress-msg="1">${esc(upd?.message || "Updating…")}</strong><span data-upd-progress-pct="1">${pct}%</span></div>
+                    <div class="quota-row"><strong data-upd-progress-msg="1">${esc(upd?.message || bi("更新中…", "Updating…"))}</strong><span data-upd-progress-pct="1">${pct}%</span></div>
                     <div class="quota-bar"><div class="quota-fill" data-upd-progress-bar="1" style="width:${pct}%"></div></div>
                   </div>`
                 : ""
@@ -2543,11 +2543,11 @@ function renderSettingsStage(): string {
             <div class="toggle-row">
               <div>
                 <strong>${bi("工具权限自动批准——按账号设置，默认关闭", "Auto-approve tool permissions — per account, off by default")}</strong>
-                <small>There is no global switch. Open an account's Configure dialog and choose Off, Filtered or Full for that account only; its card then shows the mode badge, and the account is watched in the background even if you never open its chat. Only exact one-time “Allow”/“Approve” buttons on standard tool-approval cards are clicked, and “Always allow” is never clicked in either mode. Filtered keeps payment/purchase, sending email or messages to people, pure deletes, password/credential/security changes and anything ambiguous manual, while publish/post/upload/schedule cards pass. Full allows every standard one-time Allow card, including payment, deletes and passwords. The setting is local to this device and is not included in cookie backups or sync.</small>
-                <small>${(snapshot.accounts || []).filter((a) => autoApproveModeOf(a) !== "off").length} account(s) currently marked (${(snapshot.accounts || []).filter((a) => autoApproveModeOf(a) === "filtered").length} Filtered, ${(snapshot.accounts || []).filter((a) => autoApproveModeOf(a) === "full").length} Full).</small>
+                <small>${bi("没有全局开关。打开某个账号的「配置」弹窗，只为该账号选择关闭、过滤或全开；账号卡片会显示模式徽标，即使你从不打开它的对话，也会在后台盯着。只会点击标准工具授权卡上确切的一次性「允许/批准」按钮，两种模式都永不点击「始终允许」。过滤模式下，付款/购买、给人发邮件或消息、纯删除、密码/凭据/安全变更以及任何含糊的卡片都留待手动确认，发布/发帖/上传/定时类卡片则自动通过。全开模式会允许每一张标准一次性「允许」卡，包括付款、删除和密码。此设置只保存在本机，不包含在 Cookie 备份或同步里。", "There is no global switch. Open an account's Configure dialog and choose Off, Filtered or Full for that account only; its card then shows the mode badge, and the account is watched in the background even if you never open its chat. Only exact one-time “Allow”/“Approve” buttons on standard tool-approval cards are clicked, and “Always allow” is never clicked in either mode. Filtered keeps payment/purchase, sending email or messages to people, pure deletes, password/credential/security changes and anything ambiguous manual, while publish/post/upload/schedule cards pass. Full allows every standard one-time Allow card, including payment, deletes and passwords. The setting is local to this device and is not included in cookie backups or sync.")}</small>
+                <small>${(snapshot.accounts || []).filter((a) => autoApproveModeOf(a) !== "off").length} ${bi("个账号已标记（", "account(s) currently marked (")}${(snapshot.accounts || []).filter((a) => autoApproveModeOf(a) === "filtered").length} ${bi("个过滤，", "Filtered, ")}${(snapshot.accounts || []).filter((a) => autoApproveModeOf(a) === "full").length} ${bi("个全开）。", "Full).")}</small>
                 ${
                   (snapshot.autoApproveLog || []).length > 0
-                    ? `<small>Recent auto-approvals: ${(snapshot.autoApproveLog || []).slice(-10).reverse().map((e) => `${esc(new Date(e.atMs).toLocaleString())} · ${esc(e.alias)} · “${esc(e.label)}”${e.mode ? ` (${esc(e.mode)})` : ""}`).join(" &nbsp;|&nbsp; ")}</small>`
+                    ? `<small>${bi("最近的自动批准：", "Recent auto-approvals: ")}${(snapshot.autoApproveLog || []).slice(-10).reverse().map((e) => `${esc(new Date(e.atMs).toLocaleString())} · ${esc(e.alias)} · “${esc(e.label)}”${e.mode ? ` (${esc(e.mode)})` : ""}`).join(" &nbsp;|&nbsp; ")}</small>`
                     : `<small>${bi("暂无自动批准记录。", "No auto-approvals logged yet.")}</small>`
                 }
               </div>
@@ -2555,7 +2555,7 @@ function renderSettingsStage(): string {
             <div class="toggle-row">
               <div>
                 <strong>${bi("同网络最多预热账号数", "Max prewarmed accounts on the same network")}</strong>
-                <small>Accounts without a dedicated proxy share the same network exit. By default, at most 2 recently used accounts are prewarmed, balancing instant switching and account safety. Accounts with a dedicated proxy are not subject to this limit.</small>
+                <small>${bi("没有专属代理的账号共用同一个网络出口。默认最多预热 2 个最近使用的账号，兼顾秒切和账号安全。带专属代理的账号不受此限制。", "Accounts without a dedicated proxy share the same network exit. By default, at most 2 recently used accounts are prewarmed, balancing instant switching and account safety. Accounts with a dedicated proxy are not subject to this limit.")}</small>
               </div>
               <select id="set-same-proxy-limit" class="select" style="min-width:205px">
                 ${[
@@ -2575,14 +2575,14 @@ function renderSettingsStage(): string {
             <div class="toggle-row">
               <div>
                 <strong>${bi("后台账号静默休眠（降低同 IP 风控）", "Silently hibernate background accounts (reduces same-IP risk controls)")}</strong>
-                <small>After switching away, automatically pauses hidden accounts' background connections and heartbeat requests, and unloads idle hidden WebViews after 4 minutes to save memory and battery; resumes seamlessly when you switch back. Accounts with auto-approve on stay loaded so their watcher keeps running.</small>
+                <small>${bi("切走后自动暂停隐藏账号的后台连接和心跳请求，空闲的隐藏 WebView 4 分钟后卸载以省内存和电量；切回来时无缝恢复。开了自动批准的账号保持加载，让盯守持续运行。", "After switching away, automatically pauses hidden accounts' background connections and heartbeat requests, and unloads idle hidden WebViews after 4 minutes to save memory and battery; resumes seamlessly when you switch back. Accounts with auto-approve on stay loaded so their watcher keeps running.")}</small>
               </div>
               <input type="checkbox" class="switch" id="set-pause-bg-conns" ${st.pauseBackgroundConnections !== false ? "checked" : ""} />
             </div>
             <div class="toggle-row">
               <div>
                 <strong>${bi("立即释放后台内存", "Free background memory now")}</strong>
-                <small>Immediately unloads hidden background WebView processes to reclaim RAM (login sessions and cookies stay saved on disk). Accounts with auto-approve on are kept running so their watcher never stops.</small>
+                <small>${bi("立即卸载隐藏的后台 WebView 进程以回收内存（登录状态和 Cookie 仍保存在磁盘上）。开了自动批准的账号保持运行，盯守不会中断。", "Immediately unloads hidden background WebView processes to reclaim RAM (login sessions and cookies stay saved on disk). Accounts with auto-approve on are kept running so their watcher never stops.")}</small>
               </div>
               <button class="btn sm" id="btn-free-bg-memory">${ICO.zap} ${bi("释放内存", "Free RAM")}</button>
             </div>
@@ -2800,11 +2800,11 @@ function renderModal(): string {
                 <label>${bi("Cloudflare Worker 中继地址（AES-256-GCM 端到端加密，服务器看不到明文）", "Cloudflare Worker relay address (AES-256-GCM end-to-end encryption — the server cannot see plaintext)")}</label>
                 <div style="display:flex;gap:8px;flex-wrap:wrap">
                   <input id="m-relay-url" class="input mono" value="${esc(rm.relayUrlInput)}" placeholder="e.g. wss://muse-switcher-relay.your-name.workers.dev" style="flex:1;min-width:220px" />
-                  <button class="btn sm" id="btn-test-relay-url" ${rm.testing ? "disabled" : ""}>${rm.testing ? "Checking…" : "Test relay"}</button>
+                  <button class="btn sm" id="btn-test-relay-url" ${rm.testing ? "disabled" : ""}>${rm.testing ? bi("检查中…", "Checking…") : bi("测试中继", "Test relay")}</button>
                   <button class="btn sm primary" id="btn-save-relay-url" ${rm.testing ? "disabled" : ""}>${bi("保存并连接", "Save & connect")}</button>
                 </div>
                 <div class="hint-text">
-                  Free self-hosted (100,000 free requests per day — paste https:// or wss:// directly):
+                  ${bi("免费自建（每天 10 万次免费请求——直接粘贴 https:// 或 wss://）：", "Free self-hosted (100,000 free requests per day — paste https:// or wss:// directly):")}
                   <a href="#" data-open-url="https://github.com/fallahibagaskara/muse-switcher/tree/main/relay-worker">${bi("看 1 分钟部署指南", "See the 1-minute deploy guide")}</a>
                 </div>
               </div>
@@ -2840,7 +2840,7 @@ function renderModal(): string {
                 ${
                   rm.troubleshootOpen
                     ? `<div class="relay-trouble-body">
-                        <textarea id="m-relay-troubleshoot" class="input textarea mono" rows="3" placeholder="Paste the full terminal error (e.g. ✘ [ERROR] ...) or the URL printed after deploy here…">${esc(rm.troubleshootInput || "")}</textarea>
+                        <textarea id="m-relay-troubleshoot" class="input textarea mono" rows="3" placeholder="${bi("把完整终端报错（如 ✘ [ERROR] ...）或部署后打印的网址粘贴到这里…", "Paste the full terminal error (e.g. ✘ [ERROR] ...) or the URL printed after deploy here…")}">${esc(rm.troubleshootInput || "")}</textarea>
                         <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
                           <span class="hint-text">${bi("自动识别常见部署错误，或提取网址测试连通性", "Automatically identifies common deploy errors, or extracts the URL and tests connectivity")}</span>
                           <button class="btn sm primary" id="btn-run-troubleshoot" ${rm.testing ? "disabled" : ""}>${bi("立即诊断", "Diagnose now")}</button>
@@ -2855,8 +2855,8 @@ function renderModal(): string {
                                       ? "⚠️"
                                       : "❌"
                                 } ${esc(rm.troubleshootOutcome.title)}</div>
-                                <div class="relay-diag-hint" style="margin-top:4px"><strong>Cause:</strong>${esc(rm.troubleshootOutcome.reason)}</div>
-                                <div class="relay-diag-hint" style="margin-top:4px"><strong>Fix:</strong>${esc(rm.troubleshootOutcome.solution)}</div>
+                                <div class="relay-diag-hint" style="margin-top:4px"><strong>${bi("原因：", "Cause:")}</strong>${esc(rm.troubleshootOutcome.reason)}</div>
+                                <div class="relay-diag-hint" style="margin-top:4px"><strong>${bi("解决办法：", "Fix:")}</strong>${esc(rm.troubleshootOutcome.solution)}</div>
                                 ${
                                   rm.troubleshootOutcome.fixCommand
                                     ? `<div class="relay-cmd-row">
@@ -2879,7 +2879,7 @@ function renderModal(): string {
                   <div class="relay-qr-box">${makeQrSvg(remotePairUrl)}</div>
                   <div class="relay-qr-info">
                     <div style="font-weight:650;font-size:13.5px">${bi("4G / 5G 公网端到端加密配对码", "4G / 5G public end-to-end encrypted pairing code")}</div>
-                    <div class="hint-text">Encryption keys are stored only in the QR code and on local devices; the relay server only forwards ciphertext.</div>
+                    <div class="hint-text">${bi("加密密钥只保存在二维码和本地设备里；中继服务器只转发密文。", "Encryption keys are stored only in the QR code and on local devices; the relay server only forwards ciphertext.")}</div>
                     <div class="relay-url-box">${esc(remotePairUrl)}</div>
                     <div style="display:flex;gap:8px;flex-wrap:wrap">
                       <button class="btn sm primary" id="btn-copy-remote-pair">${bi("复制公网配对链接", "Copy public pairing link")}</button>
@@ -2891,7 +2891,7 @@ function renderModal(): string {
               }
             `
             }
-            <div class="hint-text" style="margin-top:10px;font-size:11.5px;opacity:.85">Safety note: pairing credentials live in the QR link and phone local storage. After screen-sharing or changing phones, use “Reset pairing key” below to invalidate old tokens immediately.</div>
+            <div class="hint-text" style="margin-top:10px;font-size:11.5px;opacity:.85">${bi("安全提示：配对凭据保存在二维码链接和手机本地存储里。分享过屏幕或换手机后，请用下方「重置配对密钥」立即使旧令牌失效。", "Safety note: pairing credentials live in the QR link and phone local storage. After screen-sharing or changing phones, use “Reset pairing key” below to invalidate old tokens immediately.")}</div>
           </div>
           <div class="modal-foot" style="justify-content:space-between">
             <button class="btn sm" id="btn-reset-relay-secrets" title="${bi("立即使旧二维码和已配对手机失效", "Immediately invalidate the old QR code and paired phones")}">${bi("重置配对密钥", "Reset pairing key")}</button>
@@ -2984,7 +2984,7 @@ function renderModal(): string {
           </div>
           <div class="modal-body">
             <div class="field-row" style="flex-wrap:wrap">
-              <span class="badge muted">Current v${esc(snapshot.appVersion)}</span>
+              <span class="badge muted">${bi("当前", "Current")} v${esc(snapshot.appVersion)}</span>
               ${
                 upd?.latestVersion
                   ? `${ICO.arrowRight}<span class="badge ${upd.hasUpdate ? "" : "ok"}">Latest v${esc(upd.latestVersion)}</span>`
@@ -3132,7 +3132,7 @@ function renderModal(): string {
               <label>${bi("仅此账号自动批准工具权限", "Auto-approve tool permissions for this account only")}</label>
               <div>
                 <strong>${bi("自动点工具授权卡的一次性「允许」", "Automatically click one-time “Allow” on tool-approval cards")}</strong>
-                <small>Off by default. The account is watched in the background even if you never open its chat. “Always allow” (permanent permission) is never clicked in either mode. Local to this device; not in backups or sync. Importing cookies or clearing the session turns it back off.</small>
+                <small>${bi("默认关闭。即使你从不打开它的对话，也会在后台盯着。两种模式都永不点击「始终允许」（永久权限）。只保存在本机，不进备份或同步。导入 Cookie 或清除会话后会自动关回。", "Off by default. The account is watched in the background even if you never open its chat. “Always allow” (permanent permission) is never clicked in either mode. Local to this device; not in backups or sync. Importing cookies or clearing the session turns it back off.")}</small>
               </div>
               <label class="toggle-row" style="cursor:pointer">
                 <div>
@@ -3144,21 +3144,21 @@ function renderModal(): string {
               <label class="toggle-row" style="cursor:pointer">
                 <div>
                   <strong>${bi("过滤模式", "Filtered")}</strong>
-                  <small>Ordinary tool approvals are clicked automatically, including publish/post/upload/schedule-content cards. Payment/purchase, sending email or messages to people, pure deletes, password/credential/security changes and anything ambiguous stay manual. Detection is text-based and cannot be perfect.</small>
+                  <small>${bi("普通工具授权自动点击，包括发布/发帖/上传/定时内容类卡片。付款/购买、给人发邮件或消息、纯删除、密码/凭据/安全变更以及任何含糊的卡片仍需手动。检测基于文本，无法做到完美。", "Ordinary tool approvals are clicked automatically, including publish/post/upload/schedule-content cards. Payment/purchase, sending email or messages to people, pure deletes, password/credential/security changes and anything ambiguous stay manual. Detection is text-based and cannot be perfect.")}</small>
                 </div>
                 <input type="radio" name="m-acc-auto-approve-mode" value="filtered" ${modal.autoApproveMode === "filtered" ? "checked" : ""} />
               </label>
               <label class="toggle-row" style="cursor:pointer">
                 <div>
                   <strong>${bi("全开——全部允许", "Full — allow everything")}</strong>
-                  <small>Warning: EVERY standard one-time “Allow”/“Approve” card is clicked automatically, whatever the task — including payments, deleting data and password/credential use. Nothing waits for you except “Always allow”, which is still never clicked. Only choose this for an account where you fully accept that.</small>
+                  <small>${bi("警告：每一张标准一次性「允许/批准」卡都会自动点击，不论什么任务——包括付款、删数据和使用密码/凭据。除了永不点击的「始终允许」，什么都不会等你确认。只对你完全接受这一点的账号开启。", "Warning: EVERY standard one-time “Allow”/“Approve” card is clicked automatically, whatever the task — including payments, deleting data and password/credential use. Nothing waits for you except “Always allow”, which is still never clicked. Only choose this for an account where you fully accept that.")}</small>
                 </div>
                 <input type="radio" name="m-acc-auto-approve-mode" value="full" ${modal.autoApproveMode === "full" ? "checked" : ""} />
               </label>
             </div>
             <div class="field">
               <label>${bi("导入 Cookie（选填，支持 JSON 数组 / Netscape cookies.txt / HTTP Cookie 头）", "Import cookies (optional, supports JSON array / Netscape cookies.txt / HTTP Cookie header)")}</label>
-              <textarea id="m-acc-cookie" class="textarea mono" rows="4" placeholder="Paste muse.ai (and optionally meta.com) cookies — other domains are filtered out automatically…">${esc(modal.cookieText)}</textarea>
+              <textarea id="m-acc-cookie" class="textarea mono" rows="4" placeholder="${bi("粘贴 muse.ai（可选含 meta.com）的 Cookie——其他域名会自动过滤…", "Paste muse.ai (and optionally meta.com) cookies — other domains are filtered out automatically…")}">${esc(modal.cookieText)}</textarea>
               <div class="hint-text">${bi("提示：同时有 .muse.ai 和 .meta.com 的 Cookie 时，可自动识别真实邮箱。", "Tip: if both .muse.ai and .meta.com cookies are present, the real email can be identified automatically.")}</div>
             </div>
           </div>
@@ -3515,7 +3515,7 @@ function renderModal(): string {
         ? `
           <div class="field">
             <label>${bi("共享背景上下文（自动同步给全部群成员）", "Shared background context (synced automatically to all group members)")}</label>
-            <textarea id="m-gk-ctx" class="textarea" rows="8" placeholder="Enter project background, goals, constraints, or conclusions from past discussions…">${esc(gkModal.sharedContext)}</textarea>
+            <textarea id="m-gk-ctx" class="textarea" rows="8" placeholder="${bi("输入项目背景、目标、约束，或以往讨论的结论…", "Enter project background, goals, constraints, or conclusions from past discussions…")}">${esc(gkModal.sharedContext)}</textarea>
           </div>
         `
         : gkModal.tab === "skills"
@@ -3630,8 +3630,8 @@ function renderModal(): string {
               <input id="m-sk-desc" class="input" value="${esc(modal.description)}" placeholder="${bi("一句话说明此技能插件的作用", "Describe what this skill does in one sentence")}" />
             </div>
             <div class="field">
-              <label>Skill instruction body (supports the {{input}} placeholder)</label>
-              <textarea id="m-sk-content" class="textarea" rows="6" placeholder="Enter detailed prompts or workflow instructions…">${esc(modal.content)}</textarea>
+              <label>${bi("技能指令正文（支持 {{input}} 占位符）", "Skill instruction body (supports the {{input}} placeholder)")}</label>
+              <textarea id="m-sk-content" class="textarea" rows="6" placeholder="${bi("输入详细提示词或工作流指令…", "Enter detailed prompts or workflow instructions…")}">${esc(modal.content)}</textarea>
             </div>
           </div>
           <div class="modal-foot">
@@ -3686,7 +3686,7 @@ function renderModal(): string {
                 <input id="m-pc-cooldown" class="input" type="number" value="${pcModal.cooldownMs}" />
               </div>
               <div class="field">
-                <label>Extra high-risk keywords to block (comma-separated; never auto-click on a match)</label>
+                <label>${bi("额外拦截的高风险关键词（逗号分隔；命中永不自动点击）", "Extra high-risk keywords to block (comma-separated; never auto-click on a match)")}</label>
                 <input id="m-pc-danger" class="input" value="${esc(pcModal.extraDanger)}" placeholder="${bi("例：删表, 生产环境, 格式化", "e.g. drop table, production environment, format")}" />
               </div>
             `
@@ -5890,10 +5890,10 @@ function bindEvents(): void {
       const autoApproveMode = ((document.querySelector('input[name="m-acc-auto-approve-mode"]:checked') as HTMLInputElement | null)?.value || "off") as AutoApproveMode;
       const autoApprove = autoApproveMode !== "off";
       if (autoApproveMode === "full" && m.autoApproveMode !== "full") {
-        const ok = confirm("Turn on FULL auto-approve for this account?\n\nEVERY standard one-time “Allow”/“Approve” card will be clicked automatically, whatever the task — including payments, deleting data and password/credential use. Only “Always allow” is still never clicked.\n\nContinue only if you fully accept that for this account.");
+        const ok = confirm(bi("为此账号开启全开自动批准？\n\n每一张标准一次性「允许/批准」卡都会自动点击，不论什么任务——包括付款、删数据和使用密码/凭据。只有「始终允许」仍永不点击。\n\n只有你完全接受这一点才继续。", "Turn on FULL auto-approve for this account?\n\nEVERY standard one-time “Allow”/“Approve” card will be clicked automatically, whatever the task — including payments, deleting data and password/credential use. Only “Always allow” is still never clicked.\n\nContinue only if you fully accept that for this account."));
         if (!ok) return;
       } else if (autoApproveMode === "filtered" && m.autoApproveMode === "off") {
-        const ok = confirm("Turn on Filtered auto-approve for this account?\n\nOne-time tool “Allow” buttons will be clicked automatically without waiting for you, including publish/post/upload cards. Payment, sending messages/email to people, pure deletes, passwords/security and anything ambiguous still stay manual, but detection is text-based and cannot be perfect. Only continue if that trade-off is acceptable for this account.");
+        const ok = confirm(bi("为此账号开启过滤模式自动批准？\n\n一次性工具「允许」按钮将自动点击、不等你确认，包括发布/发帖/上传类卡片。付款、给人发消息/邮件、纯删除、密码/安全以及任何含糊的卡片仍需手动，但检测基于文本、无法完美。只有你接受这个取舍才继续。", "Turn on Filtered auto-approve for this account?\n\nOne-time tool “Allow” buttons will be clicked automatically without waiting for you, including publish/post/upload cards. Payment, sending messages/email to people, pure deletes, passwords/security and anything ambiguous still stay manual, but detection is text-based and cannot be perfect. Only continue if that trade-off is acceptable for this account."));
         if (!ok) return;
       }
       void runAction(async () => {
