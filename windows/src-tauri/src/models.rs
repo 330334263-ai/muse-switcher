@@ -919,7 +919,6 @@ pub struct BackupPayload {
   #[serde(default)]
   pub external_agents: Vec<ExternalAgentRecord>,
   #[serde(default)]
-  #[serde(default)]
   pub quick_prompts: Vec<QuickPromptRecord>,
   #[serde(default)]
   pub skills: Vec<SkillRecord>,

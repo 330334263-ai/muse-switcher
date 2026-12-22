@@ -791,12 +791,13 @@ impl AppManager {
     app: &AppHandle,
     acc: &MuseAccountRecord,
   ) -> Option<String> {
-    let (profile_dir, sidebar_collapsed, mini_mode) = {
+    let (profile_dir, sidebar_collapsed, mini_mode, measured_layout) = {
       let st = self.inner.lock().await;
       (
         st.user_data_dir.join("profiles").join(&acc.id),
         st.sidebar_collapsed,
         st.mini_mode,
+        st.measured_layout,
       )
     };
     let label = format!("proxy-probe-{}", acc.id);
@@ -806,7 +807,7 @@ impl AppManager {
     }
     let main_win = app.get_window("main")?;
     let (left_w, top_inset, _, _) =
-      Self::stage_bounds_for_window(app, sidebar_collapsed, mini_mode);
+      Self::stage_bounds_for_window(app, sidebar_collapsed, mini_mode, measured_layout);
     let mut builder = tauri::webview::WebviewBuilder::new(
       label.clone(),
       tauri::WebviewUrl::External(Url::parse("https://api.ipify.org?format=json").unwrap()),

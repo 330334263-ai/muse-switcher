@@ -445,7 +445,6 @@ where
       ));
     }
   }
-  let resp = req.send().await.map_err(|e| format!("API request failed: {e}"))?;
   if !resp.status().is_success() {
     let code = resp.status().as_u16();
     let txt = resp.text().await.unwrap_or_default();
