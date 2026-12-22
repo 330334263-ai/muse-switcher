@@ -55,7 +55,7 @@ import {
   type ShareCardRenderResult,
 } from "./group-share-card";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
-import { applyDomI18nPass, pickLocalizedReleaseNotes, translateEnToId, translateZhToEn } from "./i18n-dom";
+import { applyDomI18nPass, pickLocalizedReleaseNotes, translateEnToId, translateEnToZh, translateZhToEn } from "./i18n-dom";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -794,36 +794,36 @@ function proxyBadgeHtml(acc: MuseAccountRecord): string {
   const state = st && st.label === label
     ? st.state
     : snapshot?.warmAccountIds.includes(acc.id) ? "on" : "saved";
-  const exit = st?.exitIp ? ` · exit ${st.exitIp}` : "";
+  const exit = st?.exitIp ? ` · ${bi("出口","exit")} ${st.exitIp}` : "";
   const byState: Record<string, { cls: string; text: string; title: string }> = {
     saved: {
       cls: "muted",
-      text: `Proxy saved · ${label}`,
+      text: `${bi("代理已保存","Proxy saved")} · ${label}`,
       title: bi("已为此账号设置；账号打开即生效。保存代理立即生效，无需重启应用。", "Set for this account; it applies as soon as the account opens. Saving a proxy applies immediately — no app restart."),
     },
     applying: {
       cls: "warn",
-      text: `Proxy applying… · ${label}`,
+      text: `${bi("代理生效中…","Proxy applying…")} · ${label}`,
       title: st?.message || bi("正在通过新代理重新加载账号并检查出口 IP…", "Reloading the account through the new proxy and checking its exit IP…"),
     },
     on: {
       cls: "ok",
-      text: `Proxy on · ${label}`,
+      text: `${bi("代理已开启","Proxy on")} · ${label}`,
       title: bi("此账号页面已通过该代理打开。用「查 IP」验证账号内出口 IP。", "This account's view is open through this proxy. Use Check IP to prove the exit IP inside the account."),
     },
     active: {
       cls: "ok",
-      text: `Proxy active · ${label}${exit}`,
+      text: `${bi("代理已验证","Proxy active")} · ${label}${exit}`,
       title: bi("已验证：账号内出口 IP 与代理出口 IP 一致。", "Verified: the exit IP inside this account matches the proxy's exit IP."),
     },
     mismatch: {
       cls: "danger",
-      text: `Proxy NOT in effect · ${label}${exit}`,
+      text: `${bi("代理未生效","Proxy NOT in effect")} · ${label}${exit}`,
       title: st?.message || bi("账号内出口 IP 不是代理的出口 IP。", "The exit IP inside this account is not the proxy's exit IP."),
     },
     error: {
       cls: "danger",
-      text: `Proxy error · ${label}`,
+      text: `${bi("代理出错","Proxy error")} · ${label}`,
       title: st?.message || bi("代理连不上；账号不会回落到你的真实 IP。", "The proxy is unreachable; the account is not falling back to your real IP."),
     },
   };
@@ -849,7 +849,7 @@ function esc(s: unknown): string {
 function showToast(text: string, isError = false): void {
   const toastLang = resolveLang(languagePref);
   const displayText =
-    toastLang === "id-ID" ? translateEnToId(text) : toastLang === "en-US" ? translateZhToEn(text) : text;
+    toastLang === "id-ID" ? translateEnToId(text) : toastLang === "en-US" ? translateZhToEn(text) : translateEnToZh(text);
   localToast = { text: displayText, isError };
   if (toastTimer) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
@@ -945,14 +945,14 @@ function summarizeDownloads(items: DownloadItemRecord[] | undefined) {
     ? `${formatDownloadSize(received)} / ${formatDownloadSize(total)}`
     : received > 0
       ? `${formatDownloadSize(received)}`
-      : "Preparing…";
+      : bi("准备中…", "Preparing…");
   return { list, active, done, received, total, hasKnownTotal, pct, metaText };
 }
 
 function renderSidebarDownloadPill(): string {
   const summary = summarizeDownloads(snapshot?.downloads);
   if (summary.active.length > 0) {
-    const label = `${summary.active.length} files`;
+    const label = `${summary.active.length} ${bi("个文件", "files")}`;
     return `
       <button class="dl-pill" id="btn-open-downloads-modal" title="${bi("查看下载进度和文件", "View download progress and files")}">
         <span class="dl-pill-count">${esc(label)}</span>
@@ -1056,7 +1056,7 @@ function renderTopBar(): string {
       <div class="topbar-left">
         ${
           hasSidebar
-            ? `<button class="top-icon-btn ${sidebarCollapsed ? "" : "active"} ${sidebarCollapsed && pendingAuthCount > 0 ? "has-alert-dot" : ""}" id="btn-toggle-sidebar" data-no-drag="1" title="${pendingAuthCount > 0 ? `${pendingAuthCount} accounts awaiting confirmation — expand the sidebar to review` : "Expand / collapse sidebar (" + modKeyLabel() + String.fromCharCode(92) + ")"}">${ICO.sidebar}</button>`
+            ? `<button class="top-icon-btn ${sidebarCollapsed ? "" : "active"} ${sidebarCollapsed && pendingAuthCount > 0 ? "has-alert-dot" : ""}" id="btn-toggle-sidebar" data-no-drag="1" title="${pendingAuthCount > 0 ? bi(`${pendingAuthCount} 个账号等待确认——展开侧边栏查看`, `${pendingAuthCount} accounts awaiting confirmation — expand the sidebar to review`) : bi("展开 / 收起侧边栏 (", "Expand / collapse sidebar (") + modKeyLabel() + String.fromCharCode(92) + ")"}">${ICO.sidebar}</button>`
             : ""
         }
         <div class="brand-pill">
@@ -1210,7 +1210,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       if (pPct !== null && pPct >= 100 && ePct !== null) {
         compactBarPct = ePct;
         compactBarCls = ePct >= 95 ? "danger" : ePct >= 80 ? "warn" : "";
-        compactQuotaLabel = `Basic full · Extra ${ePct}%`;
+        compactQuotaLabel = `${bi("基础额度已满 · 额外", "Basic full · Extra")} ${ePct}%`;
       } else if (pPct !== null) {
         compactBarPct = pPct;
         compactBarCls = pPct >= 95 ? "danger" : pPct >= 80 ? "warn" : "";
@@ -1219,27 +1219,27 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         compactQuotaLabel = d.planValue || d.planLabel;
       }
     } else if (isSyncing) {
-      compactQuotaLabel = "Syncing quota…";
+      compactQuotaLabel = bi("正在同步额度…", "Syncing quota…");
     } else if (acc.quotaText && acc.quotaText !== "正在同步额度…") {
       compactQuotaLabel = acc.quotaText;
     } else {
-      compactQuotaLabel = acc.email || "Click to switch";
+      compactQuotaLabel = acc.email || bi("点击切换", "Click to switch");
     }
 
     const compactExpiry =
       acc.authState !== "logged_out"
         ? expiry.text.replace(/^剩余\s*/, "").replace(/ remaining$/, "")
-        : "Not signed in";
+        : bi("未登录", "Not signed in");
 
     const needsAuth = botState === "needs_auth";
-    const compactTitle = `${acc.email || acc.alias}${needsAuth ? " · Awaiting confirmation / approval — click to go" : isWarm ? " · Prewarmed in background — click for instant switch" : ""}`;
+    const compactTitle = `${acc.email || acc.alias}${needsAuth ? bi(" · 等待确认/授权——点击处理", " · Awaiting confirmation / approval — click to go") : isWarm ? bi(" · 后台已预热——点击秒切换", " · Prewarmed in background — click for instant switch") : ""}`;
     const warmPill =
       needsAuth
         ? `<span class="compact-warm-pill warn pulse-badge">${bi("等待确认", "Awaiting confirmation")}</span>`
         : botState === "working"
           ? `<span class="compact-warm-pill working">${bi("工作中", "Working")}</span>`
           : isWarm
-            ? `<span class="compact-warm-pill" title="Prewarmed in background — click for instant switch">${bi("秒切换", "Instant switch")}</span>`
+            ? `<span class="compact-warm-pill" title="${bi("后台已预热——点击秒切换", "Prewarmed in background — click for instant switch")}">${bi("秒切换", "Instant switch")}</span>`
             : "";
     const pinBadge = acc.pinned ? `<span class="acc-pin-badge" title="${bi("已置顶", "Pinned")}">${ICO.pin}</span>` : "";
     const aaMode = autoApproveModeOf(acc);
@@ -1303,7 +1303,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
           <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
             ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
           </div>
-          <span class="acc-status-ring ${statusCls}" title="${esc(pageErr?.message || (botState === "working" ? "Muse Bot is working" : botState === "needs_auth" ? "Awaiting authorization" : acc.authState))}"></span>
+          <span class="acc-status-ring ${statusCls}" title="${esc(pageErr?.message || (botState === "working" ? bi("Muse 正在工作中", "Muse Bot is working") : botState === "needs_auth" ? bi("等待授权", "Awaiting authorization") : acc.authState))}"></span>
         </div>
         <div class="acc-main">
           <div class="acc-name-row">
@@ -1323,7 +1323,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         ${proxyBadgeHtml(acc)}
         ${autoApproveModeOf(acc) !== "off" ? `<span class="badge warn" title="${bi("自动批准", "Auto-approve")} ${autoApproveModeOf(acc) === "full" ? bi("全开：每张标准一次性「允许」卡都会自动点击", "FULL: every standard one-time Allow card is clicked automatically") : bi("过滤：普通工具「允许」按钮自动点击；付款、纯删除、密码和给人发消息仍需手动", "Filtered: ordinary tool Allow buttons are clicked automatically; payment, pure deletes, passwords and sending to people stay manual")}">${bi("自动批准：", "Auto-approve: ")}${autoApproveModeOf(acc) === "full" ? bi("全开", "FULL") : bi("过滤", "Filtered")}</span>` : ""}
         ${botState === "working" ? `<span class="badge">${bi("工作中", "Working")}</span>` : botState === "needs_auth" ? `<span class="badge warn">${bi("等待授权", "Awaiting authorization")}</span>` : isWarm ? `<span class="badge ok">${bi("在线", "Online")}</span>` : ""}
-        ${isSyncing ? `<span class="badge muted">Syncing…</span>` : ""}
+        ${isSyncing ? `<span class="badge muted">${bi("同步中…", "Syncing…")}</span>` : ""}
         ${(acc.tags || []).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}
       </div>
 
@@ -1331,7 +1331,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         <button class="btn xs ghost" data-edit-account="${esc(acc.id)}" title="${bi("账号设置 / 标签 / 代理 / Cookie", "Account settings / Tags / Proxy / Cookie")}">${ICO.sliders} ${bi("配置", "Configure")}</button>
         ${acc.proxyUrl ? `<button class="btn xs ghost" data-check-proxy="${esc(acc.id)}" title="${bi("测量此账号容器内的出口 IP，并与代理出口 IP 对比", "Measure the exit IP inside this account's container and compare it with the proxy's exit IP")}">${bi("查 IP", "Check IP")}</button>` : ""}
         <div class="spacer"></div>
-        <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "Unpin account" : "Pin account"}">${ICO.pin}</button>
+        <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? bi("取消置顶账号", "Unpin account") : bi("置顶账号", "Pin account")}">${ICO.pin}</button>
         <button class="icon-op" data-copy-cookie="${esc(acc.id)}" title="${bi("复制 Cookie（Netscape）", "Copy Cookie (Netscape)")}">${ICO.cookie}</button>
         <button class="icon-op" data-meta-center="${esc(acc.id)}" title="${bi("打开 Meta 账户中心识别邮箱", "Open Meta Account Center to identify email")}">${ICO.mail}</button>
         <button class="icon-op" data-clear-account="${esc(acc.id)}" title="${bi("清理容器并重新登录", "Clear container and sign in again")}">${ICO.logout}</button>
@@ -1424,7 +1424,7 @@ function renderSidebar(): string {
       snapshot.accounts.length === 0
         ? `<div class="hint-text" style="padding:18px 8px;text-align:center">${bi("暂无 Muse 账号。", "No Muse accounts yet.")}<br/>${bi("点右上角「添加账号」开始使用。", "Click “Add account” at the top right to get started.")}</div>`
         : filtered.length === 0
-          ? `<div class="hint-text" style="padding:16px 8px;text-align:center">No matching accounts found.</div>`
+          ? `<div class="hint-text" style="padding:16px 8px;text-align:center">${bi("没有匹配的账号。", "No matching accounts found.")}</div>`
           : filtered.map(({ acc, idx }) => renderAccountCard(acc, idx)).join("");
 
     const bgPendingAuth = snapshot.accounts.filter(
@@ -1438,8 +1438,8 @@ function renderSidebar(): string {
             <span class="auth-alert-dot"></span>
             <span class="auth-alert-text">${
               bgPendingAuth.length === 1
-                ? `“${esc(bgPendingAuth[0].alias)}” awaiting confirmation / approval`
-                : `${bgPendingAuth.length} accounts awaiting confirmation: ${bgPendingAuth.slice(0, 2).map((a) => esc(a.alias)).join(", ")}`
+                ? bi(`“${esc(bgPendingAuth[0].alias)}” 等待确认/授权`, `“${esc(bgPendingAuth[0].alias)}” awaiting confirmation / approval`)
+                : bi(`${bgPendingAuth.length} 个账号等待确认：${bgPendingAuth.slice(0, 2).map((a) => esc(a.alias)).join(", ")}`, `${bgPendingAuth.length} accounts awaiting confirmation: ${bgPendingAuth.slice(0, 2).map((a) => esc(a.alias)).join(", ")}`)
             }</span>
             <span class="auth-alert-go">${bi("打开 →", "Go →")}</span>
           </button>`
@@ -1493,9 +1493,9 @@ function renderSidebar(): string {
                   </div>
                   <div class="acc-badge-row">
                     <span class="badge">${modeLabel}</span>
-                    <span class="badge muted">${g.members.length} members</span>
+                    <span class="badge muted">${g.members.length} ${bi("位成员", "members")}</span>
                   </div>
-                  <div class="acc-sub">${g.messages.length} messages · ${g.sharedSkills.filter((s) => s.enabled).length} skills enabled</div>
+                  <div class="acc-sub">${g.messages.length} ${bi("条消息", "messages")} · ${g.sharedSkills.filter((s) => s.enabled).length} ${bi("个技能已启用", "skills enabled")}</div>
                   <div class="acc-ops" data-stop-prop="1">
                     <button class="btn xs ghost" data-edit-group="${esc(g.id)}">${ICO.edit} ${bi("成员", "Members")}</button>
                     <div class="spacer"></div>
@@ -1516,7 +1516,7 @@ function renderSidebar(): string {
         <div class="sidebar-body">${groupCards}</div>
         ${renderSidebarDownloadPill()}
         <div class="sidebar-foot">
-          <span>${snapshot.groupChats.length} group chats · ${snapshot.externalAgents.length} external members</span>
+          <span>${snapshot.groupChats.length} ${bi("个群聊", "group chats")} · ${snapshot.externalAgents.length} ${bi("位外部成员", "external members")}</span>
         </div>
       </aside>
     `;
@@ -1580,7 +1580,7 @@ function renderDashboardStage(): string {
               <h2>${bi("你的账号，", "Your accounts,")}<br/>${bi("一目了然", "at a glance")}</h2>
               <p>${bi("添加第一个 Muse 账号，这里就能看到额度、登录状态和上次同步，一键打开。", "Add your first Muse account to see its quota, session status, and last sync here — then open it in one click.")}</p>
               <div class="atelier-actions">
-                <button class="btn primary" id="btn-empty-add">${ICO.plus} Sign in or import a Muse account</button>
+                <button class="btn primary" id="btn-empty-add">${ICO.plus} ${bi("登录或导入 Muse 账号", "Sign in or import a Muse account")}</button>
               </div>
             </div>
           </div>
@@ -1595,10 +1595,10 @@ function renderDashboardStage(): string {
       const expiry = formatRemainingExpiry(acc.cookieExpiresAtMs, acc.cookieSessionOnly);
       const sessionLabel =
         acc.authState === "logged_out"
-          ? "Not signed in"
+          ? bi("未登录", "Not signed in")
           : acc.authState === "authenticated"
-            ? `Signed in · ${expiry.text}`
-            : `Session: ${expiry.text}`;
+            ? `${bi("已登录", "Signed in")} · ${expiry.text}`
+            : `${bi("会话", "Session")}: ${expiry.text}`;
       const sessionBadgeCls = acc.authState === "logged_out" ? "danger" : q.depleted ? "danger" : q.effectiveUsedPercent >= 80 ? "warn" : "ok";
 
       let quotaHtml = "";
@@ -1658,15 +1658,15 @@ function renderAccountsStage(): string {
           <div class="atelier-card">
             <div class="atelier-left">
               <div class="atelier-emblem">${BRAND_LOGO_SVG}</div>
-              <div class="atelier-kicker">MUSE SWITCHER · MACOS NATIVE</div>
+              <div class="atelier-kicker">${bi("MUSE SWITCHER · MACOS 原生版", "MUSE SWITCHER · MACOS NATIVE")}</div>
               <h2>${bi("多账号并行", "Drive multiple Muse accounts")}<br/>${bi("一个桌面全搞定", "in parallel, from one desktop")}</h2>
               <p>${bi("不用再在浏览器反复扫码，账号 Cookie 互不串扰。每个 Meta Muse 账号独立容器、独立代理、额度自动检测，还有多账号群聊和 SKILL.md 扩展。","No more repeated QR scans in the browser or cookies leaking between accounts. Each Meta Muse account gets its own WebKit container, proxy, and quota detection — plus multi-account group chats and SKILL.md extensions.")}</p>
               <div class="atelier-actions">
-                <button class="btn primary" id="btn-empty-add">${ICO.plus} Sign in or import a Muse account</button>
-                <button class="btn" id="btn-empty-legacy">${ICO.upload} Migrate a legacy extension backup</button>
+                <button class="btn primary" id="btn-empty-add">${ICO.plus} ${bi("登录或导入 Muse 账号", "Sign in or import a Muse account")}</button>
+                <button class="btn" id="btn-empty-legacy">${ICO.upload} ${bi("迁移旧版扩展备份", "Migrate a legacy extension backup")}</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>Current version v${esc(snapshot?.appVersion || "1.8.6")}</span>
+                <span>${bi("当前版本", "Current version")} v${esc(snapshot?.appVersion || "1.8.6")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">${bi("检查更新", "Check for updates")}</button>
                 <span>·</span>
@@ -1699,10 +1699,10 @@ function renderAccountsStage(): string {
                 </div>
               </div>
               <div class="atelier-shortcuts">
-                <span>Shortcuts:</span>
-                <span class="kbd" style="margin-left:0">${modKeyLabel()}1–9 switch accounts</span>
-                <span class="kbd" style="margin-left:0">${modKeyLabel()}[ / ] prev / next account</span>
-                <span class="kbd" style="margin-left:0">${modKeyLabel()}\\ sidebar</span>
+                <span>${bi("快捷键：", "Shortcuts:")}</span>
+                <span class="kbd" style="margin-left:0">${modKeyLabel()}1–9 ${bi("切换账号", "switch accounts")}</span>
+                <span class="kbd" style="margin-left:0">${modKeyLabel()}[ / ] ${bi("上一个 / 下一个账号", "prev / next account")}</span>
+                <span class="kbd" style="margin-left:0">${modKeyLabel()}\\ ${bi("侧边栏", "sidebar")}</span>
               </div>
             </div>
           </div>
@@ -2137,7 +2137,7 @@ function renderSkillsPluginsStage(): string {
                   <span class="badge muted">${esc(sk.category)}</span>
                   ${sk.pluginId ? `<span class="badge ok">${bi("随插件附带", "Included with plugin")}</span>` : ""}
                 </div>
-                <div class="panel-card-desc">${esc(sk.description || "No description")}</div>
+                <div class="panel-card-desc">${esc(sk.description || bi("无说明", "No description"))}</div>
               </div>
               <input type="checkbox" class="switch" data-toggle-skill="${esc(sk.id)}" ${sk.enabled ? "checked" : ""} />
             </div>
@@ -2162,7 +2162,7 @@ function renderSkillsPluginsStage(): string {
     return `
       <main class="stage">
         <div class="subbar">
-          <span class="subbar-title">${ICO.book} Skill library (SKILL.md compatible)</span>
+          <span class="subbar-title">${ICO.book} ${bi("技能库（兼容 SKILL.md）", "Skill library (SKILL.md compatible)")}</span>
           <div class="spacer"></div>
           <input class="input" id="skill-search-input" style="width:220px;padding:5px 10px;font-size:12px" placeholder="${bi("按技能名 / 标识 / 分类搜索…", "Search by skill name / slug / category…")}" value="${esc(skillSearch)}" />
           ${
@@ -2177,10 +2177,10 @@ function renderSkillsPluginsStage(): string {
               <span style="font-weight:600;font-size:12.5px">${bi("内置预设：", "Built-in presets:")}</span>
               ${presetChips}
               <div class="spacer"></div>
-              <span class="hint-text">Directory:<code>${esc(snapshot.settings.skillsWatchDir || snapshot.skillsDir)}</code></span>
+              <span class="hint-text">${bi("目录：", "Directory:")}<code>${esc(snapshot.settings.skillsWatchDir || snapshot.skillsDir)}</code></span>
             </div>
           </div>
-          <div class="section-grid">${cards || `<div class="hint-text">No matching skills.</div>`}</div>
+          <div class="section-grid">${cards || `<div class="hint-text">${bi("没有匹配的技能。", "No matching skills.")}</div>`}</div>
         </div>
       </main>
     `;
@@ -2292,7 +2292,7 @@ function renderSkillsPluginsStage(): string {
         pl.customCss ? `<span class="badge muted">CSS</span>` : "",
         pl.slashCommands?.length ? `<span class="badge muted">${pl.slashCommands.length} Slash</span>` : "",
         pl.webhooks?.length ? `<span class="badge muted">${pl.webhooks.length} Webhook</span>` : "",
-        pl.bundledSkills?.length ? `<span class="badge muted">${pl.bundledSkills.length} skills</span>` : "",
+        pl.bundledSkills?.length ? `<span class="badge muted">${pl.bundledSkills.length} ${bi("个技能", "skills")}</span>` : "",
       ]
         .filter(Boolean)
         .join("");
@@ -2304,7 +2304,7 @@ function renderSkillsPluginsStage(): string {
                 .map(
                   (wh) => `
                 <div class="field-row">
-                  <input class="input" data-wh-input="${esc(pl.id)}:${esc(wh.id)}" placeholder="Enter arguments to pass to ${esc(wh.name)}…" style="padding:5px 9px;font-size:12px" />
+                  <input class="input" data-wh-input="${esc(pl.id)}:${esc(wh.id)}" placeholder="${bi(`输入要传给 ${esc(wh.name)} 的参数…`, `Enter arguments to pass to ${esc(wh.name)}…`)}" style="padding:5px 9px;font-size:12px" />
                   <button class="btn xs primary" data-run-wh="${esc(pl.id)}:${esc(wh.id)}">${ICO.play} ${esc(wh.name)}</button>
                 </div>`
                 )
@@ -2444,7 +2444,7 @@ function renderSyncStage(): string {
             <div class="panel-card-desc">${bi("兼容坚果云、Nextcloud、AList/OpenList、NAS 等标准 WebDAV（公网须 HTTPS，局域网可 HTTP）。", "Compatible with standard WebDAV services such as Nutstore, Nextcloud, AList / OpenList, and NAS (HTTPS required on public networks, HTTP allowed on LAN).")}</div>
             <div class="field">
               <label>${bi("WebDAV 目录地址", "WebDAV directory URL")}</label>
-              <input id="wd-url" class="input" placeholder="e.g. https://dav.jianguoyun.com/dav/muse-switcher/" value="${esc(wd.url)}" />
+              <input id="wd-url" class="input" placeholder="${bi("例：https://dav.jianguoyun.com/dav/muse-switcher/", "e.g. https://dav.jianguoyun.com/dav/muse-switcher/")}" value="${esc(wd.url)}" />
             </div>
             <div class="field-row">
               <div class="field" style="flex:1">
@@ -2551,7 +2551,7 @@ function renderSettingsStage(): string {
                 <small>${(snapshot.accounts || []).filter((a) => autoApproveModeOf(a) !== "off").length} ${bi("个账号已标记（", "account(s) currently marked (")}${(snapshot.accounts || []).filter((a) => autoApproveModeOf(a) === "filtered").length} ${bi("个过滤，", "Filtered, ")}${(snapshot.accounts || []).filter((a) => autoApproveModeOf(a) === "full").length} ${bi("个全开）。", "Full).")}</small>
                 ${
                   (snapshot.autoApproveLog || []).length > 0
-                    ? `<small>${bi("最近的自动批准：", "Recent auto-approvals: ")}${(snapshot.autoApproveLog || []).slice(-10).reverse().map((e) => `${esc(new Date(e.atMs).toLocaleString())} · ${esc(e.alias)} · “${esc(e.label)}”${e.mode ? ` (${esc(e.mode)})` : ""}`).join(" &nbsp;|&nbsp; ")}</small>`
+                    ? `<small>${bi("最近的自动批准：", "Recent auto-approvals: ")}${(snapshot.autoApproveLog || []).slice(-10).reverse().map((e) => `${esc(new Date(e.atMs).toLocaleString())} · ${esc(e.alias)} · “${esc(e.label)}”${e.mode ? ` (${esc(e.mode === "full" ? bi("全开", "full") : e.mode === "filtered" ? bi("过滤", "filtered") : e.mode)})` : ""}`).join(" &nbsp;|&nbsp; ")}</small>`
                     : `<small>${bi("暂无自动批准记录。", "No auto-approvals logged yet.")}</small>`
                 }
               </div>
@@ -2607,13 +2607,13 @@ function renderSettingsStage(): string {
             <div class="toggle-row">
               <div>
                 <strong>${bi("后台静默保活 / 额度检查间隔", "Background silent keep-alive / quota check interval")}</strong>
-                <small>Set to 0 for manual refresh only.</small>
+                <small>${bi("设为 0 表示仅手动刷新。", "Set to 0 for manual refresh only.")}</small>
               </div>
               <select id="set-sync-interval" class="select" style="width:140px">
                 ${[0, 5, 15, 30, 60]
                   .map(
                     (m) =>
-                      `<option value="${m}" ${st.silentSyncIntervalMins === m ? "selected" : ""}>${m === 0 ? "Manual only (0)" : `Every ${m} minutes`}</option>`
+                      `<option value="${m}" ${st.silentSyncIntervalMins === m ? "selected" : ""}>${m === 0 ? bi("仅手动 (0)", "Manual only (0)") : bi(`每 ${m} 分钟`, `Every ${m} minutes`)}</option>`
                   )
                   .join("")}
               </select>
@@ -2724,8 +2724,8 @@ function renderModal(): string {
       ? `<span class="relay-status-pill">${bi("未启用", "Not enabled")}</span>`
       : rm.tab === "remote"
         ? st?.remoteConnected
-          ? `<span class="relay-status-pill ok">● Public encrypted relay connected${st.connectedPeers > 0 ? ` · ${st.connectedPeers} phones online` : ""}</span>`
-          : `<span class="relay-status-pill">${cfg.relayUrl ? "Connecting to the public relay…" : "No relay address entered"}</span>`
+          ? `<span class="relay-status-pill ok">● ${bi("公网加密中继已连接", "Public encrypted relay connected")}${st.connectedPeers > 0 ? ` · ${st.connectedPeers} ${bi("台手机在线", "phones online")}` : ""}</span>`
+          : `<span class="relay-status-pill">${cfg.relayUrl ? bi("正在连接公网中继…", "Connecting to the public relay…") : bi("未填写中继地址", "No relay address entered")}</span>`
         : st?.running
           ? `<span class="relay-status-pill ok">● ${bi("局域网服务运行中（端口","LAN service running (port")} ${st.port}${bi("）",")")}</span>`
           : `<span class="relay-status-pill">${bi("正在启动局域网服务…", "Starting LAN service…")}</span>`;
@@ -2803,7 +2803,7 @@ function renderModal(): string {
               <div class="field" style="margin:0">
                 <label>${bi("Cloudflare Worker 中继地址（AES-256-GCM 端到端加密，服务器看不到明文）", "Cloudflare Worker relay address (AES-256-GCM end-to-end encryption — the server cannot see plaintext)")}</label>
                 <div style="display:flex;gap:8px;flex-wrap:wrap">
-                  <input id="m-relay-url" class="input mono" value="${esc(rm.relayUrlInput)}" placeholder="e.g. wss://muse-switcher-relay.your-name.workers.dev" style="flex:1;min-width:220px" />
+                  <input id="m-relay-url" class="input mono" value="${esc(rm.relayUrlInput)}" placeholder="${bi("例：wss://muse-switcher-relay.your-name.workers.dev", "e.g. wss://muse-switcher-relay.your-name.workers.dev")}" style="flex:1;min-width:220px" />
                   <button class="btn sm" id="btn-test-relay-url" ${rm.testing ? "disabled" : ""}>${rm.testing ? bi("检查中…", "Checking…") : bi("测试中继", "Test relay")}</button>
                   <button class="btn sm primary" id="btn-save-relay-url" ${rm.testing ? "disabled" : ""}>${bi("保存并连接", "Save & connect")}</button>
                 </div>
@@ -2922,12 +2922,12 @@ function renderModal(): string {
               const meta = isDl
                 ? hasTot
                   ? `${formatDownloadSize(d.receivedBytes)} / ${formatDownloadSize(d.totalBytes)} (${pct}%)`
-                  : `${formatDownloadSize(d.receivedBytes)} · Downloading…`
+                  : `${formatDownloadSize(d.receivedBytes)} · ${bi("下载中…", "Downloading…")}`
                 : isDone
-                  ? `Saved · ${formatDownloadSize(d.totalBytes || d.receivedBytes)}`
+                  ? `${bi("已保存", "Saved")} · ${formatDownloadSize(d.totalBytes || d.receivedBytes)}`
                   : isErr
-                    ? `Download failed: ${d.error || "Unknown error"}`
-                    : "Cancelled";
+                    ? `${bi("下载失败", "Download failed")}: ${d.error || bi("未知错误", "Unknown error")}`
+                    : bi("已取消", "Cancelled");
               return `
                 <div class="dl-modal-item" data-dl-item-id="${esc(d.id)}">
                   <div class="dl-modal-item-top">
@@ -2991,23 +2991,23 @@ function renderModal(): string {
               <span class="badge muted">${bi("当前", "Current")} v${esc(snapshot.appVersion)}</span>
               ${
                 upd?.latestVersion
-                  ? `${ICO.arrowRight}<span class="badge ${upd.hasUpdate ? "" : "ok"}">Latest v${esc(upd.latestVersion)}</span>`
+                  ? `${ICO.arrowRight}<span class="badge ${upd.hasUpdate ? "" : "ok"}">${bi("最新版", "Latest")} v${esc(upd.latestVersion)}</span>`
                   : ""
               }
-              ${upd?.assetSize ? `<span class="hint-text">Installer is about ${esc(formatBytes(upd.assetSize))}</span>` : ""}
+              ${upd?.assetSize ? `<span class="hint-text">${bi("安装包约", "Installer is about")} ${esc(formatBytes(upd.assetSize))}</span>` : ""}
             </div>
             ${upd?.releaseTitle ? `<div style="font-weight:700;font-size:14px">${esc(upd.releaseTitle)}</div>` : ""}
             ${
               upd?.status === "downloading" || upd?.status === "installing"
                 ? `<div class="update-banner">
-                    <div class="quota-row"><strong data-upd-progress-msg="1">${esc(upd.message || "Updating automatically…")}</strong><span data-upd-progress-pct="1">${pct}%</span></div>
+                    <div class="quota-row"><strong data-upd-progress-msg="1">${esc(upd.message || bi("正在自动更新…", "Updating automatically…"))}</strong><span data-upd-progress-pct="1">${pct}%</span></div>
                     <div class="quota-bar"><div class="quota-fill" data-upd-progress-bar="1" style="width:${pct}%"></div></div>
                   </div>`
                 : upd?.status === "error"
                   ? `<div class="update-error-banner">
-                      <strong>⚠️ Auto-update failed (not restarted)</strong>
+                      <strong>⚠️ ${bi("自动更新失败（未重启）", "Auto-update failed (not restarted)")}</strong>
                       <div>${esc(upd.message || bi("网络连接中断，下载未完成", "Network connection interrupted, download incomplete"))}</div>
-                      <div class="err-tip">Click bi("重试自动更新", "Retry auto-update") below to retry automatically via the compatibility channel; if the network is still limited, click bi("去 GitHub", "Go to GitHub") to download the installer manually and install it by overwriting.</div>
+                      <div class="err-tip">${bi("点下方「重试自动更新」通过兼容通道自动重试；若网络仍受限，点「去 GitHub」手动下载安装包覆盖安装。", "Click “Retry auto-update” below to retry automatically via the compatibility channel; if the network is still limited, click “Go to GitHub” to download the installer manually and install it by overwriting.")}</div>
                     </div>`
                   : `<div class="hint-text">${esc(upd?.message || "")}</div>`
             }
@@ -3026,7 +3026,7 @@ function renderModal(): string {
             ${
               upd?.hasUpdate && upd.downloadUrl
                 ? `<button class="btn" id="btn-dismiss-update-later" ${isBusy ? "disabled" : ""}>${bi("稍后", "Later")}</button>
-                   <button class="btn primary" id="btn-install-update-now" ${isBusy ? "disabled" : ""}>${ICO.download} ${isBusy ? "Updating…" : upd.status === "error" ? "Retry auto-update" : "Update automatically & restart now"}</button>`
+                   <button class="btn primary" id="btn-install-update-now" ${isBusy ? "disabled" : ""}>${ICO.download} ${isBusy ? bi("更新中…", "Updating…") : upd.status === "error" ? bi("重试自动更新", "Retry auto-update") : bi("立即自动更新并重启", "Update automatically & restart now")}</button>`
                 : `<button class="btn" id="btn-modal-recheck" ${isBusy ? "disabled" : ""}>${ICO.refresh} ${bi("重新检查", "Check again")}</button>
                    <button class="btn primary" id="btn-cancel-modal">${bi("知道了", "Got it")}</button>`
             }
@@ -3055,7 +3055,7 @@ function renderModal(): string {
               <input id="m-acc-email" class="input" placeholder="${bi("留空则重新从 Meta 账户中心自动识别", "Leave blank to auto-detect from Meta Account Center again")}" value="${esc(modal.email)}" />
             </div>` : ""}
             <div class="field">
-              <label>Notes (optional)</label>
+              <label>${bi("备注（选填）", "Notes (optional)")}</label>
               <input id="m-acc-note" class="input" placeholder="${bi("例：Plus 订阅 / 备用账号", "e.g. Plus subscription / backup account")}" value="${esc(modal.note)}" />
             </div>
             <div class="field">
@@ -3217,7 +3217,7 @@ function renderModal(): string {
           </div>
           <div class="modal-foot">
             <button class="btn" id="btn-cancel-modal">${bi("关闭", "Close")}</button>
-            <button class="btn primary" id="btn-submit-prompt">${modal.editingId ? "Save changes" : bi("添加指令", "Add prompt")}</button>
+            <button class="btn primary" id="btn-submit-prompt">${modal.editingId ? bi("保存修改", "Save changes") : bi("添加指令", "Add prompt")}</button>
           </div>
         </div>
       </div>
@@ -3365,11 +3365,11 @@ function renderModal(): string {
                      ${
                        stats.truncated
                          ? bi(
-                             `Exported ${stats.renderedCount} / ${stats.totalEligibleCount} messages (${truncReasons.join(", ")}); the truncation is noted on the image.`,
+                             `已导出 ${stats.renderedCount} / ${stats.totalEligibleCount} 条消息（${truncReasons.join("，")}）；截断情况已标注在图片上。`,
                              `Exported ${stats.renderedCount} of ${stats.totalEligibleCount} messages (${truncReasons.join("; ")}). Truncation is noted on the image.`
                            )
                          : bi(
-                             `Includes all ${stats.renderedCount} messages (${modal.redactEmails ? "emails & keys hidden" : "not redacted"})`,
+                             `包含全部 ${stats.renderedCount} 条消息（${modal.redactEmails ? "邮箱与密钥已隐藏" : "未脱敏"}）`,
                              `Includes all ${stats.renderedCount} messages (${modal.redactEmails ? "redaction on" : "redaction off"})`
                            )
                      }
@@ -3421,7 +3421,7 @@ function renderModal(): string {
   if (modal.kind === "external_agents") {
     const existingHtml =
       snapshot.externalAgents.length === 0
-        ? `<div class="hint-text">No external API or CLI agents added yet.</div>`
+        ? `<div class="hint-text">${bi("尚未添加外部 API 或 CLI 智能体。", "No external API or CLI agents added yet.")}</div>`
         : snapshot.externalAgents
             .map(
               (e) => `
@@ -3491,8 +3491,8 @@ function renderModal(): string {
                   <input id="m-ext-cmd" class="input" value="${esc(modal.command)}" placeholder="claude / codex" />
                 </div>
                 <div class="field" style="flex:1">
-                  <label>Arguments (space-separated, supports {prompt})</label>
-                  <input id="m-ext-args" class="input" value="${esc(modal.args)}" placeholder="-p or exec {prompt}" />
+                  <label>${bi("参数（空格分隔，支持 {prompt}）", "Arguments (space-separated, supports {prompt})")}</label>
+                  <input id="m-ext-args" class="input" value="${esc(modal.args)}" placeholder="${bi("例：-p 或 exec {prompt}", "-p or exec {prompt}")}" />
                 </div>
               </div>
               <div class="field">
@@ -3546,7 +3546,7 @@ function renderModal(): string {
                             <input type="checkbox" class="switch" data-gk-toggle-skill="${idx}" ${s.enabled ? "checked" : ""} />
                             <strong>${esc(s.name)}</strong>
                           </label>
-                          <button class="icon-op danger" data-gk-del-skill="${idx}" title="Remove">${ICO.trash}</button>
+                          <button class="icon-op danger" data-gk-del-skill="${idx}" title="${bi("移除", "Remove")}">${ICO.trash}</button>
                         </div>
                         <div class="hint-text">${esc(s.content.slice(0, 140))}</div>
                       </div>
@@ -3582,7 +3582,7 @@ function renderModal(): string {
           <div class="modal-body">
             <div class="tabs-row">
               <button class="btn sm ${gkModal.tab === "context" ? "primary" : ""}" data-gk-tab="context">${bi("共享上下文", "Shared context")}</button>
-              <button class="btn sm ${gkModal.tab === "skills" ? "primary" : ""}" data-gk-tab="skills">Group chat skills (${gkModal.sharedSkills.filter((s) => s.enabled).length})</button>
+              <button class="btn sm ${gkModal.tab === "skills" ? "primary" : ""}" data-gk-tab="skills">${bi("群聊技能", "Group chat skills")} (${gkModal.sharedSkills.filter((s) => s.enabled).length})</button>
               <button class="btn sm ${gkModal.tab === "roles" ? "primary" : ""}" data-gk-tab="roles">${bi("成员角色", "Member roles")}</button>
             </div>
             ${tabContent}
@@ -3601,7 +3601,7 @@ function renderModal(): string {
       <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
-            <span>${modal.editingId ? "Edit Skill" : bi("新建自定义技能插件", "New custom Skill")}</span>
+            <span>${modal.editingId ? bi("编辑技能", "Edit Skill") : bi("新建自定义技能插件", "New custom Skill")}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
@@ -3612,13 +3612,13 @@ function renderModal(): string {
               </div>
               <div class="field" style="flex:1">
                 <label>${bi("斜杠触发（/标识）", "Slash trigger (/slug)")}</label>
-                <input id="m-sk-slug" class="input" placeholder="e.g. sec-review" value="${esc(modal.slug)}" />
+                <input id="m-sk-slug" class="input" placeholder="${bi("例：sec-review", "e.g. sec-review")}" value="${esc(modal.slug)}" />
               </div>
             </div>
             <div class="field-row">
               <div class="field" style="flex:1">
                 <label>${bi("分类", "Category")}</label>
-                <input id="m-sk-cat" class="input" placeholder="Engineering / Research / Writing" value="${esc(modal.category)}" />
+                <input id="m-sk-cat" class="input" placeholder="${bi("工程 / 研究 / 写作", "Engineering / Research / Writing")}" value="${esc(modal.category)}" />
               </div>
               <div class="field" style="flex:1">
                 <label>${bi("范围", "Scope")}</label>
@@ -3657,7 +3657,7 @@ function renderModal(): string {
           </div>
           <div class="modal-body">
             <div class="field-row">
-              <span class="hint-text" style="flex:1">Supports declaring <code>customCss</code>, <code>slashCommands</code>, <code>webhooks</code>, and <code>bundledSkills</code>.</span>
+              <span class="hint-text" style="flex:1">${bi("支持声明", "Supports declaring")} <code>customCss</code>、<code>slashCommands</code>、<code>webhooks</code> ${bi("和", "and")} <code>bundledSkills</code>。</span>
               <button class="btn xs" id="btn-fill-sample-plugin">${bi("插入示例插件", "Insert sample plugin")}</button>
             </div>
             <textarea id="m-pl-json" class="textarea mono" rows="13" placeholder="${bi("粘贴插件清单 JSON…", "Paste the plugin manifest JSON…")}">${esc(modal.rawJson)}</textarea>
@@ -3729,7 +3729,7 @@ function renderModal(): string {
                   <span class="badge">${esc(it.accountAlias)}</span>
                   <span>${esc(it.title)}</span>
                 </div>
-                <div class="panel-card-desc">${esc(it.schedule)} · ${esc(it.status)}${it.nextRun ? ` · Next: ${esc(it.nextRun)}` : ""}${it.source ? ` · ${esc(it.source)}` : ""}</div>
+                <div class="panel-card-desc">${esc(it.schedule)} · ${esc(it.status)}${it.nextRun ? ` · ${bi("下次", "Next")}: ${esc(it.nextRun)}` : ""}${it.source ? ` · ${esc(it.source)}` : ""}</div>
               </div>
               <button class="btn xs" data-task-open-acc="${esc(it.accountId)}">${t("tasksOpenAccount", languagePref)}</button>
             </div>
@@ -4090,9 +4090,7 @@ function render(): void {
   lastRenderedGroupShellNoFeed = hasFeedMarkers ? nextShellNoFeed : "";
   root.innerHTML = nextHtml;
   modalNeedsAnim = false;
-  if (resolvedLang === "en-US" || resolvedLang === "id-ID") {
-    applyDomI18nPass(root, resolvedLang);
-  }
+  applyDomI18nPass(root, resolvedLang);
 
   bindEvents();
   requestAnimationFrame(reportStageLayout);
@@ -4235,7 +4233,7 @@ function openNewSkillModal(): Promise<void> {
     name: "",
     slug: "",
     description: "",
-    category: "Custom",
+    category: bi("自定义", "Custom"),
     scope: "global",
     content: "",
   });
@@ -4896,8 +4894,8 @@ function bindEvents(): void {
       }
       void runAction(async () => {
         const res = await api.injectTextToActiveMuse(qp.content, autoSend);
-        if (!res.ok) throw new Error(res.error || "Injection failed");
-      }, autoSend ? `Sent “${qp.label}”` : `Inserted “${qp.label}” into the Muse input box`);
+        if (!res.ok) throw new Error(res.error || bi("注入失败", "Injection failed"));
+      }, autoSend ? bi(`已发送「${qp.label}」`, `Sent “${qp.label}”`) : bi(`已将「${qp.label}」填入 Muse 输入框`, `Inserted “${qp.label}” into the Muse input box`));
     };
   });
   document.getElementById("btn-manage-prompts")?.addEventListener("click", () => {
@@ -4931,8 +4929,8 @@ function bindEvents(): void {
     }
     void runAction(async () => {
       const res = await api.injectTextToActiveMuse(sk.content, false);
-      if (!res.ok) throw new Error(res.error || "Injection failed");
-    }, `Inserted skill “${sk.name}” into the Muse input box`);
+      if (!res.ok) throw new Error(res.error || bi("注入失败", "Injection failed"));
+    }, bi(`已将技能「${sk.name}」填入 Muse 输入框`, `Inserted skill “${sk.name}” into the Muse input box`));
   });
 
   document.getElementById("btn-empty-group")?.addEventListener("click", () => void openCreateGroupModal());
@@ -5418,7 +5416,7 @@ function bindEvents(): void {
     el.onclick = () => {
       const preset = BUILTIN_SKILL_PRESETS[Number(el.dataset.addPresetSkill)];
       if (!preset) return;
-      void runAction(() => api.upsertSkill(preset), `Added preset skill “${preset.name}”`);
+      void runAction(() => api.upsertSkill(preset), bi(`已添加预设技能「${preset.name}」`, `Added preset skill “${preset.name}”`));
     };
   });
 
@@ -5435,8 +5433,8 @@ function bindEvents(): void {
       void runAction(async () => {
         await api.setSection("accounts");
         const res = await api.injectTextToActiveMuse(sk.content, false);
-        if (!res.ok) throw new Error(res.error || "Select and open a Muse account first");
-      }, `Inserted “${sk.name}” into the Muse input box`);
+        if (!res.ok) throw new Error(res.error || bi("请先选择并打开一个 Muse 账号", "Select and open a Muse account first"));
+      }, bi(`已将「${sk.name}」填入 Muse 输入框`, `Inserted “${sk.name}” into the Muse input box`));
     };
   });
 
@@ -5659,7 +5657,7 @@ function bindEvents(): void {
     document.getElementById("btn-save-relay-port")?.addEventListener("click", () => {
       const p = Number(rm.portInput);
       if (!Number.isFinite(p) || p < 1024 || p > 65535) {
-        showToast("Port must be between 1024 and 65535", true);
+        showToast(bi("端口须在 1024 到 65535 之间", "Port must be between 1024 and 65535"), true);
         return;
       }
       void runAction(() => api.updateRelayConfig({ port: Math.round(p) }));
@@ -5685,7 +5683,7 @@ function bindEvents(): void {
         if (res.normalizedUrl) {
           rm.relayUrlInput = res.normalizedUrl;
         }
-        showToast(res.ok ? res.summary : `Check failed: ${res.summary}`, !res.ok);
+        showToast(res.ok ? res.summary : `${bi("检查失败", "Check failed")}: ${res.summary}`, !res.ok);
       } catch (err) {
         rm.diagResult = {
           ok: false,
@@ -5863,9 +5861,9 @@ function bindEvents(): void {
       void runAction(async () => {
         const res = await api.testProxy(proxy);
         const exit = res.exitIp
-          ? ` · Exit IP ${res.exitIp}${res.exitCountry ? ` (${res.exitCountry})` : ""}`
+          ? ` · ${bi("出口 IP", "Exit IP")} ${res.exitIp}${res.exitCountry ? ` (${res.exitCountry})` : ""}`
           : res.exitIpError
-            ? ` · Exit IP lookup failed: ${res.exitIpError}`
+            ? ` · ${bi("出口 IP 查询失败", "Exit IP lookup failed")}: ${res.exitIpError}`
             : "";
         m.proxyTestMsg = res.message + exit;
         render();
@@ -6141,7 +6139,7 @@ function bindEvents(): void {
         });
         m.name = "";
         render();
-      }, "External agent added");
+      }, bi("外部智能体已添加", "External agent added"));
     });
   }
 
@@ -6222,7 +6220,7 @@ function bindEvents(): void {
           content: (document.getElementById("m-sk-content") as HTMLTextAreaElement).value,
         });
         await openModal(null);
-      }, "Skill saved");
+      }, bi("技能已保存", "Skill saved"));
     });
   }
 
@@ -6390,9 +6388,9 @@ function patchUpdateProgressInPlace(next: ManagerSnapshot): boolean {
     el.textContent = nextUpd.message || bi("正在自动更新…", "Updating automatically…");
   });
   const topPill = document.getElementById("btn-open-update-modal");
-  if (topPill) topPill.innerHTML = `${ICO.download} Updating ${pct}%`;
+  if (topPill) topPill.innerHTML = `${ICO.download} ${bi("更新中", "Updating")} ${pct}%`;
   const setBtn = document.getElementById("btn-open-update-modal-settings");
-  if (setBtn) setBtn.innerHTML = `${ICO.download} Updating ${pct}%`;
+  if (setBtn) setBtn.innerHTML = `${ICO.download} ${bi("更新中", "Updating")} ${pct}%`;
   return true;
 }
 
@@ -6425,7 +6423,7 @@ function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
     if (itemMeta) {
       itemMeta.textContent = hasTot
         ? `${formatDownloadSize(d.receivedBytes)} / ${formatDownloadSize(d.totalBytes)} (${pct}%)`
-        : `${formatDownloadSize(d.receivedBytes)} · Downloading…`;
+        : `${formatDownloadSize(d.receivedBytes)} · ${bi("下载中…", "Downloading…")}`;
     }
     const itemBar = document.querySelector<HTMLElement>(`[data-dl-item-bar="${d.id}"]`);
     if (itemBar) {

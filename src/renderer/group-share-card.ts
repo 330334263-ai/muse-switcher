@@ -1,6 +1,11 @@
 import { redactSensitiveText } from "../shared/group-templates";
 import { computeShareCardFit } from "../shared/group-ui-helpers";
 import type { GroupChatMessage, GroupChatRecord } from "../shared/types";
+import { loadLanguagePref, resolveLang } from "./i18n";
+
+function bi(zh: string, en: string): string {
+  return resolveLang(loadLanguagePref()) === "zh-CN" ? zh : en;
+}
 
 export const MAX_SHARE_MESSAGES_ALL = 24;
 export const MAX_SHARE_CANVAS_HEIGHT = 10000;
@@ -64,10 +69,10 @@ export function selectShareMessages(
 }
 
 function workflowModeLabel(mode: string): string {
-  if (mode === "commander") return "Commander mode";
-  if (mode === "review") return "Review pipeline";
-  if (mode === "a2a_relay") return "A2A relay";
-  return "Parallel discussion";
+  if (mode === "commander") return bi("指挥官模式", "Commander mode");
+  if (mode === "review") return bi("评审流水线", "Review pipeline");
+  if (mode === "a2a_relay") return bi("A2A 接力", "A2A relay");
+  return bi("并行讨论", "Parallel discussion");
 }
 
 function ellipsizeLine(s: string): string {
@@ -148,7 +153,7 @@ export async function renderGroupShareCard(opts: ShareCardOptions): Promise<Shar
   const selection = selectShareMessagesWithMeta(group, scope);
   const messages = selection.messages;
   if (messages.length === 0) {
-    throw new Error("No messages to export in this group chat yet");
+    throw new Error(bi("这个群聊还没有可导出的消息", "No messages to export in this group chat yet"));
   }
 
   const W = 760;
@@ -194,7 +199,7 @@ export async function renderGroupShareCard(opts: ShareCardOptions): Promise<Shar
   measureCanvas.width = W;
   measureCanvas.height = 100;
   const mctx = measureCanvas.getContext("2d");
-  if (!mctx) throw new Error("Canvas rendering is not available in this environment");
+  if (!mctx) throw new Error(bi("当前环境不支持画布渲染", "Canvas rendering is not available in this environment"));
   const bodyFont = '400 14.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif';
   const boldFont = '700 14px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif';
   const smallFont = '500 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif';
@@ -210,13 +215,13 @@ export async function renderGroupShareCard(opts: ShareCardOptions): Promise<Shar
 
   const items: LayoutItem[] = [];
   for (const msg of messages) {
-    const senderRaw = msg.role === "user" ? "Question" : msg.senderName;
+    const senderRaw = msg.role === "user" ? bi("提问", "Question") : msg.senderName;
     const senderLabel = redactEmails ? redactSensitiveText(senderRaw) : senderRaw;
     const bodyRaw = redactEmails ? redactSensitiveText(msg.content || "") : msg.content || "";
     const quoteRaw = msg.quote
       ? redactEmails
-        ? redactSensitiveText(`Replying to ${msg.quote.senderName}: ${msg.quote.snippet}`)
-        : `Replying to ${msg.quote.senderName}: ${msg.quote.snippet}`
+        ? redactSensitiveText(`${bi("回复", "Replying to")} ${msg.quote.senderName}: ${msg.quote.snippet}`)
+        : `${bi("回复", "Replying to")} ${msg.quote.senderName}: ${msg.quote.snippet}`
       : "";
 
     mctx.font = smallFont;
@@ -269,7 +274,7 @@ export async function renderGroupShareCard(opts: ShareCardOptions): Promise<Shar
   canvas.width = W * effDpr;
   canvas.height = totalH * effDpr;
   const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Share image canvas exceeds the memory limit; switch to Latest Round and retry");
+  if (!ctx) throw new Error(bi("分享图画布超过内存上限，请切换到「仅最后一轮」重试", "Share image canvas exceeds the memory limit; switch to Latest Round and retry"));
   ctx.scale(effDpr, effDpr);
 
   // Background
@@ -305,9 +310,9 @@ export async function renderGroupShareCard(opts: ShareCardOptions): Promise<Shar
 
   const countLabel =
     selection.omittedEarlierCount > 0 || fit.omittedOverflowCount > 0
-      ? `Showing ${fit.renderedCount}/${selection.totalEligibleCount} messages`
-      : `${fit.renderedCount} messages`;
-  const metaLine = `${workflowModeLabel(group.workflowMode)} · ${group.members.length} members · ${countLabel} · ${new Date().toLocaleDateString("en-CA")}`;
+      ? `${bi("显示", "Showing")} ${fit.renderedCount}/${selection.totalEligibleCount} ${bi("条消息", "messages")}`
+      : `${fit.renderedCount} ${bi("条消息", "messages")}`;
+  const metaLine = `${workflowModeLabel(group.workflowMode)} · ${group.members.length} ${bi("位成员", "members")} · ${countLabel} · ${new Date().toLocaleDateString(resolveLang(loadLanguagePref()) === "zh-CN" ? "zh-CN" : "en-CA")}`;
   ctx.font = smallFont;
   ctx.fillStyle = pal.sub;
   ctx.fillText(metaLine, PAD + 22, y + 62);
@@ -339,7 +344,7 @@ export async function renderGroupShareCard(opts: ShareCardOptions): Promise<Shar
 
   if (selection.omittedEarlierCount > 0) {
     drawNoticeBanner(
-      `${selection.omittedEarlierCount} earlier messages omitted (keeping the latest ${messages.length} of ${selection.totalEligibleCount})`
+      `${bi(`已省略更早的 ${selection.omittedEarlierCount} 条消息（保留最近 ${messages.length} / ${selection.totalEligibleCount} 条）`, `${selection.omittedEarlierCount} earlier messages omitted (keeping the latest ${messages.length} of ${selection.totalEligibleCount})`)}`
     );
   }
 
@@ -418,8 +423,8 @@ export async function renderGroupShareCard(opts: ShareCardOptions): Promise<Shar
   if (fit.hasBottomNotice && fit.omittedOverflowCount > 0) {
     const overflowNotice =
       scope === "all"
-        ? `Height limit (10,000px) reached: ${fit.omittedOverflowCount} later messages are not drawn; try Latest Round to include less`
-        : `Height limit (10,000px) reached: ${fit.omittedOverflowCount} later messages in this round are not drawn`;
+        ? bi(`已达高度上限（10,000px）：后续 ${fit.omittedOverflowCount} 条消息未绘制，可切换「仅最后一轮」减少内容`, `Height limit (10,000px) reached: ${fit.omittedOverflowCount} later messages are not drawn; try Latest Round to include less`)
+        : bi(`已达高度上限（10,000px）：本轮后续 ${fit.omittedOverflowCount} 条消息未绘制`, `Height limit (10,000px) reached: ${fit.omittedOverflowCount} later messages in this round are not drawn`);
     drawNoticeBanner(overflowNotice);
   }
 
@@ -427,7 +432,7 @@ export async function renderGroupShareCard(opts: ShareCardOptions): Promise<Shar
   const footY = totalH - PAD - 12;
   ctx.font = '500 12px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
   ctx.fillStyle = pal.sub;
-  ctx.fillText("Generated by Muse Switcher · Multi-account group chat", PAD + 6, footY);
+  ctx.fillText(bi("由 Muse Switcher 生成 · 多账号群聊", "Generated by Muse Switcher · Multi-account group chat"), PAD + 6, footY);
   const rightMark = "github.com/fallahibagaskara/muse-switcher";
   const rw = ctx.measureText(rightMark).width;
   ctx.fillStyle = pal.accent;
@@ -435,7 +440,7 @@ export async function renderGroupShareCard(opts: ShareCardOptions): Promise<Shar
 
   const dataUrl = canvas.toDataURL("image/png");
   if (!dataUrl.startsWith("data:image/png;base64,") || dataUrl.length <= 64) {
-    throw new Error("Share image export failed (content too long); switch to Latest Round and retry");
+    throw new Error(bi("分享图导出失败（内容太长），请切换到「仅最后一轮」重试", "Share image export failed (content too long); switch to Latest Round and retry"));
   }
   return {
     dataUrl,

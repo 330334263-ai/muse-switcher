@@ -1686,10 +1686,109 @@ export function translateEnToId(raw: string): string {
   return en;
 }
 
-export type DomLang = "en-US" | "id-ID";
+
+// ---------------------------------------------------------------------------
+// Chinese pass (en -> zh). Safety net for hardcoded English and backend
+// dynamic messages surfacing in zh-CN mode: reverse of EXACT_PHRASES plus
+// manual additions. Exact whole-node matches only; chat feed is skipped in
+// applyDomI18nPass so user-authored content is untouched.
+// ---------------------------------------------------------------------------
+
+const ZH_MANUAL_PHRASES: Record<string, string> = {
+  "Dashboard": "工作台",
+  "Usage": "用量",
+  "Spaces": "空间",
+  "Fullest account": "额度最足账号",
+  "Continue chat": "续聊",
+  "Export": "导出",
+  "Quota": "额度",
+  "Manage": "管理",
+  "Copy": "复制",
+  "Source": "源码",
+  "Remove": "移除",
+  "Members": "成员",
+  "Knowledge": "知识与技能",
+  "Pin Round": "沉淀本轮",
+  "New Topic": "新话题",
+  "Mode": "协作模式",
+  "Max Hops": "接力上限",
+  "Rounds": "托管轮数",
+  "Syncing…": "同步中…",
+  "Not signed in": "未登录",
+  "Awaiting sign-in": "等待登录",
+  "Status error": "状态错误",
+  "Click to switch": "点击切换",
+  "No matching accounts found.": "没有匹配的账号。",
+  "No matching skills.": "没有匹配的技能。",
+  "No description": "无说明",
+  "Directory:": "目录：",
+  "Preparing…": "准备中…",
+  "Downloading…": "下载中…",
+  "Cancelled": "已取消",
+  "Unknown error": "未知错误",
+  "Injection failed": "注入失败",
+  "External agent added": "外部智能体已添加",
+  "Skill saved": "技能已保存",
+  "Select and open a Muse account first": "请先选择并打开一个 Muse 账号",
+  "Port must be between 1024 and 65535": "端口须在 1024 到 65535 之间",
+  "Account not found": "账号不存在",
+  "Account view unavailable": "账号视图不可用",
+  "Account container not ready": "账号容器未就绪",
+  "Missing target account ID": "缺少目标账号 ID",
+  "No Muse account selected": "当前未选中 Muse 账号",
+  "Please run in the Muse Switcher desktop app": "请在 Muse Switcher 桌面应用中运行",
+};
+
+const EN_TO_ZH_PHRASES: Record<string, string> = (() => {
+  const out: Record<string, string> = {};
+  for (const [zh, en] of Object.entries(EXACT_PHRASES)) {
+    if (!(en in out)) out[en] = zh;
+  }
+  return { ...out, ...ZH_MANUAL_PHRASES };
+})();
+
+const ZH_REGEX_RULES: Array<[RegExp, string]> = [
+  [/^(\d+) accounts? · (\d+) prewarmed$/, "$1 个账号 · $2 个已预热"],
+  [/^(\d+) members$/, "$1 位成员"],
+  [/^(\d+) messages · (\d+) skills enabled$/, "$1 条消息 · $2 个技能已启用"],
+  [/^(\d+) group chats · (\d+) external members$/, "$1 个群聊 · $2 位外部成员"],
+  [/^(\d+) turns · (.+) estimated tokens · \+([\d.]+)% plan quota$/, "$1 轮 · $2 估算词元 · +$3% 套餐额度"],
+  [/^Basic full · Extra ([\d.]+)%$/, "基础额度已满 · 额外 $1%"],
+  [/^Proxy saved · (.+)$/, "代理已保存 · $1"],
+  [/^Proxy applying… · (.+)$/, "代理生效中… · $1"],
+  [/^Proxy on · (.+)$/, "代理已开启 · $1"],
+  [/^Proxy active · (.+)$/, "代理已验证 · $1"],
+  [/^Proxy NOT in effect · (.+)$/, "代理未生效 · $1"],
+  [/^Proxy error · (.+)$/, "代理出错 · $1"],
+  [/^Download failed: (.+)$/, "下载失败: $1"],
+  [/^Check failed: (.+)$/, "检查失败: $1"],
+  [/^Updating ([\d.]+)%$/, "更新中 $1%"],
+  [/^Latest v([\d.]+)$/, "最新版 v$1"],
+  [/^Installer is about (.+)$/, "安装包约 $1"],
+  [/^Sent “(.+)”$/, "已发送「$1」"],
+  [/^Inserted “(.+)” into the Muse input box$/, "已将「$1」填入 Muse 输入框"],
+  [/^Inserted skill “(.+)” into the Muse input box$/, "已将技能「$1」填入 Muse 输入框"],
+  [/^Added preset skill “(.+)”$/, "已添加预设技能「$1」"],
+  [/^Synced to (\d+)$/, "已同步 $1 个号"],
+  [/^(\d+) pending$/, "待同步 $1"],
+];
+
+export function translateEnToZh(raw: string): string {
+  if (!raw || !/[A-Za-z]/.test(raw)) return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return raw;
+  const exact = EN_TO_ZH_PHRASES[trimmed];
+  if (exact) return raw.replace(trimmed, exact);
+  for (const [pattern, replacement] of ZH_REGEX_RULES) {
+    if (pattern.test(trimmed)) return raw.replace(trimmed, trimmed.replace(pattern, replacement));
+  }
+  return raw;
+}
+
+export type DomLang = "zh-CN" | "en-US" | "id-ID";
 
 export function translateForDomLang(raw: string, lang: DomLang): string {
-  return lang === "id-ID" ? translateEnToId(raw) : translateZhToEn(raw);
+  return lang === "id-ID" ? translateEnToId(raw) : lang === "zh-CN" ? translateEnToZh(raw) : translateZhToEn(raw);
 }
 
 export function pickLocalizedReleaseNotes(
@@ -1715,11 +1814,11 @@ export function applyDomI18nPass(root: HTMLElement, lang: DomLang): void {
   let node: Node | null = walker.nextNode();
   while (node) {
     const parent = node.parentElement;
-    if (parent && !SKIP_TAGS.has(parent.tagName) && !parent.closest('[data-no-i18n="1"]')) {
+    if (parent && !SKIP_TAGS.has(parent.tagName) && !parent.closest('[data-no-i18n="1"]') && !(lang === "zh-CN" && parent.closest("#chat-feed"))) {
       const val = node.nodeValue;
       // English pass only needs to touch Chinese text; the Indonesian pass
       // translates the English UI text (and any leftover Chinese via en).
-      if (val && (lang === "id-ID" ? /[A-Za-z\u4e00-\u9fff]/.test(val) : /[\u4e00-\u9fff]/.test(val))) {
+      if (val && (lang === "en-US" ? /[\u4e00-\u9fff]/.test(val) : /[A-Za-z\u4e00-\u9fff]/.test(val))) {
         const next = translateForDomLang(val, lang);
         if (next !== val) node.nodeValue = next;
       }
@@ -1729,9 +1828,10 @@ export function applyDomI18nPass(root: HTMLElement, lang: DomLang): void {
 
   root.querySelectorAll<HTMLElement>("[placeholder], [title], [aria-label]").forEach((el) => {
     if (el.closest('[data-no-i18n="1"]')) return;
+    if (lang === "zh-CN" && el.closest("#chat-feed")) return;
     for (const attr of ["placeholder", "title", "aria-label"] as const) {
       const val = el.getAttribute(attr);
-      if (val && (lang === "id-ID" ? /[A-Za-z\u4e00-\u9fff]/.test(val) : /[\u4e00-\u9fff]/.test(val))) {
+      if (val && (lang === "en-US" ? /[\u4e00-\u9fff]/.test(val) : /[A-Za-z\u4e00-\u9fff]/.test(val))) {
         const next = translateForDomLang(val, lang);
         if (next !== val) el.setAttribute(attr, next);
       }

@@ -19,6 +19,11 @@ import type {
   WebDavPushResult,
   WebDavTestResult,
 } from "../shared/types";
+import { loadLanguagePref, resolveLang } from "./i18n";
+
+function bi(zh: string, en: string): string {
+  return resolveLang(loadLanguagePref()) === "zh-CN" ? zh : en;
+}
 
 export interface MuseDesktopApi {
   getSnapshot: () => Promise<ManagerSnapshot>;
@@ -261,7 +266,7 @@ async function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
   if (tauriInvoke) {
     return await tauriInvoke<T>("muse_dispatch", { method, args });
   }
-  throw new Error("Please run in the Muse Switcher desktop app");
+  throw new Error(bi("请在 Muse Switcher 桌面应用中运行", "Please run in the Muse Switcher desktop app"));
 }
 
 export function createNativeMuseApi(): MuseDesktopApi {

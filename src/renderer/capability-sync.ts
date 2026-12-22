@@ -117,16 +117,16 @@ export function buildBatchImportCapabilitiesPrompt(
   const blocks = items.map((it, i) => {
     if (it.kind === "mcp") {
       const lines = [`${i + 1}. [MCP] ${it.name}`];
-      if (it.description) lines.push(`   Description: ${it.description}`);
+      if (it.description) lines.push(`   ${lang === "zh-CN" ? "说明" : "Description"}: ${it.description}`);
       if (it.mcpUrl) lines.push(`   URL: ${it.mcpUrl}`);
-      if (it.mcpTransport) lines.push(`   Transport: ${it.mcpTransport}`);
-      if (it.mcpCommand) lines.push(`   Command: ${it.mcpCommand}`);
+      if (it.mcpTransport) lines.push(`   ${lang === "zh-CN" ? "传输方式" : "Transport"}: ${it.mcpTransport}`);
+      if (it.mcpCommand) lines.push(`   ${lang === "zh-CN" ? "命令" : "Command"}: ${it.mcpCommand}`);
       return lines.join("\n");
     }
     return [
       `${i + 1}. [Skill] ${it.name}`,
-      it.description ? `   Description: ${it.description}` : "",
-      it.content ? `   Content:\n${it.content}` : "",
+      it.description ? `   ${lang === "zh-CN" ? "说明" : "Description"}: ${it.description}` : "",
+      it.content ? `   ${lang === "zh-CN" ? "内容" : "Content"}:\n${it.content}` : "",
     ]
       .filter(Boolean)
       .join("\n");

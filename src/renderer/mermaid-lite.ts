@@ -1,3 +1,8 @@
+import { loadLanguagePref, resolveLang } from "./i18n";
+
+function bi(zh: string, en: string): string {
+  return resolveLang(loadLanguagePref()) === "zh-CN" ? zh : en;
+}
 /**
  * Self-contained, zero-dependency, pure-SVG Mermaid renderer (no <foreignObject>, no eval).
  * Safe against XSS and never taints HTML5 Canvas when exporting PNG / shareable long images.
@@ -573,5 +578,5 @@ export function renderMermaidToSvg(source: string, dark = false): MermaidRenderR
   if (/^pie\b/i.test(header)) {
     return renderPie(body, header, pal);
   }
-  return { ok: false, svg: "", kind: header.split(/\s+/)[0] || "unknown", error: "Unsupported Mermaid diagram type; showing source" };
+  return { ok: false, svg: "", kind: header.split(/\s+/)[0] || "unknown", error: bi("不支持的 Mermaid 图表类型，已显示源码", "Unsupported Mermaid diagram type; showing source") };
 }
